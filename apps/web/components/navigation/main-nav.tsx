@@ -7,7 +7,6 @@ import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { cn } from '@/lib/utils';
-import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import { SettingsOverlay, type SettingsGroup } from '@/components/navigation/settings-overlay';
 import {
   GitBranch,
@@ -391,91 +390,11 @@ export function WorkspaceNav({ slug }: { slug: string }) {
   );
 }
 
-const REPO_NAV_COLLAPSED_KEY = 'repo-nav-collapsed';
-
-// Vertical left rail with a clean expand/collapse toggle, remembered in localStorage:
-//   • open (default): full width (w-56), labels shown.
-//   • collapsed: icon-only (w-14), labels hidden — hover a row for its tooltip.
-// Either way the rail STAYS put (no hover-peek) and its width pushes page content (the layout is a
-// flex row). Sits under the global h-16 top header (sticky top-16).
-export function RepoNav({ owner, repo }: { owner: string; repo: string }) {
-  const pathname = usePathname();
-  const repoNav = getRepoNavigation(owner, repo);
-
-  // Open by default; hydrate the saved preference after mount (SSR has no localStorage).
-  const [collapsed, setCollapsed] = useState(false);
-  useEffect(() => {
-    try { setCollapsed(window.localStorage.getItem(REPO_NAV_COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
-  }, []);
-  const toggleCollapsed = () =>
-    setCollapsed((prev) => {
-      const next = !prev;
-      try { window.localStorage.setItem(REPO_NAV_COLLAPSED_KEY, next ? '1' : '0'); } catch { /* ignore */ }
-      return next;
-    });
-
-  const width = collapsed ? 'w-14' : 'w-56';
-
-  // ONE in-flow flex child (no wrapper div, no absolute, no z-index): it reserves its width in the
-  // layout's flex row, so changing the width PUSHES the content column (which is flex-1 min-w-0)
-  // rather than overlaying it. Sticky keeps it visible while the page scrolls.
-  return (
-    <nav
-      className={cn(
-        'sticky top-0 h-screen shrink-0 py-2 transition-[width] duration-200 ease-out',
-        width,
-      )}
-    >
-      <div className="panel flex h-full flex-col overflow-hidden">
-      {/* Repo header — a project switcher (dropdown) instead of static text */}
-      <ProjectSwitcher owner={owner} repo={repo} variant="rail" expanded={!collapsed} />
-
-      {/* Items */}
-      <div className="flex flex-1 flex-col gap-1 overflow-y-auto py-2">
-        {repoNav.map((item) => {
-          const Icon = item.icon;
-          const isActive = pathname === item.href ||
-            (item.href !== `/${owner}/${repo}` && pathname.startsWith(item.href));
-
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={item.title}
-              className={cn(
-                "mx-2 flex items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium transition-colors hover:bg-muted",
-                isActive ? "bg-accent text-primary font-semibold" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              {!collapsed && <span className="whitespace-nowrap">{item.title}</span>}
-            </Link>
-          );
-        })}
-      </div>
-
-      {/* Expand / collapse toggle */}
-      <div className="shrink-0 border-t p-2">
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-pressed={!collapsed}
-          className="flex w-full items-center gap-2.5 rounded-md px-[0.625rem] py-1.5 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          {collapsed ? <PanelLeftOpen className="h-4 w-4 shrink-0" /> : <PanelLeftClose className="h-4 w-4 shrink-0" />}
-          {!collapsed && <span className="whitespace-nowrap">Collapse</span>}
-        </button>
-      </div>
-      </div>
-    </nav>
-  );
-}
 
 const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed';
 
 // Top-level app navigation as a vertical left rail (the sections that used to live in the
-// horizontal MainNav: Builder, Projects, Documents, …). Mirrors RepoNav exactly —
+// horizontal MainNav: Builder, Projects, Documents, …). It's
 // collapsible (w-56 ↔ w-14, preference in localStorage), sits under the global h-16 header
 // (sticky top-16), and is an in-flow flex child so its width PUSHES the page content.
 export function AppNav() {

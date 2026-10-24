@@ -26,7 +26,7 @@ import { usePathname } from 'next/navigation';
 import {
   Home, Inbox as InboxIcon, FileText, LayoutTemplate, Settings,
   LayoutGrid, ScrollText, BookOpen, Activity as ActivityIcon,
-  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2,
+  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2, ChevronRight,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -39,6 +39,12 @@ import { logoutAction } from '@/lib/server-actions/auth';
 import type { CurrentUser } from '@/lib/use-current-user';
 import { NavIcon } from './nav-rail-icons';
 import { isRepoRoute } from './app-sections';
+import { useEffect, useState } from 'react';
+import { useApiQuery } from '@/lib/api-query';
+import { getRepoNavigation } from '@/components/navigation/main-nav';
+
+interface RailRepo { id: string; name: string; owner?: { username: string } | null }
+const EXPANDED_REPOS_KEY = 'rail.expandedRepos';
 
 export type RailSection = 'ask' | 'products' | 'documents' | 'inbox' | 'settings' | null;
 export interface RailWorkspace { slug: string; name?: string; owner_id?: string }
@@ -84,6 +90,33 @@ export function AppRail({
   unread?: number;   // unread Inbox count → badge on the Inbox row (shell owns the source)
 }) {
   const pathname = usePathname();
+
+  // ── repositories (Linear-style "Your teams") ──────────────────────────────
+  // Each repo is a collapsible row whose children are its project-management surfaces (Issues, Board,
+  // Releases…); the repo you're in auto-expands. This replaces the old per-repo second rail.
+  const { data: reposResp } = useApiQuery<{ repositories: RailRepo[] }>(['rail-repos'], '/repos?limit=100');
+  const repos = (reposResp?.repositories ?? []).filter((r) => r.owner?.username);
+  const segs = pathname.split('/');
+  const currentRepoKey = isRepoRoute(pathname) ? `${segs[1]}/${segs[2]}` : null;
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    try { setExpanded(new Set(JSON.parse(window.localStorage.getItem(EXPANDED_REPOS_KEY) || '[]'))); } catch { /* ignore */ }
+  }, []);
+  const persist = (next: Set<string>) => {
+    try { window.localStorage.setItem(EXPANDED_REPOS_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
+    return next;
+  };
+  // Navigating into a repo opens its row (Linear behaviour); it stays open until collapsed.
+  useEffect(() => {
+    if (currentRepoKey) setExpanded((prev) => (prev.has(currentRepoKey) ? prev : persist(new Set(prev).add(currentRepoKey))));
+  }, [currentRepoKey]);
+  const toggleRepo = (key: string) => setExpanded((prev) => {
+    const next = new Set(prev);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return persist(next);
+  });
+  const subActive = (href: string) => pathname === href || pathname.startsWith(href + '/');
+
   const activeWsName = workspaces.find((w) => w.slug === activeWs)?.name || activeWs || 'Workspace';
   const currentProduct = products.find((p) => p.id === activeProduct) || null;
   const userName = user?.username || 'Account';
@@ -98,9 +131,6 @@ export function AppRail({
     { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews'), badge: unread },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
-    // Repositories → each repo's project management (issues, board, releases, milestones…), which
-    // lives at /[owner]/[repo]/* with its own tab bar. Active on the list and inside any repo page.
-    { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname.startsWith('/repositories') || isRepoRoute(pathname) },
   ];
 
   const productBase = activeWs && activeProduct ? `/workspaces/${activeWs}/products/${activeProduct}` : '';
@@ -225,6 +255,20 @@ export function AppRail({
           </div>
         )}
 
+        {/* Repositories — the list, plus the current repo's surfaces as icons */}
+        <div className="mt-1 flex shrink-0 flex-col items-center gap-1">
+          <Link href="/repositories" title="Repositories"
+            className={cn(rowCls(pathname.startsWith('/repositories')), 'nav-row h-10 w-10 justify-center')}>
+            <FolderGit2 className="h-[18px] w-[18px]" />
+          </Link>
+          {currentRepoKey && getRepoNavigation(segs[1], segs[2]).map((item) => (
+            <Link key={item.href} href={item.href} title={`${segs[2]} · ${item.title}`}
+              className={cn(rowCls(subActive(item.href)), 'nav-row h-9 w-9 justify-center')}>
+              <item.icon className="h-[16px] w-[16px]" />
+            </Link>
+          ))}
+        </div>
+
         {/* Account chip — user + workspace control (switch · settings · sign out) */}
         <AccountMenu>
           <button title={`${userName} · ${activeWsName}`}
@@ -268,7 +312,9 @@ export function AppRail({
       {/* rule */}
       <div className="mx-0.5 my-2 h-px shrink-0 bg-border" />
 
-      {/* PRODUCT band — nested scope: 2px accent bar + tint; the only region that scrolls */}
+      {/* Scroll region: the PRODUCT band, then REPOSITORIES (Linear-style collapsible repo rows). */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {/* PRODUCT band — nested scope: 2px accent bar + tint */}
       {products.length === 0 ? (
         <>
           <Link href="/onboarding?product=1"
@@ -276,11 +322,10 @@ export function AppRail({
             <Plus className="h-[17px] w-[17px] shrink-0" />
             <span className="flex-1 truncate text-[13px] font-semibold tracking-tight">New product</span>
           </Link>
-          <div className="flex-1" />
         </>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-l-[4px] rounded-r-[12px] border-l-2 border-primary bg-muted/50">
-          <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+        <div className="flex shrink-0 flex-col rounded-l-[4px] rounded-r-[12px] border-l-2 border-primary bg-muted/50">
+          <div className="flex flex-col gap-0.5 p-2">
             <ProductPicker>
               <button className={cn('flex w-full items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-left transition-colors',
                 currentProduct ? 'border border-border bg-card hover:bg-muted' : 'border border-dashed border-primary/40 bg-primary/[0.04] hover:bg-primary/[0.07]')}>
@@ -312,6 +357,53 @@ export function AppRail({
           </div>
         </div>
       )}
+
+      {/* REPOSITORIES — header links to the full list; each repo expands to its surfaces */}
+      <div className="mt-3 flex flex-col gap-0.5">
+        <div className="flex items-center gap-1 px-1">
+          <Link href="/repositories"
+            className={cn('flex-1 truncate rounded-md px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide transition-colors hover:text-foreground',
+              pathname.startsWith('/repositories') ? 'text-primary' : 'text-muted-foreground')}>
+            Repositories
+          </Link>
+          <Link href="/repositories/new" title="New repository"
+            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+            <Plus className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+        {repos.length === 0 ? (
+          <p className="px-2.5 py-1 text-[11.5px] text-muted-foreground">No repositories yet.</p>
+        ) : repos.map((r) => {
+          const owner = r.owner!.username;
+          const key = `${owner}/${r.name}`;
+          const open = expanded.has(key);
+          const isCurrent = key === currentRepoKey;
+          return (
+            <div key={r.id} className="flex flex-col gap-0.5">
+              <button type="button" onClick={() => toggleRepo(key)} aria-expanded={open} title={key}
+                className={cn(ROW, 'nav-row h-[32px] gap-2 px-2 text-left hover:bg-muted',
+                  isCurrent ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] text-[9.5px] font-bold',
+                  isCurrent ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground/70')}>{initials(r.name)}</span>
+                <span className="flex-1 truncate text-[13px] font-medium tracking-tight">{r.name}</span>
+                <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
+              </button>
+              {open && (
+                <div className="ml-[18px] flex flex-col gap-0.5 border-l border-border pl-2">
+                  {getRepoNavigation(owner, r.name).map((item) => (
+                    <Link key={item.href} href={item.href}
+                      className={cn(rowCls(subActive(item.href)), 'nav-row h-[30px] gap-2.5 px-2')}>
+                      <item.icon className="h-[15px] w-[15px] shrink-0" />
+                      <span className="flex-1 truncate text-[13px] font-medium tracking-tight">{item.title}</span>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      </div>
 
       {/* ACCOUNT chip — sticky; the rail's workspace control (switch · settings · sign out in its menu) */}
       <AccountMenu>
