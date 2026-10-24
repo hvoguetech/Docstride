@@ -22,17 +22,12 @@ import { ContextPanel } from './context-panel';
 import { CommandPalette } from './command-palette';
 import { AskPanel } from './ask-panel';
 import { NotificationsPopover } from './notifications-popover';
+import { isRepoRoute } from './app-sections';
 
 const COLLAPSED_KEY = 'app-nav-collapsed';
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 const PRODUCT_KEY = (ws: string) => `settings.productId:${ws}`;
 
-// Known top-level (app) sections. Anything else with a two-segment path is a per-repo route
-// (/[owner]/[repo]/*), which owns its own chrome — used to suppress the shell top bar there.
-const APP_SECTIONS = new Set([
-  'workspaces', 'documents', 'inbox', 'reviews', 'builder', 'dashboard', 'admin', 'fleet',
-  'products', 'projects', 'repositories', 'settings', 'migrate', 'invite',
-]);
 
 interface Ws { slug: string; name?: string; owner_id?: string }
 interface ProductLite { id: string; name: string; slug?: string }
@@ -176,10 +171,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // their own nav + nested h-screen Assistant shell; (2) the canonical document editor
   // (/workspaces/{slug}/docs/{docId}) — it carries its own header + AI-chat rail, and the user
   // asked to leave the editor untouched, so the global Ask/Bell don't stack a second bar on it.
-  const seg0 = pathname.split('/').filter(Boolean)[0] ?? '';
-  const isRepoRoute = /^\/[^/]+\/[^/]+/.test(pathname) && !APP_SECTIONS.has(seg0);
+  const repoRoute = isRepoRoute(pathname);
   const isDocEditor = /^\/workspaces\/[^/]+\/docs\/[^/]+/.test(pathname);
-  const showTopBar = !isRepoRoute && !isDocEditor;
+  const showTopBar = !repoRoute && !isDocEditor;
 
   // Where the top bar (and thus the Ask trigger) is hidden, don't leave the panel orphaned —
   // close it so it never lingers over the doc editor / repo pages with no way to toggle it.

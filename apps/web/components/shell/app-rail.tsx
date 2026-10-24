@@ -26,7 +26,7 @@ import { usePathname } from 'next/navigation';
 import {
   Home, Inbox as InboxIcon, FileText, LayoutTemplate, Settings,
   LayoutGrid, ScrollText, BookOpen, Activity as ActivityIcon,
-  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight,
+  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -38,6 +38,7 @@ import {
 import { logoutAction } from '@/lib/server-actions/auth';
 import type { CurrentUser } from '@/lib/use-current-user';
 import { NavIcon } from './nav-rail-icons';
+import { isRepoRoute } from './app-sections';
 
 export type RailSection = 'ask' | 'products' | 'documents' | 'inbox' | 'settings' | null;
 export interface RailWorkspace { slug: string; name?: string; owner_id?: string }
@@ -97,6 +98,9 @@ export function AppRail({
     { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews'), badge: unread },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
+    // Repositories → each repo's project management (issues, board, releases, milestones…), which
+    // lives at /[owner]/[repo]/* with its own tab bar. Active on the list and inside any repo page.
+    { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname.startsWith('/repositories') || isRepoRoute(pathname) },
   ];
 
   const productBase = activeWs && activeProduct ? `/workspaces/${activeWs}/products/${activeProduct}` : '';

@@ -9,7 +9,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Search, Sparkles, FileText, Inbox as InboxIcon, Settings, CornerDownLeft } from 'lucide-react';
+import { Search, Sparkles, FileText, Inbox as InboxIcon, Settings, CornerDownLeft, FolderGit2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface Cmd { label: string; hint: string; href: string; Icon: typeof Search }
@@ -19,6 +19,7 @@ interface Cmd { label: string; hint: string; href: string; Icon: typeof Search }
 const COMMANDS: Cmd[] = [
   { label: 'Documents', hint: 'Open the library', href: '/documents', Icon: FileText },
   { label: 'Inbox', hint: 'Mentions & reviews', href: '/inbox', Icon: InboxIcon },
+  { label: 'Repositories', hint: 'Issues, boards & releases', href: '/repositories', Icon: FolderGit2 },
   { label: 'Settings', hint: 'Preferences & workspace', href: '/settings', Icon: Settings },
 ];
 
