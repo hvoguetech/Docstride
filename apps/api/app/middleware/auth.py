@@ -7,7 +7,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
-from ..core.security import verify_token
+from ..core.security import verify_token, hash_api_key, API_KEY_PREFIX
 from ..models import User
 
 # HTTP Bearer token scheme
@@ -61,11 +61,11 @@ def get_current_user_or_api_key(
     agent key; humans and legacy/unbound agent keys are unaffected.
     """
     if x_api_key:
-        user = db.query(User).filter(User.api_key == x_api_key).first()
+        user = db.query(User).filter(User.api_key == hash_api_key(x_api_key)).first()
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
-    elif token and token.credentials.startswith("gpc_"):
-        user = db.query(User).filter(User.api_key == token.credentials).first()
+    elif token and token.credentials.startswith(API_KEY_PREFIX):
+        user = db.query(User).filter(User.api_key == hash_api_key(token.credentials)).first()
         if not user:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
     else:

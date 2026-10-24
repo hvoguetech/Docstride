@@ -15,6 +15,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
+from ..core.security import generate_api_key, hash_api_key, api_key_hint, set_user_api_key
 from ..core.access import FULL_ACCESS_ROLES
 from ..middleware.auth import get_current_user
 from ..models.user import User
@@ -211,13 +212,6 @@ class AgentCreatedResponse(BaseModel):
     hint: str
 
 
-def _key_hint(key: Optional[str]) -> Optional[str]:
-    """Non-secret display hint for a key (never the full value)."""
-    if not key:
-        return None
-    return f"gpc_…{key[-4:]}" if len(key) >= 4 else "gpc_…"
-
-
 def _agent_username(name: str, db: Session) -> str:
     """A unique, <=20-char username derived from the display name.
 
@@ -252,14 +246,15 @@ async def create_agent(
         raise HTTPException(400, "Agent name is required")
 
     username = _agent_username(name, db)
-    key = f"gpc_{secrets.token_urlsafe(32)}"
+    key = generate_api_key()
     agent = User(
         username=username,
         email=f"{username}@agent.local",
         password_hash=None,
         user_type="agent",
         agent_config={"display_name": name, **({"model": data.model} if data.model else {})},
-        api_key=key,
+        api_key=hash_api_key(key),
+        api_key_hint=api_key_hint(key),
         created_by_id=current_user.id,  # the creator — the agent's authority ceiling (atlas #392)
     )
     db.add(agent)
@@ -285,7 +280,7 @@ async def create_agent(
         display_name=name,
         model=data.model,
         api_key=key,
-        hint=_key_hint(key),
+        hint=api_key_hint(key),
     )
 
 
@@ -310,8 +305,8 @@ async def rotate_agent_key(
     if "agent" not in get_user_roles(username, slug):
         raise HTTPException(404, f"Agent '{username}' is not a member of this workspace")
 
-    key = f"gpc_{secrets.token_urlsafe(32)}"
-    agent.api_key = key
+    key = generate_api_key()
+    set_user_api_key(agent, key)
     db.commit()
 
     cfg = agent.agent_config or {}
@@ -323,7 +318,7 @@ async def rotate_agent_key(
         display_name=cfg.get("display_name"),
         model=cfg.get("model"),
         api_key=key,
-        hint=_key_hint(key),
+        hint=api_key_hint(key),
     )
 
 

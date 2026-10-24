@@ -209,8 +209,8 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
     (services/agent_authz). This is how enforcement is activated for a real caller — vs. today's
     full-access agent keys. Shown ONCE; the minted principal is a normal workspace agent member, so
     rotate/revoke it afterwards on the Team → agents surface."""
-    import secrets
-    from .members import _agent_username, _key_hint
+    from .members import _agent_username
+    from ..core.security import generate_api_key, hash_api_key, api_key_hint
     from ..rbac.enforcer import assign_role
 
     _require_human(current_user)
@@ -243,14 +243,15 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
 
     label = (body.label if body else None) or getattr(cfg, "display_name", None) or key
     username = _agent_username(label, db)
-    api_key = f"gpc_{secrets.token_urlsafe(32)}"
+    api_key = generate_api_key()
     agent = User(
         username=username,
         email=f"{username}@agent.local",
         password_hash=None,
         user_type="agent",
         agent_config={"display_name": label, "definition_key": key},
-        api_key=api_key,
+        api_key=hash_api_key(api_key),
+        api_key_hint=api_key_hint(api_key),
         created_by_id=current_user.id,          # authority ceiling (atlas #392)
         agent_definition_key=key,               # ← scopes the key (enforcement binding)
         agent_workspace_id=ws.id,
@@ -268,7 +269,7 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
         pass
 
     return MintedKeyResponse(
-        username=username, api_key=api_key, hint=_key_hint(api_key),
+        username=username, api_key=api_key, hint=api_key_hint(api_key),
         definition_key=key, workspace=slug, repository=repo_full,
         allowed_tools=sorted(cfg.tool_policy or []),
     )

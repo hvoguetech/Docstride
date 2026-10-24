@@ -68,12 +68,15 @@ class User(Base):
         nullable=True,
         index=True,
     )
+    # SHA-256 hex digest of the agent API key — never the key itself (see core.security).
     api_key = Column(
         String(64),
         nullable=True,
         unique=True,
         index=True
     )
+    # Non-secret display hint ("gpc_…abcd") — the full key is only shown once.
+    api_key_hint = Column(String(16), nullable=True)
     # Scoped agent key binding (enforcement increment 1). When BOTH are set on a
     # user_type='agent' principal, its `gpc_` key is SCOPED: ros-tool writes are confined to this
     # AgentDefinition's effective allow-list and to this workspace (see services/agent_authz).

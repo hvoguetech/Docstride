@@ -5,9 +5,9 @@ from pydantic import BaseModel
 from typing import Optional
 from sqlalchemy.orm import Session
 from datetime import datetime, timezone
-import secrets
 
 from ..core.database import get_db
+from ..core.security import generate_api_key as new_api_key, set_user_api_key
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
@@ -630,8 +630,8 @@ async def generate_api_key(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Generate an API key for the current user (for agent access)."""
-    key = f"gpc_{secrets.token_urlsafe(32)}"
-    current_user.api_key = key
+    key = new_api_key()
+    set_user_api_key(current_user, key)
     db.commit()
     return {"api_key": key, "username": current_user.username}
 
