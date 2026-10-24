@@ -1,5 +1,6 @@
 """Issue API routes."""
 
+from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
 from pydantic import BaseModel, Field
@@ -1635,6 +1636,37 @@ async def set_primary_spec(
         acceptance_met=met,
         acceptance_not_met=not_met,
     )
+
+
+@router.post("/{number}/view")
+async def record_issue_view(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Record that the current user opened this issue, and return when they PREVIOUSLY opened it —
+    the baseline for the issue page's "what changed since you last viewed" banner. One call does
+    both so the page reads the old value and stores the new one atomically. ``previous_viewed_at``
+    is null on a first visit."""
+    from ..models.issue_view import IssueView
+
+    _repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    row = (db.query(IssueView)
+           .filter(IssueView.user_id == current_user.id, IssueView.issue_id == issue.id)
+           .with_for_update().first())
+    previous = row.last_viewed_at if row else None
+    now = datetime.now(timezone.utc)
+    if row:
+        row.last_viewed_at = now
+    else:
+        db.add(IssueView(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now))
+    db.commit()
+    return {
+        "previous_viewed_at": previous.isoformat() if previous else None,
+        "viewed_at": now.isoformat(),
+    }
 
 
 @router.get("/{number}/documents", response_model=List[IssueLinkedDocument])

@@ -7,6 +7,7 @@ from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
+from .issue_view import IssueView
 from .issue_carryover import IssueCarryover
 from .issue_embedding import IssueEmbedding
 from .mention import Mention, MENTION_SOURCE_TYPES
@@ -161,6 +162,7 @@ __all__ = [
     "Issue",
     "IssueDependency",
     "IssueEvent",
+    "IssueView",
     "IssueCarryover",
     "IssueEmbedding",
     "Label",

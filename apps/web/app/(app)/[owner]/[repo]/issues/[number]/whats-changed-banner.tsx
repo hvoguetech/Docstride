@@ -6,14 +6,17 @@
  * priority…), linked documents and their versions, PRs/commits/runs, and new comments — plus any
  * linked document that has moved past the version this issue refers to.
  *
- * "Last looked" is remembered per user + issue in this browser. On a first visit there's no baseline,
- * so it shows the latest few changes instead. The viewer's own changes are left out of the
+ * "Last looked" is stored server-side per user + issue (POST …/issues/{n}/view returns the previous
+ * visit and records this one), so it follows the user across browsers and devices; if that call fails
+ * it falls back to this browser's localStorage. On a first visit there's no baseline, so it shows the
+ * latest few changes instead. The viewer's own changes are left out of the
  * since-last-visit list (they already know).
  */
 
 import { useEffect, useMemo, useState } from 'react';
 import { History, X, FileWarning, MessageSquare } from 'lucide-react';
 import { useCurrentUser } from '@/lib/use-current-user';
+import { apiFetch } from '@/lib/use-api';
 
 export interface ChangeEvent {
   id: string;
@@ -31,6 +34,20 @@ export interface StaleDocLink {
 }
 
 const FIRST_VISIT_COUNT = 3;
+
+// One view-record per issue per page visit: React dev mode runs effects twice, and a second POST would
+// return the FIRST call's timestamp as "previous" (hiding every change). Share the in-flight call
+// briefly, then drop it so a later visit records a fresh view.
+const inflight = new Map<string, Promise<string | null>>();
+function recordView(viewPath: string): Promise<string | null> {
+  let p = inflight.get(viewPath);
+  if (!p) {
+    p = apiFetch<{ previous_viewed_at: string | null }>(viewPath, { method: 'POST' }).then((r) => r?.previous_viewed_at ?? null);
+    inflight.set(viewPath, p);
+    setTimeout(() => inflight.delete(viewPath), 5_000);
+  }
+  return p;
+}
 const COLLAPSED_COUNT = 5;
 
 function ago(iso: string): string {
@@ -49,9 +66,11 @@ function describe(e: ChangeEvent): string {
 }
 
 export function WhatsChangedBanner({
-  storageKey, events, staleDocs, onUpdateDoc,
+  viewPath, storageKey, events, staleDocs, onUpdateDoc,
 }: {
-  /** Identifies the issue (owner/repo#number); the viewer's username is appended. */
+  /** The issue's view endpoint, e.g. /repos/{owner}/{repo}/issues/{n}/view. */
+  viewPath: string;
+  /** Identifies the issue (owner/repo#number) for the localStorage fallback; the username is appended. */
   storageKey: string;
   events: ChangeEvent[];
   staleDocs: StaleDocLink[];
@@ -66,12 +85,19 @@ export function WhatsChangedBanner({
 
   useEffect(() => {
     if (!me) return;
-    const key = `issue-seen:${storageKey}:${me}`;
-    let prev: string | null = null;
-    try { prev = window.localStorage.getItem(key); } catch { /* ignore */ }
-    setSince(prev);
-    try { window.localStorage.setItem(key, new Date().toISOString()); } catch { /* ignore */ }
-  }, [storageKey, me]);
+    let cancelled = false;
+    recordView(viewPath)
+      .then((prev) => { if (!cancelled) setSince(prev); })
+      .catch(() => {
+        // Server unavailable → this browser's own record.
+        const key = `issue-seen:${storageKey}:${me}`;
+        let prev: string | null = null;
+        try { prev = window.localStorage.getItem(key); } catch { /* ignore */ }
+        try { window.localStorage.setItem(key, new Date().toISOString()); } catch { /* ignore */ }
+        if (!cancelled) setSince(prev);
+      });
+    return () => { cancelled = true; };
+  }, [viewPath, storageKey, me]);
 
   const { mode, changes, newComments } = useMemo(() => {
     // Compare as instants — server timestamps and the stored baseline use different ISO formats.

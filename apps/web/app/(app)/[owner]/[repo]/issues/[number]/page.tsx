@@ -943,6 +943,7 @@ export default function IssuePage() {
 
           {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
           <WhatsChangedBanner
+            viewPath={`/repos/${owner}/${repo}/issues/${issueNumber}/view`}
             storageKey={`${owner}/${repo}#${issueNumber}`}
             events={timeline}
             staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
