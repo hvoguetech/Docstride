@@ -1825,6 +1825,10 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
 
   const [selected, setSelected] = useState<HistoryRevision | null>(null);
   const [mode, setMode] = useState<'diff' | 'full'>('diff'); // "Changes" vs "Full text"
+  // Diff base override — compare the selected version against ANY other version. null = the default
+  // (the version it was built on), reset whenever a different version is selected.
+  const [compareId, setCompareId] = useState<string | null>(null);
+  useEffect(() => { setCompareId(null); }, [selected?.id]);
   const cache = useRef<Map<string, string>>(new Map());
   const [selText, setSelText] = useState<string | null>(null);
   const [prevText, setPrevText] = useState<string>('');
@@ -1861,18 +1865,22 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
     return t;
   };
 
+  // The diff's base: the picked comparison version, else the selected version's predecessor.
+  const baseOf = (rev: HistoryRevision): HistoryRevision | null =>
+    (compareId ? revisions.find((r) => r.id === compareId) : undefined) ?? prevOf(rev);
+
   useEffect(() => {
     if (!selected) { setSelText(null); setPrevText(''); return; }
     let cancelled = false;
     setBusy(true);
-    const prev = prevOf(selected);
+    const prev = baseOf(selected);
     Promise.all([fetchText(selected), prev ? fetchText(prev) : Promise.resolve('')])
       .then(([s, p]) => { if (!cancelled) { setSelText(s); setPrevText(p); } })
       .catch(() => { if (!cancelled) { setSelText(''); setPrevText(''); } })
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, workingDraft?.text]);
+  }, [selected?.id, compareId, workingDraft?.text]);
 
   return (
     <div className="flex max-h-[70vh] flex-col text-sm">
@@ -1904,8 +1912,10 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
           <div className="px-3.5 py-6 text-center text-[12px] text-muted-foreground">No versions yet.</div>
         ) : selected ? (
           <HistoryDetail
-            rev={selected} prev={prevOf(selected)} mode={mode} setMode={setMode}
+            rev={selected} prev={baseOf(selected)} mode={mode} setMode={setMode}
             busy={busy} selText={selText} prevText={prevText}
+            compareOptions={revisions.filter((r) => r.id !== selected.id)}
+            onCompareChange={(id) => setCompareId(id)}
             canRestore={canRestore} onRestore={onRestore}
           />
         ) : (
@@ -1964,8 +1974,10 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
 
 function HistoryDetail({
   rev, prev, mode, setMode, busy, selText, prevText, canRestore = false, onRestore,
+  compareOptions = [], onCompareChange,
 }: {
   rev: HistoryRevision; prev: HistoryRevision | null;
+  compareOptions?: HistoryRevision[]; onCompareChange?: (id: string) => void;
   mode: 'diff' | 'full'; setMode: (m: 'diff' | 'full') => void;
   busy: boolean; selText: string | null; prevText: string;
   canRestore?: boolean; onRestore?: (revisionNumber: number) => void;
@@ -2028,7 +2040,26 @@ function HistoryDetail({
         </div>
         {mode === 'diff' && (
           <span className="ml-auto flex items-center gap-2 text-[11px]">
-            <span className="text-muted-foreground">{prev ? `vs v${prev.revision_number}` : 'first version'}</span>
+            {compareOptions.length > 0 && onCompareChange ? (
+              <label className="flex items-center gap-1 text-muted-foreground">
+                vs
+                <select
+                  value={prev?.id ?? ''}
+                  onChange={(e) => onCompareChange(e.target.value)}
+                  title="Compare this version against another version"
+                  className="h-6 rounded-[6px] border border-border bg-card px-1 text-[11px] text-foreground"
+                >
+                  {!prev && <option value="" disabled>nothing (first version)</option>}
+                  {compareOptions.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.is_draft ? 'Unpublished draft' : `v${r.revision_number}`}{r.is_live ? ' (current)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <span className="text-muted-foreground">{prev ? `vs v${prev.revision_number}` : 'first version'}</span>
+            )}
             {added > 0 && <span className="font-mono text-emerald-600 dark:text-emerald-400">+{added}</span>}
             {removed > 0 && <span className="font-mono text-red-600 dark:text-red-400">−{removed}</span>}
           </span>
@@ -2042,11 +2073,11 @@ function HistoryDetail({
           <pre className="whitespace-pre-wrap break-words rounded-[8px] border border-border bg-card p-2.5 font-mono text-[11.5px] leading-relaxed">{selText || ' '}</pre>
         ) : !prev ? (
           <div className="rounded-[8px] border border-border bg-card p-2.5">
-            <div className="mb-1.5 text-[11px] text-muted-foreground">Initial version — no earlier version to compare against.</div>
+            <div className="mb-1.5 text-[11px] text-muted-foreground">Initial version — no earlier version to compare against. Pick one above to compare.</div>
             <pre className="whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed">{selText || ' '}</pre>
           </div>
         ) : added === 0 && removed === 0 ? (
-          <div className="rounded-[8px] border border-border bg-card p-2.5 text-[12px] text-muted-foreground">No text changes in this version.</div>
+          <div className="rounded-[8px] border border-border bg-card p-2.5 text-[12px] text-muted-foreground">No text differences from {prev.is_draft ? "the unpublished draft" : `v${prev.revision_number}`}.</div>
         ) : (
           <pre className="overflow-x-auto rounded-[8px] border border-border bg-card p-2.5 font-mono text-[11.5px] leading-relaxed">
             {rows.map((row, i) => (
