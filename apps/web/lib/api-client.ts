@@ -2,7 +2,13 @@
  * API client for communicating with the FastAPI backend
  */
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+// Server-side (server components / actions) may need a different address than the browser:
+// under docker compose, localhost:4000 inside the web container is the web container itself,
+// so API_INTERNAL_URL (e.g. http://api:4000) takes precedence when not running in a browser.
+const API_BASE_URL =
+  (typeof window === 'undefined' && process.env.API_INTERNAL_URL) ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'http://localhost:4000';
 const API_V1 = '/api/v1';
 
 interface RequestOptions {

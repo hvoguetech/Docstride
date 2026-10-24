@@ -113,6 +113,9 @@ services:
     restart: unless-stopped
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:4000
+      # Server-side calls (getCurrentUser etc.) run inside this container, where localhost
+      # is the web container — reach the api over the compose network instead.
+      API_INTERNAL_URL: http://api:4000
     ports:
       - "3000:3000"
     depends_on:
