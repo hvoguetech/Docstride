@@ -68,7 +68,19 @@ const CAPABILITY_CATALOG: PickerGroup[] = [
     { v: 'list_issues', label: 'List / search issues' }, { v: 'search_code', label: 'Search code' },
     { v: 'find_similar_issues', label: 'Find similar issues' }, { v: 'assemble_context', label: 'Assemble context' },
     { v: 'get_prior_directions', label: 'Read prior directions' }, { v: 'list_ready_work', label: 'List ready work' },
-    { v: 'query_project_data', label: 'Query project data (SQL)' },
+    { v: 'query_project_data', label: 'Query project data (SQL)' }, { v: 'graph_ask', label: 'Ask the knowledge graph' },
+    { v: 'reindex_code', label: 'Reindex code' },
+  ] },
+  { group: 'Documents', tools: [
+    { v: 'create_document', label: 'Create documents' }, { v: 'update_document', label: 'Revise documents' },
+    { v: 'move_document', label: 'Move documents' }, { v: 'create_folder', label: 'Create folders' },
+    { v: 'remove_document_reference', label: 'Remove document references' },
+    { v: 'request_document_review', label: 'Request review' }, { v: 'submit_document_review', label: 'Submit a review (advisory)' },
+    { v: 'link_document_to_issue', label: 'Link documents to issues' }, { v: 'set_primary_spec', label: 'Set primary spec' },
+    { v: 'unlink_document_from_issue', label: 'Unlink documents from issues' },
+    { v: 'publish_document_draft', label: 'Publish drafts' }, { v: 'discard_document_draft', label: 'Discard drafts' },
+    { v: 'submit_spec_for_review', label: 'Submit spec for review (not approve)' },
+    { v: 'resume_spec_editing', label: 'Reopen bounced spec' },
   ] },
   { group: 'Spec authoring (drafts)', tools: [
     { v: 'create_spec_section', label: 'Create spec sections' }, { v: 'update_section_status', label: 'Update section status' },
@@ -76,21 +88,26 @@ const CAPABILITY_CATALOG: PickerGroup[] = [
     { v: 'update_acceptance_criterion', label: 'Update acceptance criteria (not waive)' },
     { v: 'delete_acceptance_criterion', label: 'Delete acceptance criteria' },
     { v: 'extract_spec_sections_from_body', label: 'Extract spec sections' }, { v: 'add_document_reference', label: 'Add document references' },
+    { v: 'update_spec_section', label: 'Edit / reorder spec sections' }, { v: 'delete_spec_section', label: 'Delete spec sections' },
+    { v: 'update_acceptance_criterion_text', label: 'Edit acceptance criteria wording' },
   ] },
   { group: 'Planning', tools: [
     { v: 'create_task', label: 'Create tasks' }, { v: 'add_dependency', label: 'Add dependencies' },
     { v: 'set_parent', label: 'Set parent' }, { v: 'link_issues', label: 'Link issues' },
     { v: 'create_release', label: 'Create releases' }, { v: 'attach_issue_to_release', label: 'Attach issue to release' },
     { v: 'create_proposal', label: 'Propose (governance)' }, { v: 'promote_direction', label: 'Promote direction' },
+    { v: 'create_milestone', label: 'Create milestones' },
   ] },
   { group: 'Issue updates (non-terminal)', tools: [
     { v: 'claim_issue', label: 'Claim issue' }, { v: 'update_issue', label: 'Update issue fields (cannot close)' },
+    { v: 'check_issue_transition', label: 'Preview a state change (gates)' },
     { v: 'mark_dev_done', label: 'Mark dev done' }, { v: 'report_blocker', label: 'Report blocker' },
     { v: 'link_commit', label: 'Link commit' }, { v: 'link_pull_request', label: 'Link pull request' },
     { v: 'save_carryover', label: 'Save carryover' },
   ] },
   { group: 'Notes & comments', tools: [
     { v: 'add_comment', label: 'Comment on issues' }, { v: 'create_note', label: 'Create notes' },
+    { v: 'promote_note', label: 'Promote notes' }, { v: 'attach_artifact', label: 'Attach artifacts' },
   ] },
 ];
 const TOOL_LABEL: Record<string, string> = Object.fromEntries(

@@ -258,6 +258,8 @@ async def create_issue(
 
     # Create issue
     issue_dict = issue_data.dict()
+    if issue_dict.get('type') is None:
+        issue_dict.pop('type', None)   # unset → the column default ('task')
     label_ids = issue_dict.pop('label_ids', [])
     assignee_ids = issue_dict.pop('assignee_ids', [])
     group_ids = issue_dict.pop('group_ids', [])
@@ -550,7 +552,7 @@ async def check_transition(
     number: int,
     data: CheckTransitionRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Check if an issue can transition to a new state, based on gate rules."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -965,6 +967,7 @@ async def update_issue(
     _old_audit = {
         "title": issue.title,
         "body": issue.body,
+        "type": issue.type,
         "priority": str(issue.priority.value) if issue.priority else None,
         "milestone_id": str(issue.milestone_id) if issue.milestone_id else None,
         "release_id": str(issue.release_id) if issue.release_id else None,
@@ -1129,6 +1132,8 @@ async def update_issue(
         # Store the full before/after body so the audit trail preserves description
         # history (mirrors title_changed). Spec documents are versioned separately.
         _audit("body_changed", _old_audit["body"], issue.body, comment="Description edited")
+    if "type" in update_dict and issue.type != _old_audit["type"]:
+        _audit("type_changed", _old_audit["type"], issue.type)
     _np = str(issue.priority.value) if issue.priority else None
     if _np != _old_audit["priority"]:
         _audit("priority_changed", _old_audit["priority"], _np)
@@ -1308,7 +1313,7 @@ async def list_comments(
     repo: str,
     number: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """List comments for an issue."""
     repository = get_repository_or_404(owner, repo, db, current_user)

@@ -459,6 +459,8 @@ def test_error_status_surfaces_detail(api):
         "error": True,
         "status": 422,
         "detail": "Evidence is required when setting status to 'met'",
+        # agent-first P0.3: a readable one-line message rides alongside the raw detail.
+        "message": "Evidence is required when setting status to 'met'",
     }
 
 

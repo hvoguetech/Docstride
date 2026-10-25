@@ -799,6 +799,9 @@ async def create_document(
     # If superseding another document, validate it belongs to this repository
     superseded = None
     if doc_data.supersedes_id is not None:
+        # Superseding retires a document — a human-only accountability action (same rule as
+        # POST /documents/{id}/supersede), so an agent can't do it through create either.
+        _require_human(current_user)
         superseded = db.query(Document).filter(
             Document.id == doc_data.supersedes_id,
             Document.repository_id == repository.id,
@@ -2376,6 +2379,14 @@ class PublishDraftRequest(BaseModel):
     summary: Optional[str] = Field(None, max_length=500)
 
 
+def _agent_may_edit(document, current_user) -> None:
+    """Agents publish/discard drafts under the same rule as their other edits: only while the spec is
+    unapproved (draft / needs_rework) and unlocked. Humans are unaffected."""
+    if getattr(current_user, "user_type", "human") == "agent":
+        from .agent import _ensure_may_edit_structure
+        _ensure_may_edit_structure(document, current_user)
+
+
 @router.post("/{doc_id}/publish", response_model=DocumentRevisionResponse)
 async def publish_draft(
     owner: str,
@@ -2383,7 +2394,7 @@ async def publish_draft(
     doc_id: str,
     body: Optional[PublishDraftRequest] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Publish the working draft: promote the draft revision to the live/current version. THIS is when
     the KB/agents/readiness catch up (reindex + re-extract / score / structure / embed). 400 if there's
@@ -2395,6 +2406,7 @@ async def publish_draft(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
+    _agent_may_edit(document, current_user)
     from ..services.document_versions import lock_document, prepare_publish
     document = lock_document(db, document)
     if document.is_locked:
@@ -2441,7 +2453,7 @@ async def discard_draft(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Discard the working draft: drop the staged revision, leaving the live version untouched.
     Idempotent — returns 204 even when there's no open draft."""
@@ -2451,6 +2463,7 @@ async def discard_draft(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
+    _agent_may_edit(document, current_user)
     from ..services.document_versions import lock_document
     document = lock_document(db, document)
     draft_id = document.draft_revision_id
@@ -3905,7 +3918,7 @@ async def update_section(
     section_id: str,
     data: SpecSectionUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Update a spec section (status, content, assignment, linked issue/PR)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -3927,6 +3940,10 @@ async def update_section(
         _ensure_document_unlocked(document)
 
     update_data = data.model_dump(exclude_unset=True)
+    # Agents may restructure (title/content/position…) only while the spec is unapproved; a
+    # status-only change is progress tracking, which agents already do via update_section_status.
+    if document and set(update_data) - {"status"}:
+        _agent_may_edit(document, current_user)
 
     # Validate status if being updated
     valid_statuses = ["not_started", "in_progress", "implemented", "reviewed"]
@@ -3951,7 +3968,7 @@ async def delete_section(
     doc_id: str,
     section_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Delete a spec section."""
     repository = get_repository_or_404(owner, repo, db, current_user)
@@ -3971,6 +3988,7 @@ async def delete_section(
     document = db.query(Document).filter(Document.id == section.document_id).first()
     if document:
         _ensure_document_unlocked(document)
+        _agent_may_edit(document, current_user)
 
     db.delete(section)
     db.commit()
@@ -4143,7 +4161,7 @@ async def update_acceptance_criterion(
     ac_id: str,
     data: AcceptanceCriterionUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Update an acceptance criterion's description, category, or position."""
     get_repository_or_404(owner, repo, db, current_user)
@@ -4153,6 +4171,7 @@ async def update_acceptance_criterion(
     document = db.query(Document).filter(Document.id == section.document_id).first()
     if document:
         _ensure_document_unlocked(document)
+        _agent_may_edit(document, current_user)
 
     ac = db.query(AcceptanceCriterion).filter(
         AcceptanceCriterion.id == ac_id,
@@ -4481,10 +4500,10 @@ async def submit_spec_for_review(
     doc_id: str,
     data: SpecSubmitRequest = SpecSubmitRequest(),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """PM submits a spec for engineering review (draft → in_review).
-    Gate: every section must have >=1 acceptance criterion (the PM bar)."""
+    """PM — or an agent (submitting EXECUTES work; approving stays human) — submits a spec for
+    engineering review (draft → in_review). Gate: every section must have >=1 acceptance criterion."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = _get_spec_or_404(repository, doc_id, db)
     _guard_readiness(document, "in_review")
@@ -4616,9 +4635,9 @@ async def resume_spec_editing(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """PM reopens a bounced spec for editing (needs_rework → draft)."""
+    """PM or agent reopens a bounced spec for editing (needs_rework → draft)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = _get_spec_or_404(repository, doc_id, db)
     _guard_readiness(document, "draft")

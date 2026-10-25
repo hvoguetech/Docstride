@@ -39,6 +39,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "get_document", "search_code", "assemble_context", "get_prior_directions",
             "create_spec_section", "update_section_status", "create_acceptance_criterion",
             "delete_acceptance_criterion", "extract_spec_sections_from_body", "add_document_reference",
+            "update_spec_section", "delete_spec_section", "update_acceptance_criterion_text",
         ],
     },
     "reviewer": {
@@ -57,7 +58,8 @@ BUILTIN_ROLES: dict[str, dict] = {
         "capabilities": [
             "get_document", "get_issue", "get_issue_context", "get_issue_links", "list_issues",
             "find_similar_issues", "search_code", "assemble_context", "get_prior_directions",
-            "create_task", "add_dependency", "set_parent", "link_issues",
+            "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
+            "link_document_to_issue",
         ],
     },
     "test_case_planner": {
@@ -79,6 +81,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "get_prior_directions", "claim_issue", "update_section_status",
             "update_acceptance_criterion", "link_commit", "link_pull_request", "add_comment",
             "save_carryover", "report_blocker", "mark_dev_done",
+            "link_document_to_issue", "create_note", "attach_artifact", "check_issue_transition",
         ],
     },
     "program_manager": {
@@ -91,6 +94,29 @@ BUILTIN_ROLES: dict[str, dict] = {
             "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
             "attach_issue_to_release", "update_issue", "add_comment", "report_blocker",
             "create_proposal", "promote_direction", "save_carryover",
+            "create_milestone", "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
+            "request_document_review", "create_note", "promote_note", "attach_artifact",
+            "check_issue_transition",
+        ],
+    },
+    "doc_author": {
+        "label": "Doc Author",
+        "description": "Writes and maintains documents end to end: creates and revises documents (incl. diagram, "
+                       "data-model, mockup and drawing blocks), structures specs into sections + acceptance "
+                       "criteria, files them, links them to issues at a version, and requests review. Cannot "
+                       "approve a spec or waive criteria — humans release.",
+        "pipeline": False,
+        "capabilities": [
+            "get_document", "get_issue", "get_issue_context", "list_issues", "search_code",
+            "assemble_context", "get_prior_directions", "query_project_data", "graph_ask",
+            "create_document", "update_document", "move_document", "create_folder",
+            "add_document_reference", "remove_document_reference",
+            "create_spec_section", "create_acceptance_criterion", "delete_acceptance_criterion",
+            "update_spec_section", "delete_spec_section", "update_acceptance_criterion_text",
+            "extract_spec_sections_from_body", "request_document_review",
+            "publish_document_draft", "discard_document_draft", "submit_spec_for_review", "resume_spec_editing",
+            "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
+            "add_comment", "create_note",
         ],
     },
     CUSTOM_ROLE_KEY: {

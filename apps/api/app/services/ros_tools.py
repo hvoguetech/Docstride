@@ -41,6 +41,8 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/repos/{owner}/{repo}/kb/ask"):                   "query_project_data",
     ("GET",  "/api/v1/repos/{owner}/{repo}/context/directions"):       "get_prior_directions",
     ("GET",  "/api/v1/repos/{owner}/{repo}/tasks/queue"):              "list_ready_work",
+    ("POST", "/api/v1/repos/{owner}/{repo}/graph/ask"):                "graph_ask",
+    ("POST", "/api/v1/repos/{owner}/{repo}/issues/{n}/check-transition"): "check_issue_transition",  # POST read
     # ── writes ────────────────────────────────────────────────────────────────
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/claim-issue"):                              "claim_issue",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/carryover"):                           "save_carryover",
@@ -67,6 +69,39 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/report-blocker"):                            "report_blocker",
     ("POST",   "/api/v1/repos/{owner}/{repo}/context/directions/promote"):                      "promote_direction",
     ("POST",   "/api/v1/proposals"):                                                            "create_proposal",
+    # ── agent-first P0.1: every write the MCP server calls is mapped (guarded by
+    #    tests/test_ros_tools_coverage.py, which fails on any unmapped MCP write) ─────────────────
+    ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/{id}/close"):                                "close_work",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/revision"):               "update_document",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/folder"):                 "move_document",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/folders"):                                         "create_folder",
+    ("DELETE", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/references/{ref}"):             "remove_document_reference",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/documents/{doc_id}"):                   "link_document_to_issue",
+    ("PUT",    "/api/v1/repos/{owner}/{repo}/issues/{n}/documents/{doc_id}/primary"):           "set_primary_spec",
+    ("DELETE", "/api/v1/repos/{owner}/{repo}/issues/{n}/documents/{doc_id}"):                   "unlink_document_from_issue",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/request-review"):               "request_document_review",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/reviews"):                      "submit_document_review",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/milestones"):                               "create_milestone",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/assets"):                               "attach_artifact",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/milestones/{milestone_id}/assets"):         "attach_artifact",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/releases/{release_id}/assets"):                    "attach_artifact",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/assets/{asset_id}/complete"):                      "attach_artifact",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/assets/{asset_id}/share"):                         "attach_artifact",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/notes"):                                           "create_note",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/notes/{note_id}/promote"):                         "promote_note",
+    ("POST",   "/api/v1/proposals/{proposal_id}/decide"):                                       "decide_proposal",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/code-index/reindex"):                              "reindex_code",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/graph/dedup/merge"):                               "graph_dedup_merge",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/graph/conflicts/resolve"):                         "graph_conflict_resolve",
+    # ── agent-first P0.2: drafts + spec stages (approve / request-changes stay human-only) ─────────
+    ("POST",   "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/publish"):                      "publish_document_draft",
+    ("DELETE", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/draft"):                        "discard_document_draft",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/submit-for-review"):            "submit_spec_for_review",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/resume-editing"):               "resume_spec_editing",
+    # ── agent-first P0.3: structure edits (agent-gated to unapproved, unlocked specs) ───────────────
+    ("PATCH",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}"):        "update_spec_section",
+    ("DELETE", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}"):        "delete_spec_section",
+    ("PATCH",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}"): "update_acceptance_criterion_text",
     # ── agent-driven approval workflows (atlas #680) — the approvals agent's surface ───────────
     ("GET",  "/api/v1/workspaces/{slug}/approvals/runs"):                    "list_approval_runs",
     ("GET",  "/api/v1/workspaces/{slug}/approvals/runs/{run_id}"):          "get_approval_run",
@@ -87,6 +122,10 @@ _BASELINE_RAW = {
     ("GET", "/api/v1/agent/work"),
     ("POST", "/api/v1/agent/work/{invocation_id}/claim"),
     ("POST", "/api/v1/agent/outcomes"),
+    # Run telemetry — every agent opens / heartbeats / closes its run (agent-first P0.1).
+    ("POST", "/api/v1/runs/open"),
+    ("POST", "/api/v1/runs/{run_id}/heartbeat"),
+    ("POST", "/api/v1/runs/{run_id}/close"),
 }
 BASELINE = {(m, normalize(p)) for (m, p) in _BASELINE_RAW}
 

@@ -71,8 +71,33 @@ _BEAD_STATUSES = {"open", "in_progress", "dev_done", "closed", "blocked"}
 _BEAD_CLOSE_STATUSES = {"closed"}
 
 
+async def _emit_issue_event(event_type: str, issue: Issue, repository: Repository, user,
+                            old_state: Optional[str] = None) -> None:
+    """Emit the same automation events the /issues routes do, so work an agent creates or closes
+    through these routes still fires automations, command triggers and notifications (agent-first
+    P0.4). Best-effort: an event-bus failure never fails the write."""
+    try:
+        from ..services.event_bus import event_bus
+        state = str(issue.state.value) if getattr(issue, "state", None) is not None else "open"
+        payload = {
+            "issue": {
+                "id": str(issue.id), "title": issue.title, "number": issue.number, "state": state,
+                "priority": str(issue.priority.value) if getattr(issue, "priority", None) is not None else "normal",
+            },
+            "actor": {"id": str(user.id), "username": user.username,
+                      "user_type": getattr(user, "user_type", "human")},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        }
+        if event_type == "issue_closed":
+            payload.update(old_state=old_state, new_state=state)
+            await event_bus.emit("issue_state_changed", payload)
+        await event_bus.emit(event_type, payload)
+    except Exception:  # pragma: no cover - events are best-effort
+        pass
+
+
 def _gate_and_close_bead(
-    db: Session, repository: Repository, bead_id: str, actor: str, reason: str = ""
+    db: Session, repository: Repository, bead_id: str, actor: str, reason: str = "", user=None,
 ) -> dict:
     """Shared, gated close path for a bead — the SINGLE back door for closing
     spec-linked work in the Dolt store.
@@ -102,6 +127,15 @@ def _gate_and_close_bead(
     # Dolt bead. Fail loudly (404) instead of reporting a close that mutated nothing.
     if pg_issue is None:
         raise HTTPException(status_code=404, detail=f"Issue {bead_id} not found")
+
+    # Close gate parity with PATCH /issues/{n}: an agent may only close an issue it holds the lock on.
+    already_closed = getattr(pg_issue, "state", None) == IssueState.CLOSED
+    if (user is not None and getattr(user, "user_type", "human") == "agent" and not already_closed
+            and not (pg_issue.is_locked and pg_issue.locked_by_id == user.id)):
+        raise HTTPException(
+            status_code=423,
+            detail="Agents must hold the issue lock to close it. Claim/lock the issue first.",
+        )
 
     # AC-at-close gate — only meaningful when a spec-linked Issue exists. Reuse the
     # shared checker so REST and bead close paths enforce identical invariants. If
@@ -683,6 +717,7 @@ async def create_bead(
         db, "created", issue=issue, actor=current_user.username, actor_id=current_user.id
     )
     db.commit()
+    await _emit_issue_event("issue_created", issue, repository, current_user)
 
     # Emit notification (best-effort).
     try:
@@ -808,10 +843,15 @@ async def update_bead(
     # sync — so the two close doors are behaviourally identical.
     if status in _BEAD_CLOSE_STATUSES:
         repository = _get_repository_or_404(owner, repo, db, current_user)
+        _before = issue_graph.resolve_issue(db, repository.id, bead_id)
+        _old_state = str(_before.state.value) if _before is not None and _before.state is not None else None
         # Raises 409 (before any Dolt write) if the AC-at-close gate blocks.
         _gate_and_close_bead(
-            db, repository, bead_id, actor=current_user.username, reason=reason
+            db, repository, bead_id, actor=current_user.username, reason=reason, user=current_user
         )
+        _closed = issue_graph.resolve_issue(db, repository.id, bead_id)
+        if _closed is not None and _old_state != "closed":
+            await _emit_issue_event("issue_closed", _closed, repository, current_user, old_state=_old_state)
         # Apply any non-status updates (assignee/priority) alongside the close, on Postgres.
         side_updates = {}
         if assignee or priority is not None:
@@ -902,9 +942,15 @@ async def close_bead(
     PATCH-status close door are guaranteed to enforce identical invariants.
     """
     repository = _get_repository_or_404(owner, repo, db, current_user)
-    return _gate_and_close_bead(
-        db, repository, bead_id, actor=current_user.username, reason=reason
+    before = issue_graph.resolve_issue(db, repository.id, bead_id)
+    old_state = str(before.state.value) if before is not None and before.state is not None else None
+    result = _gate_and_close_bead(
+        db, repository, bead_id, actor=current_user.username, reason=reason, user=current_user
     )
+    issue = issue_graph.resolve_issue(db, repository.id, bead_id)
+    if issue is not None and old_state != "closed":
+        await _emit_issue_event("issue_closed", issue, repository, current_user, old_state=old_state)
+    return result
 
 
 class DecomposeRequest(BaseModel):

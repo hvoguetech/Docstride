@@ -485,7 +485,7 @@ export default function IssuePage() {
         pr_linked: 'linked a pull request', commit_linked: 'linked a commit',
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
-        doc_version_changed: 'changed the document version',
+        doc_version_changed: 'changed the document version', type_changed: 'changed the type',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');

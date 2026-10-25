@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import uuid
 
 from ..models.issue import IssueState, IssuePriority
@@ -78,8 +78,19 @@ class IssueBase(BaseModel):
     priority: IssuePriority = IssuePriority.NORMAL
 
 
+def _valid_issue_type(v: Optional[str]) -> Optional[str]:
+    from ..models.issue import ISSUE_TYPES
+    if v is None:
+        return v
+    v = v.strip().lower()
+    if v not in ISSUE_TYPES:
+        raise ValueError(f"type must be one of {', '.join(ISSUE_TYPES)}")
+    return v
+
+
 class IssueCreate(IssueBase):
     """Schema for issue creation."""
+    type: Optional[str] = None   # task | bug | feature | epic | chore | ticket (default task)
     label_ids: List[uuid.UUID] = []
     assignee_ids: List[uuid.UUID] = []
     milestone_id: Optional[uuid.UUID] = None
@@ -88,6 +99,8 @@ class IssueCreate(IssueBase):
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
     folder_ids: List[uuid.UUID] = []      # whole folders to attach at creation (atlas #255)
 
+    _v_type = field_validator("type")(_valid_issue_type)
+
 
 class IssueUpdate(BaseModel):
     """Schema for issue updates."""
@@ -95,6 +108,7 @@ class IssueUpdate(BaseModel):
     body: Optional[str] = None
     state: Optional[IssueState] = None
     priority: Optional[IssuePriority] = None
+    type: Optional[str] = None   # task | bug | feature | epic | chore | ticket
     label_ids: Optional[List[uuid.UUID]] = None
     assignee_ids: Optional[List[uuid.UUID]] = None
     milestone_id: Optional[uuid.UUID] = None
@@ -103,6 +117,8 @@ class IssueUpdate(BaseModel):
     # Optimistic concurrency (atlas #347): if provided, the update is rejected 409 unless it
     # matches the issue's current version. Omit it to opt out (backward compatible).
     expected_version: Optional[int] = None
+
+    _v_type = field_validator("type")(_valid_issue_type)
 
 
 class AssigneeResponse(BaseModel):

@@ -147,6 +147,23 @@ def _auth_header() -> dict:
     return {}
 
 
+def _error_message(detail: Any) -> str:
+    """One readable line from an API error detail: pydantic 422 lists become "field: problem; …",
+    gate/enforcement dicts use their message/reason, anything else is stringified."""
+    if isinstance(detail, list):
+        parts = []
+        for e in detail:
+            if isinstance(e, dict):
+                loc = ".".join(str(x) for x in (e.get("loc") or []) if x not in ("body", "query", "path"))
+                parts.append(f"{loc}: {e.get('msg', '')}" if loc else str(e.get("msg", e)))
+            else:
+                parts.append(str(e))
+        return "; ".join(parts)
+    if isinstance(detail, dict):
+        return str(detail.get("message") or detail.get("reason") or detail.get("detail") or detail)
+    return str(detail)
+
+
 def _request(method: str, path: str, *, params: Optional[dict] = None, json: Optional[dict] = None) -> Any:
     """Call the FastAPI backend. Returns parsed JSON on success, or a structured
     {error, status, detail} dict on a 4xx/5xx so the agent gets the gate's reason
@@ -166,7 +183,7 @@ def _request(method: str, path: str, *, params: Optional[dict] = None, json: Opt
             detail = resp.json().get("detail")
         except Exception:
             detail = resp.text
-        return {"error": True, "status": resp.status_code, "detail": detail}
+        return {"error": True, "status": resp.status_code, "detail": detail, "message": _error_message(detail)}
     if resp.status_code == 204 or not resp.content:
         return {"ok": True}
     return resp.json()
@@ -687,15 +704,55 @@ def link_commit(issue_number: int, commit_sha: str, message: str = "", author: s
 
 @mcp.tool()
 def update_issue(issue_number: int, state: str = "", priority: str = "",
-                 title: str = "", body: str = "", owner: str = "", repo: str = "") -> Any:
-    """Update an issue's mutable fields (state/priority/title/body). Use for state
-    transitions during work — e.g. move to 'in_progress'. State changes are subject to
-    the repo's transition gates (a 409 with the gate reason is returned if blocked;
-    closing an issue with unmet acceptance criteria is refused — use close_work, which
-    enforces the AC gate). Only non-empty fields are sent."""
+                 title: str = "", body: str = "", type: str = "",
+                 labels: Optional[list[str]] = None, add_labels: Optional[list[str]] = None,
+                 remove_labels: Optional[list[str]] = None, assignees: Optional[list[str]] = None,
+                 milestone: str = "", release: str = "", groups: Optional[list[str]] = None,
+                 expected_version: Optional[int] = None, owner: str = "", repo: str = "") -> Any:
+    """Update an issue's fields. Only the fields you pass change.
+
+    - state: 'open' | 'closed' (the only two states). Closing is gated (acceptance criteria, and an
+      agent must hold the issue lock) — prefer close_work. Board progress (in progress, blocked,
+      dev done) moves via claim_issue, report_blocker and mark_dev_done, not state.
+    - priority: urgent | high | normal | low. type: task | bug | feature | epic | chore | ticket.
+    - labels REPLACES the label set; add_labels / remove_labels adjust it. assignees REPLACES the
+      assignees (usernames). milestone (title), release (name), groups (names or paths).
+    - expected_version: optimistic concurrency — refused (409) if the issue changed meanwhile.
+
+    Names are resolved strictly: if any label / user / milestone / release / group doesn't exist,
+    NOTHING is changed and the error lists the unknown names. Transition gates return their reason."""
     o, r = _repo(owner, repo)
-    payload = {"state": state or None, "priority": priority or None,
-               "title": title or None, "body": body or None}
+    payload: dict = {"state": state or None, "priority": priority or None, "title": title or None,
+                     "body": body or None, "type": type or None, "expected_version": expected_version}
+    unknown: dict = {}
+    if labels is not None or add_labels or remove_labels:
+        all_labels = _listing(_request("GET", f"/repos/{o}/{r}/issues/labels"), "labels")
+        if labels is not None:
+            payload["label_ids"], unknown["labels"] = _resolve(all_labels, labels, ("name",))
+        else:
+            cur = _request("GET", f"/repos/{o}/{r}/issues/{issue_number}")
+            cur_ids = [l.get("id") for l in (cur.get("labels") or [])] if isinstance(cur, dict) else []
+            add_ids, unk_add = _resolve(all_labels, add_labels, ("name",))
+            rm_ids, unk_rm = _resolve(all_labels, remove_labels, ("name",))
+            unknown["labels"] = unk_add + unk_rm
+            payload["label_ids"] = [i for i in dict.fromkeys(cur_ids + add_ids) if i not in set(rm_ids)]
+    if assignees is not None:
+        members = _request("GET", f"/repos/{o}/{r}/members")
+        payload["assignee_ids"], unknown["assignees"] = _resolve(members, assignees, ("username",))
+    if milestone:
+        ids, unknown["milestone"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/issues/milestones"), "milestones"),
+                                             [milestone], ("title", "name"))
+        payload["milestone_id"] = ids[0] if ids else None
+    if release:
+        ids, unknown["release"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/releases"), "releases"),
+                                           [release], ("name",))
+        payload["release_id"] = ids[0] if ids else None
+    if groups is not None:
+        payload["group_ids"], unknown["groups"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/groups"), "groups"),
+                                                           groups, ("name", "path"))
+    err = _unknown_error(**unknown)
+    if err:
+        return err
     return _request("PATCH", f"/repos/{o}/{r}/issues/{issue_number}", json=payload)
 
 
@@ -830,6 +887,34 @@ def _match_ids(items: Any, wanted: Optional[list], keys: tuple) -> list:
     return [index[str(w).strip().lower()] for w in wanted if str(w).strip().lower() in index]
 
 
+def _resolve(items: Any, wanted: Optional[list], keys: tuple) -> tuple[list, list]:
+    """Like _match_ids but STRICT: returns (ids, unknown_names) so callers can refuse instead of
+    silently dropping a name that doesn't exist."""
+    if not wanted:
+        return [], []
+    if isinstance(items, dict) and items.get("error"):
+        return [], [str(w) for w in wanted]
+    ids = _match_ids(items, wanted, keys)
+    known = set()
+    for it in (items if isinstance(items, list) else []):
+        if isinstance(it, dict):
+            known.update(str(it.get(k)).strip().lower() for k in keys if it.get(k))
+    unknown = [str(w) for w in wanted if str(w).strip().lower() not in known]
+    return ids, unknown
+
+
+def _listing(resp: Any, key: str) -> Any:
+    return resp.get(key) if isinstance(resp, dict) and key in resp else resp
+
+
+def _unknown_error(**unknown: list) -> Optional[dict]:
+    bad = {k: v for k, v in unknown.items() if v}
+    if not bad:
+        return None
+    msg = "; ".join(f"unknown {k}: {', '.join(v)}" for k, v in bad.items())
+    return {"error": True, "status": 422, "detail": bad, "message": msg + " (nothing was changed)"}
+
+
 @mcp.tool()
 def create_task(
     title: str,
@@ -840,6 +925,7 @@ def create_task(
     external_ref: str = "",
     spec_id: str = "",
     labels: Optional[list[str]] = None,
+    assignees: Optional[list[str]] = None,
     milestone: str = "",
     release: str = "",
     groups: Optional[list[str]] = None,
@@ -849,44 +935,67 @@ def create_task(
     """Create a new task/issue — e.g. a bug, sub-task, or decomposed work item discovered
     while implementing. The created issue is recorded as agent-created (created_via='agent').
 
-    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog. task_type: task | bug | epic | message.
-
-    Rich fields — labels (names), milestone (title), release (name), groups (names or paths) —
-    are resolved to ids against this repo and attached. Passing ANY of them routes through the
-    full issue-create endpoint that supports them; in that mode task_type / parent_task_id /
-    external_ref / spec_id are NOT applied (use a plain create, no rich fields, for those).
-    Assignees aren't settable here (no username→id lookup is exposed). Returns the created task.
-    """
+    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog.
+    task_type: task | bug | feature | epic | chore | ticket.
+    parent_task_id: parent issue (number, ref or id). spec_id: a document to bind as the issue's
+    PRIMARY spec (its acceptance criteria gate closing).
+    Rich fields — labels (names), assignees (usernames), milestone (title), release (name; created if
+    new), groups (names or paths) — are resolved strictly: an unknown label/user/milestone/group
+    creates NOTHING and the error lists the unknown names. Every field applies in every mode."""
     o, r = _repo(owner, repo)
-    if labels or milestone or release or groups:
-        rel_resp = _request("GET", f"/repos/{o}/{r}/releases")
-        grp_resp = _request("GET", f"/repos/{o}/{r}/groups")
+    if labels or assignees or milestone or release or groups:
+        unknown: dict = {}
+        label_ids, unknown["labels"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/issues/labels"), "labels"),
+                                                labels, ("name",))
+        assignee_ids, unknown["assignees"] = _resolve(_request("GET", f"/repos/{o}/{r}/members"), assignees, ("username",))
+        ms_ids, unknown["milestone"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/issues/milestones"), "milestones"),
+                                                [milestone] if milestone else None, ("title", "name"))
+        group_ids, unknown["groups"] = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/groups"), "groups"),
+                                                groups, ("name", "path"))
+        err = _unknown_error(**unknown)
+        if err:
+            return err
         # Resolve the release by name; if it doesn't exist yet, create it so the
         # issue is actually attached (previously an unknown name was silently dropped).
-        release_id = next(iter(_match_ids(
-            (rel_resp or {}).get("releases") if isinstance(rel_resp, dict) else rel_resp,
-            [release] if release else None, ("name",))), None)
-        if release and not release_id:
-            created = _request("POST", f"/repos/{o}/{r}/releases", json={"name": release})
-            release_id = created.get("id") if isinstance(created, dict) else None
-        return _request("POST", f"/repos/{o}/{r}/issues", json={
+        release_id = None
+        if release:
+            rel_ids, _ = _resolve(_listing(_request("GET", f"/repos/{o}/{r}/releases"), "releases"), [release], ("name",))
+            release_id = rel_ids[0] if rel_ids else None
+            if not release_id:
+                created = _request("POST", f"/repos/{o}/{r}/releases", json={"name": release})
+                release_id = created.get("id") if isinstance(created, dict) else None
+        result = _request("POST", f"/repos/{o}/{r}/issues", json={
             "title": title,
             "body": description or None,
             "priority": _PRIORITY_ENUM.get(priority, "normal"),
-            "label_ids": _match_ids(_request("GET", f"/repos/{o}/{r}/issues/labels"), labels, ("name",)),
-            "milestone_id": next(iter(_match_ids(_request("GET", f"/repos/{o}/{r}/issues/milestones"), [milestone] if milestone else None, ("title", "name"))), None),
+            "type": task_type or None,
+            "label_ids": label_ids,
+            "assignee_ids": assignee_ids,
+            "milestone_id": ms_ids[0] if ms_ids else None,
             "release_id": release_id,
-            "group_ids": _match_ids((grp_resp or {}).get("groups") if isinstance(grp_resp, dict) else grp_resp, groups, ("name", "path")),
+            "group_ids": group_ids,
         })
-    return _request("POST", f"/repos/{o}/{r}/tasks/create", json={
-        "title": title,
-        "description": description,
-        "priority": priority,
-        "bead_type": task_type,
-        "parent_bead_id": parent_task_id or None,
-        "external_ref": external_ref or None,
-        "spec_id": spec_id or None,
-    })
+        number = result.get("number") if isinstance(result, dict) and not result.get("error") else None
+        if number is not None and parent_task_id:
+            if str(parent_task_id).isdigit():
+                result["parent"] = _request("POST", f"/repos/{o}/{r}/issues/{number}/parent",
+                                            json={"parent_issue_number": int(parent_task_id)})
+            else:
+                result["parent"] = {"error": True, "message": "parent_task_id must be an issue number with rich fields; use set_parent"}
+    else:
+        result = _request("POST", f"/repos/{o}/{r}/tasks/create", json={
+            "title": title,
+            "description": description,
+            "priority": priority,
+            "bead_type": task_type,
+            "parent_bead_id": parent_task_id or None,
+            "external_ref": external_ref or None,
+        })
+        number = result.get("issue_number") if isinstance(result, dict) and not result.get("error") else None
+    if number is not None and spec_id:
+        result["spec_link"] = _request("POST", f"/repos/{o}/{r}/issues/{number}/documents/{spec_id}",
+                                       params={"primary": "true"})
+    return result
 
 
 @mcp.tool()
@@ -1149,6 +1258,7 @@ def create_document(
     category: str = "",
     is_template: bool = False,
     folder_id: str = "",
+    product_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
@@ -1177,6 +1287,7 @@ def create_document(
         "category": category or None,
         "is_template": is_template,
         "folder_id": folder_id or None,
+        "product_id": product_id or None,
     })
 
 
@@ -1228,7 +1339,7 @@ def submit_document_review(doc_id: str, decision: str, body: str = "",
 
 
 @mcp.tool()
-def update_document(doc_id: str, content: str, summary: str = "",
+def update_document(doc_id: str, content: str, summary: str = "", draft: bool = False,
                     owner: str = "", repo: str = "") -> Any:
     """Replace a spec/document's BODY with new content (creates a new revision).
 
@@ -1241,14 +1352,130 @@ def update_document(doc_id: str, content: str, summary: str = "",
     — a human owns approval (403 if approved, 409 if locked). Saving the revision re-triggers
     acceptance-criteria / test-spec extraction and scoring for human review, so edit the body and
     the derived ACs/tests re-draft automatically. To change AC status use update_acceptance_criterion;
-    to add/remove ACs use create_/delete_acceptance_criterion."""
+    to add/remove ACs use create_/delete_acceptance_criterion.
+
+    `draft=True` stages the edit in the document's working DRAFT instead of going live (the live
+    version, knowledge base and readiness are untouched): call it repeatedly to build up the draft,
+    then publish_document_draft to make it live, or discard_document_draft to drop it. Prefer drafts
+    for larger rewrites so a human can see the change before it lands.
+
+    Markdown is stored verbatim, so fenced visual blocks render in the document: ```mermaid
+    (diagram), ```datamodel (Prisma schema → ER diagram), ```mockup (HTML screen), ```excalidraw
+    (one-line JSON {"elements": [...]})."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/documents/{doc_id}/revision", json={
         "content_text": content,
         "content_json": _text_to_doc(content),
         "content_html": _text_to_html(content),
         "summary": summary or None,
+        "draft": draft,
     })
+
+
+@mcp.tool()
+def publish_document_draft(doc_id: str, summary: str = "", owner: str = "", repo: str = "") -> Any:
+    """Publish a document's working draft (built with update_document(draft=True)): it becomes the
+    live version and the knowledge base, acceptance-criteria extraction and readiness catch up.
+    `summary` records WHY (shown in version history). 400 if there's no draft. Agents may publish
+    only while the spec is unapproved (draft / needs_rework) and unlocked."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/publish",
+                    json={"summary": summary or None})
+
+
+@mcp.tool()
+def discard_document_draft(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Drop a document's working draft, leaving the live version untouched (idempotent)."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/draft")
+
+
+@mcp.tool()
+def submit_spec_for_review(doc_id: str, reviewer_id: str = "", owner: str = "", repo: str = "") -> Any:
+    """Move a spec from draft to IN REVIEW (agent-allowed: submitting executes work). Gate: every
+    section needs at least one acceptance criterion — a body-only spec is auto-structured first.
+    Optionally request a specific reviewer (user id). Approving or requesting changes stays human."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/submit-for-review",
+                    json={"reviewer_id": reviewer_id or None})
+
+
+@mcp.tool()
+def resume_spec_editing(doc_id: str, owner: str = "", repo: str = "") -> Any:
+    """Reopen a spec that a reviewer bounced (needs_rework → draft) so it can be revised again."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/resume-editing")
+
+
+@mcp.tool()
+def update_spec_section(doc_id: str, section_id: str, title: str = "", content: str = "",
+                        position: Optional[int] = None, owner: str = "", repo: str = "") -> Any:
+    """Rename, rewrite or reorder a spec section (only the fields you pass change). Agents may
+    restructure only while the spec is unapproved (draft / needs_rework) and unlocked. For a
+    section's progress status use update_section_status."""
+    o, r = _repo(owner, repo)
+    return _request("PATCH", f"/repos/{o}/{r}/documents/{doc_id}/sections/{section_id}",
+                    json={"title": title or None, "content": content or None, "position": position})
+
+
+@mcp.tool()
+def delete_spec_section(doc_id: str, section_id: str, owner: str = "", repo: str = "") -> Any:
+    """Delete a spec section (and its acceptance criteria). Same agent gate as update_spec_section."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/sections/{section_id}")
+
+
+@mcp.tool()
+def update_acceptance_criterion_text(doc_id: str, section_id: str, ac_id: str, description: str = "",
+                                     category: str = "", verification_method: str = "",
+                                     position: Optional[int] = None, owner: str = "", repo: str = "") -> Any:
+    """Edit an acceptance criterion's wording, category, verification method or position. Same agent
+    gate as other structure edits. To record progress (met + evidence) use update_acceptance_criterion;
+    waiving stays human-only."""
+    o, r = _repo(owner, repo)
+    return _request("PATCH", f"/repos/{o}/{r}/documents/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}",
+                    json={"description": description or None, "category": category or None,
+                          "verification_method": verification_method or None, "position": position})
+
+
+@mcp.tool()
+def get_document_template(category: str = "", owner: str = "", repo: str = "") -> Any:
+    """Templates for new documents. With `category` (a document type slug/name, e.g. 'prd',
+    'architecture'), the first entry is that type's skeleton — the sections a document of that type
+    must have. Use it before create_document(category=...) so the body follows the expected structure."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/templates", params={"category": category} if category else None)
+
+
+@mcp.tool()
+def list_issue_comments(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Read an issue's comment thread (oldest first) — what humans and other agents have said."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/comments")
+
+
+@mcp.tool()
+def check_issue_transition(issue_number: int, to_state: str, owner: str = "", repo: str = "") -> Any:
+    """Preview whether an issue can move to `to_state` (e.g. 'closed') WITHOUT changing it. Returns
+    {allowed, blockers[]} — each blocker names the unmet gate (e.g. acceptance criteria not met), so
+    you can fix it before attempting the change."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/check-transition", json={"to_state": to_state})
+
+
+@mcp.tool()
+def get_issue_lifecycle(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """An issue's lifecycle: which stage it's in and what's done / outstanding to move on."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/lifecycle")
+
+
+@mcp.tool()
+def list_repo_members(owner: str = "", repo: str = "") -> Any:
+    """People who can be assigned issues in this repo ([{id, username}]). Use usernames with
+    update_issue(assignees=[...]) / create_task(assignees=[...])."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/members")
 
 
 @mcp.tool()
@@ -1307,6 +1534,7 @@ def list_document_references(doc_id: str, owner: str = "", repo: str = "") -> An
 
 @mcp.tool()
 def link_document_to_issue(issue_number: int, doc_id: str, primary: bool = False,
+                           revision_number: Optional[int] = None,
                            owner: str = "", repo: str = "") -> Any:
     """Link a spec/document to an EXISTING issue (idempotent). This is how you SET or RE-POINT an
     issue's spec after it was created — `create_task`'s `spec_id` only applies at creation, so use
@@ -1316,11 +1544,21 @@ def link_document_to_issue(issue_number: int, doc_id: str, primary: bool = False
     ONE document whose acceptance criteria drive the close-gate (setting a new primary clears the
     old one and stamps the current revision for staleness). Omit it (default) for a SECONDARY
     reference, which is linked for context but does not gate. Organizational/execution action
-    (agent-allowed); a human still approves the spec and closes the work. Returns the linked
-    document with its is_primary / spec_is_stale flags."""
+    (agent-allowed); a human still approves the spec and closes the work.
+
+    Links are VERSION-SPECIFIC: a new link pins the document's current version. Pass
+    `revision_number` to pin a specific published version, or to RE-PIN an existing link (e.g. move
+    the issue onto the latest version after the spec changed). Returns the linked document with
+    is_primary, spec_is_stale, linked_revision_number, current_revision_number and link_is_stale
+    (a newer version exists than the one this issue refers to)."""
     o, r = _repo(owner, repo)
-    suffix = "?primary=true" if primary else ""
-    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}{suffix}")
+    params = {}
+    if primary:
+        params["primary"] = "true"
+    if revision_number is not None:
+        params["revision_number"] = revision_number
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/documents/{doc_id}",
+                    params=params or None)
 
 
 @mcp.tool()

@@ -7,7 +7,7 @@ from sqlalchemy import or_
 
 from ..core.database import get_db
 from ..core.access import ensure_repo_access, ensure_workspace_full_access, listable_repo_ids_for_user
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository, RepositoryMember
 from ..models.workspace import Workspace
@@ -168,7 +168,7 @@ async def list_repository_members(
     owner: str,
     repo: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Users assignable to issues in this repo, WITH ids — powers the assignee picker.
 

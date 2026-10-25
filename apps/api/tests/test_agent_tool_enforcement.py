@@ -231,3 +231,38 @@ def test_map_integrity_covers_builtin_capabilities():
     caps = {c for r in BUILTIN_ROLES.values() for c in r.get("capabilities", [])}
     missing = caps - mapped
     assert not missing, f"BUILTIN_ROLES capabilities not covered by TOOL_ROUTES: {missing}"
+
+
+# ── agent-first P0.1: a doc_author agent can run the whole document workflow under enforce ──────
+
+DOC_FLOW = [
+    ("POST", "/api/v1/repos/{owner}/{repo}/documents"),                               # create_document
+    ("POST", "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/revision"),       # update_document
+    ("POST", "/api/v1/repos/{owner}/{repo}/folders"),                                 # create_folder
+    ("POST", "/api/v1/repos/{owner}/{repo}/agent/documents/{doc_id}/folder"),         # move_document
+    ("POST", "/api/v1/repos/{owner}/{repo}/issues/{n}/documents/{doc_id}"),           # link_document_to_issue
+    ("PUT",  "/api/v1/repos/{owner}/{repo}/issues/{n}/documents/{doc_id}/primary"),   # set_primary_spec
+    ("POST", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/request-review"),       # request_document_review
+    ("POST", "/api/v1/runs/open"), ("POST", "/api/v1/runs/{run_id}/heartbeat"),       # run telemetry (baseline)
+    ("POST", "/api/v1/runs/{run_id}/close"),
+]
+
+
+def test_doc_author_runs_document_workflow_under_enforce(db, agent_user, support_ws, monkeypatch):
+    from app.models.agent_definition import AgentDefinition
+
+    _mode(monkeypatch, "enforce")
+    db.add(AgentDefinition(workspace_id=support_ws.id, key="doc_bot", display_name="Doc bot",
+                           role_key="doc_author", tool_policy=[]))
+    agent_user.agent_definition_key = "doc_bot"
+    agent_user.agent_workspace_id = support_ws.id
+    db.flush()
+
+    for method, route in DOC_FLOW:
+        agent_authz.enforce(db, agent_user, method, route)   # none may raise
+
+    # …but the role still can't do what it wasn't granted (closing work, cutting releases).
+    for method, route in [("POST", "/api/v1/repos/{owner}/{repo}/tasks/{id}/close"), ("POST", R_RELEASES)]:
+        with pytest.raises(HTTPException) as e:
+            agent_authz.enforce(db, agent_user, method, route)
+        assert e.value.status_code == 403

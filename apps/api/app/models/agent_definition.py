@@ -70,7 +70,8 @@ BUILTIN_AGENTS: dict[str, dict] = {
         "description": "Cross-repo, code-grounded plan proposal; each task cites the ACs it covers + a target repo.",
         "node_type": "architecture_planner",
         "prompt_key": None,
-        "tool_policy": ["get_document", "search_code", "create_task", "add_dependency"],
+        "tool_policy": ["get_document", "search_code", "create_task", "add_dependency", "create_release",
+                        "set_parent", "link_document_to_issue"],
         "runtime": "spec_agent",
     },
     "test_case_planner": {

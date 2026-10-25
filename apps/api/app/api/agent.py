@@ -1145,6 +1145,9 @@ class ReviseSpecBodyRequest(BaseModel):
     content_json: Optional[Any] = None  # TipTap JSON; built from content_text when omitted
     content_html: Optional[str] = None  # built from content_text when omitted
     summary: Optional[str] = Field(None, max_length=500)
+    # Stage into the working DRAFT (like a human autosave) instead of going live: the live version, KB
+    # and readiness are untouched until the draft is published (POST /documents/{id}/publish).
+    draft: bool = False
 
 
 @router.post("/documents/{doc_id}/revision", status_code=status.HTTP_201_CREATED)
@@ -1174,6 +1177,19 @@ async def revise_spec_body(
 
     content_json = data.content_json or _text_to_doc_min(data.content_text)
     content_html = data.content_html or _text_to_html_min(data.content_text)
+
+    if data.draft:
+        # Same staging path as a human draft edit (one working draft per doc, overwritten in place).
+        from ..schemas.document import DocumentRevisionCreate
+        from .documents import create_revision
+        rev = await create_revision(owner, repo, doc_id, DocumentRevisionCreate(
+            content_text=data.content_text, content_html=content_html, content_json=content_json,
+            summary=data.summary, draft=True,
+        ), db=db, current_user=current_user)
+        return {
+            "id": str(rev.id), "document_id": str(document.id),
+            "revision_number": rev.revision_number, "title": rev.title, "draft": True,
+        }
 
     # Reuse the human revision's downstream side-effects so an agent edit and a human edit
     # converge (lazy import avoids any import-time cycle between the two API modules).
@@ -1227,6 +1243,7 @@ async def revise_spec_body(
         "document_id": str(document.id),
         "revision_number": revision.revision_number,
         "title": revision.title,
+        "draft": False,
     }
 
 
