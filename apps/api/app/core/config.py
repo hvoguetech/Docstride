@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     S3_BUCKET: Optional[str] = None
     S3_USE_SSL: Optional[bool] = None
     S3_PUBLIC_BASE_URL: Optional[str] = None   # optional CDN/public host for shareable links
+    S3_USE_IAM_ROLE: bool = False              # AWS: authenticate via the task/instance IAM role, not keys
     S3_PRESIGN_UPLOAD_TTL: int = 3600          # presigned PUT lifetime (seconds)
     S3_PRESIGN_DOWNLOAD_TTL: int = 300         # presigned GET lifetime (seconds)
 

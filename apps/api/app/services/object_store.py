@@ -119,7 +119,7 @@ class _S3Driver:
 
     def __init__(self, *, endpoint: str, access_key: str, secret_key: str, bucket: str,
                  region: Optional[str] = None, use_ssl: Optional[bool] = None,
-                 ensure_bucket: bool = True):
+                 ensure_bucket: bool = True, use_iam_role: bool = False):
         from minio import Minio  # lazy import — only needed for this driver
 
         endpoint = (endpoint or "").strip()
@@ -132,13 +132,22 @@ class _S3Driver:
         endpoint = endpoint.rstrip("/")
 
         self.bucket = bucket
-        self.client = Minio(
-            endpoint,
-            access_key=access_key,
-            secret_key=secret_key,
-            secure=bool(secure),
-            region=region or None,
-        )
+        if use_iam_role:
+            # AWS: credentials from the runtime's IAM role (ECS task role / instance profile) via
+            # the standard provider chain — no long-lived access keys in config.
+            from minio.credentials import ChainedProvider, EnvAWSProvider, IamAwsProvider
+            self.client = Minio(
+                endpoint, credentials=ChainedProvider([EnvAWSProvider(), IamAwsProvider()]),
+                secure=bool(secure), region=region or None,
+            )
+        else:
+            self.client = Minio(
+                endpoint,
+                access_key=access_key,
+                secret_key=secret_key,
+                secure=bool(secure),
+                region=region or None,
+            )
         # Only auto-create for the central bucket; a workspace's BYO bucket must already
         # exist (their key may lack CreateBucket, and we don't want to probe every request).
         if ensure_bucket and not self.client.bucket_exists(self.bucket):
@@ -154,6 +163,7 @@ class _S3Driver:
             region=settings.S3_REGION or None,
             use_ssl=settings.MINIO_USE_SSL if settings.S3_USE_SSL is None else settings.S3_USE_SSL,
             ensure_bucket=True,
+            use_iam_role=settings.S3_USE_IAM_ROLE,
         )
 
     def put(self, key: str, data: bytes, content_type: Optional[str] = None) -> str:
