@@ -9,6 +9,7 @@ until ``services.attachments.link_attachments`` binds it.
 from sqlalchemy import (
     Column,
     String,
+    Text,
     Integer,
     Boolean,
     DateTime,
@@ -39,7 +40,13 @@ class Attachment(Base):
     content_type = Column(String(255), nullable=True)
     size_bytes = Column(Integer, nullable=False, default=0, server_default="0")
     is_image = Column(Boolean, nullable=False, default=False, server_default="false")
-    blob_key = Column(String(1024), nullable=False)
+    blob_key = Column(String(1024), nullable=True)   # NULL for document / link attachments
+    # What this attachment is: an uploaded/copied file, a version-pinned document card, or a link.
+    kind = Column(String(16), nullable=False, default="file", server_default="file")  # file | document | link
+    document_id = Column(UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True)
+    revision_number = Column(Integer, nullable=True)
+    url = Column(Text, nullable=True)
+    title = Column(String(512), nullable=True)
 
     # Polymorphic source link — NULL until the comment/body is saved.
     source_type = Column(String(32), nullable=True)  # one of ATTACHMENT_SOURCE_TYPES

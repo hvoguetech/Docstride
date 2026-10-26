@@ -140,12 +140,128 @@ def download_url(owner: str, repo: str, att: Attachment) -> str:
 
 
 def serialize(att: Attachment, owner: str, repo: str) -> dict:
+    kind = att.kind or "file"
     return {
         "id": str(att.id),
+        "kind": kind,
         "filename": att.filename,
+        "title": att.title,
         "content_type": att.content_type,
         "size": att.size_bytes,
-        "is_image": att.is_image,
-        "url": download_url(owner, repo, att),
+        "is_image": att.is_image if kind == "file" else False,
+        # file → download URL; link → the external URL; document → in-app path to the pinned version
+        "url": download_url(owner, repo, att) if kind == "file" else att.url,
+        "document_id": str(att.document_id) if att.document_id else None,
+        "revision_number": att.revision_number,
         "created_at": att.created_at,
     }
+
+
+# ── attach from inside Atlas (no upload from the computer) ────────────────────────
+
+
+def _repo_workspace_id(repository):
+    return getattr(repository, "workspace_id", None)
+
+
+def _latest_version(db: Session, asset):
+    from ..models.file import FileVersion
+    q = db.query(FileVersion).filter(FileVersion.file_asset_id == asset.id)
+    if asset.current_version_id:
+        v = q.filter(FileVersion.id == asset.current_version_id).first()
+        if v:
+            return v
+    return q.order_by(FileVersion.version_number.desc()).first()
+
+
+def attach_existing_file(db: Session, *, repository, uploader_id, source: str, source_id) -> Attachment:
+    """Attach a file that already lives in Atlas — a workspace file, a file already attached in this
+    repo, or an issue artifact. The bytes are COPIED into a new attachment so it stays valid if the
+    original is later deleted (attachments are independent, like an upload)."""
+    from ..models.artifact import Artifact
+    from ..models.file import FileAsset
+
+    def _not_found():
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
+
+    if source == "workspace_file":
+        asset = db.query(FileAsset).filter(FileAsset.id == source_id).first()
+        if asset is None:
+            _not_found()
+        ws_id = _repo_workspace_id(repository)
+        if not (asset.repository_id == repository.id or (ws_id is not None and asset.workspace_id == ws_id)):
+            _not_found()
+        ver = _latest_version(db, asset)
+        if ver is None:
+            _not_found()
+        name, ctype, key = asset.name, ver.mime_type, ver.storage_key
+    elif source == "artifact":
+        art = db.query(Artifact).filter(Artifact.id == source_id, Artifact.repository_id == repository.id).first()
+        if art is None or not art.file_asset_id:
+            _not_found()
+        asset = db.query(FileAsset).filter(FileAsset.id == art.file_asset_id).first()
+        ver = _latest_version(db, asset) if asset else None
+        if ver is None:
+            _not_found()
+        name, ctype, key = (art.label or asset.name), (ver.mime_type or art.content_type), ver.storage_key
+    elif source == "attachment":
+        src = db.query(Attachment).filter(Attachment.id == source_id, Attachment.repository_id == repository.id).first()
+        if src is None or (src.kind or "file") != "file" or not src.blob_key:
+            _not_found()
+        name, ctype, key = src.filename, src.content_type, src.blob_key
+    else:
+        raise HTTPException(status_code=422, detail="source must be workspace_file, artifact or attachment")
+
+    try:
+        data = blob_store.get_bytes(key)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="That file's contents are no longer available")
+    return create_attachment(db, repository=repository, uploader_id=uploader_id, filename=name,
+                             content_type=ctype, data=data)
+
+
+def attach_document(db: Session, *, repository, uploader_id, document_id, revision_number: Optional[int]) -> Attachment:
+    """Attach a document as a version-pinned card (the current version unless one is given)."""
+    from ..models.document import Document, DocumentRevision
+    from ..models.workspace import Workspace
+
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    ws_id = _repo_workspace_id(repository)
+    if doc is None or not (doc.repository_id == repository.id or (ws_id is not None and doc.workspace_id == ws_id)):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if revision_number is None:
+        revision_number = (db.query(DocumentRevision.revision_number)
+                           .filter(DocumentRevision.id == doc.current_revision_id).scalar())
+    else:
+        exists = (db.query(DocumentRevision.id)
+                  .filter(DocumentRevision.document_id == doc.id,
+                          DocumentRevision.revision_number == revision_number).first())
+        if not exists:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Version {revision_number} not found")
+    slug = db.query(Workspace.slug).filter(Workspace.id == (doc.workspace_id or ws_id)).scalar() if (doc.workspace_id or ws_id) else None
+    path = f"/workspaces/{slug}/docs/{doc.id}" if slug else f"/{repository.owner.username}/{repository.name}/docs/{doc.id}"
+    if revision_number is not None:
+        path += f"?v={revision_number}"
+    att = Attachment(repository_id=repository.id, uploader_id=uploader_id, kind="document",
+                     filename=doc.title[:512], title=doc.title[:512], document_id=doc.id,
+                     revision_number=revision_number, url=path, size_bytes=0, is_image=False)
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+    return att
+
+
+def attach_link(db: Session, *, repository, uploader_id, url: str, title: Optional[str]) -> Attachment:
+    """Attach an external link (Figma, Drive, a spec elsewhere) as a titled card."""
+    from urllib.parse import urlparse
+    url = (url or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=422, detail="Enter a full http(s) link")
+    label = (title or "").strip() or parsed.netloc + (parsed.path if parsed.path not in ("", "/") else "")
+    att = Attachment(repository_id=repository.id, uploader_id=uploader_id, kind="link",
+                     filename=label[:512], title=label[:512], url=url, size_bytes=0, is_image=False)
+    db.add(att)
+    db.commit()
+    db.refresh(att)
+    return att

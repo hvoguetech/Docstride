@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RichTextEditor } from '@/components/rich-text-editor';
+import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { SimilarIssuesHint } from '@/components/issues/similar-issues-hint';
 import { Badge } from '@/components/ui/badge';
@@ -187,6 +188,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
   const [selectedGroups, setSelectedGroups] = useState<{ path: string; name: string }[]>([]);
   const [selectedFolderIds, setSelectedFolderIds] = useState<string[]>([]);
   const [error, setError] = useState<string>('');
+  const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
   const [isPending, startTransition] = useTransition();
   const router = useRouter();
 
@@ -278,6 +280,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
             release_id: selectedRelease || null,
             group_ids: selectedGroups.map((g) => groupPathToId[g.path]).filter(Boolean),
             folder_ids: selectedFolderIds,
+            attachment_ids: attachments.map((a) => a.id),
           }),
         });
 
@@ -323,6 +326,7 @@ export function CreateIssueForm({ owner, repo, user }: CreateIssueFormProps) {
               <p className="text-xs text-muted-foreground">
                 Rich text — headings, lists, task lists, bold, italic, and inline code. Type @username to mention someone.
               </p>
+              <AttachmentUploader owner={owner} repo={repo} value={attachments} onChange={setAttachments} />
             </div>
           </CardContent>
         </Card>

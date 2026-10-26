@@ -3,13 +3,25 @@
 import { useRef, useState } from 'react';
 import { API_URL, getToken } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
-import { Paperclip, X, Loader2 } from 'lucide-react';
+import { Paperclip, X, Loader2, FileText, Link2, Library } from 'lucide-react';
+import { AttachFromAtlasDialog } from './attach-from-atlas-dialog';
 
 export interface UploadedAttachment {
   id: string;
   filename: string;
   is_image: boolean;
   url?: string;
+  /** file (uploaded / copied bytes) | document (version-pinned doc) | link (external URL). */
+  kind?: 'file' | 'document' | 'link';
+  title?: string | null;
+  document_id?: string | null;
+  revision_number?: number | null;
+}
+
+export function attachmentLabel(a: UploadedAttachment): string {
+  if (a.kind === 'document') return `${a.title || a.filename}${a.revision_number != null ? ` · v${a.revision_number}` : ''}`;
+  if (a.kind === 'link') return a.title || a.url || a.filename;
+  return a.filename;
 }
 
 /**
@@ -23,15 +35,19 @@ export function AttachmentUploader({
   repo,
   value,
   onChange,
+  issueNumber,
 }: {
   owner: string;
   repo: string;
+  /** Enables the picker's "This issue" tab (files already on the issue). */
+  issueNumber?: number;
   value: UploadedAttachment[];
   onChange: (attachments: UploadedAttachment[]) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   async function uploadFiles(files: FileList | File[]) {
     setError(null);
@@ -49,7 +65,7 @@ export function AttachmentUploader({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
-        done.push({ id: data.id, filename: data.filename, is_image: data.is_image, url: data.url });
+        done.push({ id: data.id, filename: data.filename, is_image: data.is_image, url: data.url, kind: 'file' });
       }
       onChange([...value, ...done]);
     } catch (e: any) {
@@ -91,6 +107,10 @@ export function AttachmentUploader({
           )}
           Attach files
         </Button>
+        <Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
+          <Library className="mr-1.5 h-4 w-4" />
+          From Atlas
+        </Button>
         <span className="text-xs text-muted-foreground">or drag &amp; drop</span>
       </div>
       {error && <p className="text-xs text-red-600">{error}</p>}
@@ -101,10 +121,11 @@ export function AttachmentUploader({
               key={a.id}
               className="inline-flex items-center gap-1 rounded border bg-muted px-2 py-0.5 text-xs"
             >
-              {a.filename}
+              {a.kind === 'document' ? <FileText className="h-3 w-3" /> : a.kind === 'link' ? <Link2 className="h-3 w-3" /> : null}
+              <span className="max-w-[16rem] truncate">{attachmentLabel(a)}</span>
               <button
                 type="button"
-                aria-label={`Remove ${a.filename}`}
+                aria-label={`Remove ${attachmentLabel(a)}`}
                 onClick={() => onChange(value.filter((x) => x.id !== a.id))}
                 className="text-muted-foreground hover:text-foreground"
               >
@@ -114,6 +135,14 @@ export function AttachmentUploader({
           ))}
         </div>
       )}
+      <AttachFromAtlasDialog
+        owner={owner}
+        repo={repo}
+        issueNumber={issueNumber}
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        onAttach={(att) => onChange([...value, att])}
+      />
     </div>
   );
 }

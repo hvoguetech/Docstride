@@ -268,6 +268,7 @@ export default function IssuePage() {
             : { username: 'unknown', avatarUrl: null },
           createdAt: data.created_at,
         });
+        setBodyAttachments(data.attachments || []);
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
         setReleaseId(data.release_id || null);
@@ -322,6 +323,9 @@ export default function IssuePage() {
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
+  // Description attachments: those already on the issue body, plus new ones picked while editing.
+  const [bodyAttachments, setBodyAttachments] = useState<any[]>([]);
+  const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
   // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
   // version lists and links.
@@ -578,21 +582,25 @@ export default function IssuePage() {
   // Body editing — persists via PATCH {body}
   const saveBody = async () => {
     const next = editBody;
-    if (next === body) {
+    const added = editBodyAttachments;
+    if (next === body && added.length === 0) {
       setIsEditingBody(false);
       return;
     }
     const prev = body;
+    const prevAttachments = bodyAttachments;
     setIsEditingBody(false);
+    setEditBodyAttachments([]);
     await patchIssue(
-      { body: next },
-      () => setBody(next),
-      () => { setBody(prev); setEditBody(prev); },
+      { ...(next !== body ? { body: next } : {}), ...(added.length ? { attachment_ids: added.map((a) => a.id) } : {}) },
+      () => { setBody(next); setBodyAttachments([...prevAttachments, ...added.map((a) => ({ ...a, url: a.url || '' }))]); },
+      () => { setBody(prev); setEditBody(prev); setBodyAttachments(prevAttachments); setEditBodyAttachments(added); },
     );
   };
 
   const cancelBodyEdit = () => {
     setEditBody(body);
+    setEditBodyAttachments([]);
     setIsEditingBody(false);
   };
 
@@ -1008,6 +1016,14 @@ export default function IssuePage() {
                         minHeight="min-h-[240px]"
                         className="rounded-md border"
                       />
+                      <AttachmentList attachments={bodyAttachments} />
+                      <AttachmentUploader
+                        owner={owner}
+                        repo={repo}
+                        issueNumber={Number(issueNumber)}
+                        value={editBodyAttachments}
+                        onChange={setEditBodyAttachments}
+                      />
                       <div className="flex items-center justify-end gap-2">
                         <Button variant="outline" size="sm" onClick={cancelBodyEdit}>
                           Cancel
@@ -1023,6 +1039,7 @@ export default function IssuePage() {
                       dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }}
                     />
                   )}
+                  {!isEditingBody && <AttachmentList attachments={bodyAttachments} />}
                 </CardContent>
               </Card>
             </div>
@@ -1175,6 +1192,7 @@ export default function IssuePage() {
                   <AttachmentUploader
                     owner={owner}
                     repo={repo}
+                    issueNumber={Number(issueNumber)}
                     value={commentAttachments}
                     onChange={setCommentAttachments}
                   />

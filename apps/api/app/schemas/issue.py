@@ -117,6 +117,9 @@ class IssueUpdate(BaseModel):
     # Optimistic concurrency (atlas #347): if provided, the update is rejected 409 unless it
     # matches the issue's current version. Omit it to opt out (backward compatible).
     expected_version: Optional[int] = None
+    # Attachments to ADD to the issue body (files, version-pinned documents, links) — already
+    # created via /attachments (upload) or /attachments/{from-file,document,link}.
+    attachment_ids: Optional[List[uuid.UUID]] = None
 
     _v_type = field_validator("type")(_valid_issue_type)
 

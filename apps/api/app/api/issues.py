@@ -980,6 +980,7 @@ async def update_issue(
     label_ids = update_dict.pop('label_ids', None)
     assignee_ids = update_dict.pop('assignee_ids', None)
     group_ids = update_dict.pop('group_ids', None)
+    body_attachment_ids = update_dict.pop('attachment_ids', None)
 
     # Optimistic concurrency (atlas #347): if the caller sent expected_version, reject a stale
     # write (based on a version other agents have since moved past) with 409 instead of silently
@@ -1159,6 +1160,11 @@ async def update_issue(
         db, source_type="issue_body", source_id=issue.id,
         text=issue.body, author_id=current_user.id, repository=repository,
     )
+    if body_attachment_ids:
+        attachments.link_attachments_safe(
+            db, source_type="issue_body", source_id=issue.id,
+            attachment_ids=body_attachment_ids, repository=repository,
+        )
 
     # Emit issue_assigned event for each assignee (for Slack notifications)
     for assignee in assignees_to_notify:

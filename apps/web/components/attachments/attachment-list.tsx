@@ -1,15 +1,19 @@
-import { FileDown } from 'lucide-react';
+import Link from 'next/link';
+import { FileDown, FileText, Link2 } from 'lucide-react';
 
 export interface AttachmentItem {
   id: string;
   filename: string;
   content_type?: string | null;
-  size?: number;
+  size?: number | null;
   is_image: boolean;
   url: string;
+  kind?: 'file' | 'document' | 'link';
+  title?: string | null;
+  revision_number?: number | null;
 }
 
-function prettySize(bytes?: number): string {
+function prettySize(bytes?: number | null): string {
   if (!bytes) return '';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
@@ -27,7 +31,30 @@ export function AttachmentList({ attachments }: { attachments?: AttachmentItem[]
   return (
     <div className="mt-2 flex flex-wrap gap-2">
       {attachments.map((a) =>
-        a.is_image ? (
+        a.kind === 'document' ? (
+          <Link
+            key={a.id}
+            href={a.url}
+            title={`${a.title || a.filename} — pinned to version ${a.revision_number ?? ''}`}
+            className="inline-flex items-center gap-1.5 rounded border bg-muted px-2 py-1 text-xs hover:bg-accent"
+          >
+            <FileText className="h-3.5 w-3.5 shrink-0 text-primary" />
+            <span className="truncate max-w-[16rem]">{a.title || a.filename}</span>
+            {a.revision_number != null ? <span className="font-mono text-muted-foreground">v{a.revision_number}</span> : null}
+          </Link>
+        ) : a.kind === 'link' ? (
+          <a
+            key={a.id}
+            href={a.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            title={a.url}
+            className="inline-flex items-center gap-1.5 rounded border bg-muted px-2 py-1 text-xs hover:bg-accent"
+          >
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate max-w-[16rem]">{a.title || a.url}</span>
+          </a>
+        ) : a.is_image ? (
           <a key={a.id} href={a.url} target="_blank" rel="noreferrer" title={a.filename} className="block">
             <img
               src={a.url}
