@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
+import { MarkdownWorkbench, type MarkdownView } from '@/components/editors/markdown-workbench';
 import { HydratedHtml } from '@/components/editors/mermaid/hydrated-html';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -49,6 +50,8 @@ import {
   Info,
   Eye,
   EyeOff,
+  Code2,
+  Columns,
   MoreHorizontal,
   Clock,
   FileText,
@@ -188,10 +191,11 @@ interface DocumentEditorProps {
   // Hide the spec details row (name, Review ▾, ⋯) and the Spec readiness card — for now the
   // Documents editor shows only the content. Drop the prop to bring them back.
   hideDetails?: boolean;
-  // Edit in place (the Documents editor): the spec opens straight in the rich-text editor
-  // (read-only only while locked), Save writes a revision at once (no summary dialog), and
-  // unsaved edits are kept as a local draft across tab switches / reloads. Preview, Lock, History
-  // and Save render into `actionsSlot` (an element in the caller's header).
+  // Edit in place (the Documents editor): the spec opens as a Markdown file, VS Code style — source
+  // with line numbers and a live preview (Source / Split / Preview), read-only while locked. Save
+  // writes a revision at once (no summary dialog), and unsaved edits are kept as a local draft
+  // across tab switches / reloads. The view switch, Lock, History and Save render into
+  // `actionsSlot` (an element in the caller's header).
   directEdit?: boolean;
   actionsSlot?: HTMLElement | null;
 }
@@ -1033,8 +1037,19 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
   const [title, setTitle] = useState(document.currentRevision.title);
   const [content, setContent] = useState(document.currentRevision.contentText);
   const [isEditing, setIsEditing] = useState(directEdit && !(document.isLocked ?? false));
-  // directEdit: show the rendered view (diagrams etc.) instead of the editor, without leaving edit.
-  const [previewing, setPreviewing] = useState(false);
+  // directEdit: Source / Split / Preview, remembered for every spec (split by default).
+  const [mdView, setMdView] = useState<MarkdownView>('split');
+  useEffect(() => {
+    if (!directEdit) return;
+    try {
+      const v = localStorage.getItem('documents-md-view');
+      if (v === 'source' || v === 'split' || v === 'preview') setMdView(v);
+    } catch { /* ignore */ }
+  }, [directEdit]);
+  const chooseMdView = (v: MarkdownView) => {
+    setMdView(v);
+    try { localStorage.setItem('documents-md-view', v); } catch { /* ignore */ }
+  };
   const [showPreview, setShowPreview] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
@@ -1729,12 +1744,13 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
   );
 
   return (
-    <div className={fullWidth ? 'w-full px-5 py-5' : 'container mx-auto px-4 py-6'}>
+    // directEdit: no vertical padding — the Markdown editor runs from the header to the window's bottom.
+    <div className={fullWidth ? (directEdit ? 'w-full px-5' : 'w-full px-5 py-5') : 'container mx-auto px-4 py-6'}>
       <div className="flex gap-6">
         {/* Main editor area */}
         <div className="flex-1 min-w-0 space-y-4">
           {/* Reviewer prompt — shown when the current user has a pending review on this doc */}
-          {user && reviews.some((r) => r.reviewer_username === user.username && r.status === 'pending') && (
+          {user && !hideDetails && reviews.some((r) => r.reviewer_username === user.username && r.status === 'pending') && (
             <div className="rounded-md border border-amber-300 bg-amber-50 dark:bg-amber-950/40 p-3 flex items-center justify-between gap-3">
               <div className="text-sm">
                 <span className="font-medium text-amber-800 dark:text-amber-200">You've been asked to review this document.</span>
@@ -1755,8 +1771,8 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
           {!compactMeta && !hideDetails && topBar}
 
 
-          {/* Lock banner */}
-          {isLocked && (
+          {/* Lock banner (directEdit shows Locked + Unlock in the header instead) */}
+          {isLocked && !directEdit && (
             <div className="flex items-center justify-between rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
               <div className="flex items-center space-x-2">
                 <Lock className="h-4 w-4 shrink-0" />
@@ -1795,7 +1811,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
               </Button>
             </div>
           )}
-          {reviewStatus === 'approved' && (
+          {reviewStatus === 'approved' && !hideDetails && (
             <div className="flex items-center justify-between rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-sm text-green-800 dark:border-green-700 dark:bg-green-950 dark:text-green-200">
               <div className="flex items-center space-x-2">
                 <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -1818,7 +1834,7 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
               </Button>
             </div>
           )}
-          {(reviewStatus === 'changes_requested' || reviewStatus === 'partially_approved') && (
+          {(reviewStatus === 'changes_requested' || reviewStatus === 'partially_approved') && !hideDetails && (
             <div className="flex items-center justify-between rounded-lg border border-yellow-300 bg-yellow-50 px-4 py-3 text-sm text-yellow-800 dark:border-yellow-700 dark:bg-yellow-950 dark:text-yellow-200">
               <div className="flex items-center space-x-2">
                 <AlertCircle className="h-4 w-4 shrink-0" />
@@ -1904,24 +1920,19 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
           {(!hideTitle || (isEditing && !directEdit)) && <Separator />}
 
           {/* Editor / Preview */}
-          {isEditing && directEdit && !previewing ? (
-            /* Edit in place: just the rich-text editor, its formatting bar pinned at the top and
-               flush with the pane (-mx/-mt undo the page padding; when something sits above it,
-               the parent's space-y margin wins over -mt). */
-            <RichTextEditor
+          {directEdit ? (
+            /* The Markdown file, VS Code style, flush with the pane (-mx undoes the side padding). */
+            <MarkdownWorkbench
               value={content}
-              editable
-              stickyToolbar
-              preserveLineBreaks
-              contentClassName="rte-doc"
               onChange={(md) => {
                 setContent(md);
                 setIsDirty(true);
               }}
-              minHeight="min-h-[60vh]"
-              className="-mx-5 -mt-5"
+              readOnly={isLocked}
+              view={mdView}
+              className="-mx-5"
             />
-          ) : isEditing && !directEdit ? (
+          ) : isEditing ? (
             <div className="space-y-0">
               {/* Toolbar (formatting now lives in the rich-text editor itself) */}
               <div className="flex items-center space-x-0.5 border rounded-t-lg px-2 py-1 bg-muted/30">
@@ -2351,13 +2362,27 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
             </span>
           )}
           {isDirty && <span className="px-1 text-xs text-muted-foreground">Unsaved changes</span>}
-          {!isLocked && (
-            <IconTooltip label={previewing ? 'Back to editing' : 'Preview'}>
-              <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => setPreviewing((v) => !v)} aria-label={previewing ? 'Back to editing' : 'Preview'} aria-pressed={previewing}>
-                {previewing ? <Pencil className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </Button>
-            </IconTooltip>
-          )}
+          {/* Source / Split / Preview, like VS Code's editor and "Open Preview to the Side" */}
+          <div role="group" aria-label="View" className="mr-1 flex items-center rounded-md border p-0.5">
+            {([
+              { v: 'source', label: 'Source', icon: <Code2 className="h-4 w-4" /> },
+              { v: 'split', label: 'Source and preview side by side', icon: <Columns className="h-4 w-4" /> },
+              { v: 'preview', label: 'Preview', icon: <Eye className="h-4 w-4" /> },
+            ] as const).map((o) => (
+              <IconTooltip key={o.v} label={o.label}>
+                <Button
+                  variant="ghost" size="sm"
+                  // The chosen view gets the accent border, like the active tab.
+                  className={cn('h-8 w-8 border border-transparent p-0', mdView === o.v && 'border-primary bg-muted text-foreground')}
+                  onClick={() => chooseMdView(o.v)}
+                  aria-label={o.label}
+                  aria-pressed={mdView === o.v}
+                >
+                  {o.icon}
+                </Button>
+              </IconTooltip>
+            ))}
+          </div>
           <IconTooltip label={isLocked ? 'Unlock so it can be edited again' : isDirty ? 'Save your changes before locking' : 'Lock — make it read-only'}>
             <span className="inline-flex">
               <Button

@@ -44,6 +44,7 @@ import { AssistantPane } from '@/components/workspace/assistant-pane';
 import { NewFileDialog, type NewFileKind } from './new-file-dialog';
 import { DocumentsWelcome } from './documents-welcome';
 import { SearchDialog, type SearchEntry } from './search-dialog';
+import { RenameInput } from '@/components/explorer/rename-input';
 
 import { DOCUMENTS_LAST_PROJECT_KEY, documentsTabsKey as tabsKey } from './keys';
 
@@ -219,6 +220,80 @@ export function ProjectDocumentsPage() {
     if (!item) return;
     placeTab({ id, kind: item.kind === 'file' ? 'file' : 'doc' });
   };
+  // Rename a spec / visual item (its title), a file or a folder — same APIs as the Specs page.
+  const renameItem = async (id: string, isFolder: boolean, name: string) => {
+    try {
+      if (isFolder) {
+        await apiFetch(`/repos/${owner}/${repo}/folders/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+        await qc.invalidateQueries({ queryKey: queryKeys.folders.list(owner, repo) });
+        return;
+      }
+      const item = itemById.get(id);
+      if (!item) return;
+      if (item.kind === 'file') {
+        await apiFetch(`/repos/${owner}/${repo}/folders/files/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
+        await qc.invalidateQueries({ queryKey: queryKeys.folders.files(owner, repo) });
+      } else {
+        await apiFetch(`/repos/${owner}/${repo}/documents/${id}`, { method: 'PATCH', body: JSON.stringify({ title: name }) });
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: queryKeys.docs.list(owner, repo) }),
+          qc.invalidateQueries({ queryKey: queryKeys.docs.detail(owner, repo, id) }),
+        ]);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not rename. Please try again.');
+      throw err;
+    }
+  };
+  // Delete (from the explorer row menu or the Delete key), after a confirm dialog.
+  const [toDelete, setToDelete] = useState<{ id: string; name: string; isFolder: boolean } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const confirmDelete = async () => {
+    if (!toDelete || deleting) return;
+    const { id, isFolder } = toDelete;
+    setDeleting(true);
+    try {
+      if (isFolder) {
+        await apiFetch(`/repos/${owner}/${repo}/folders/${id}`, { method: 'DELETE' });
+      } else if (itemById.get(id)?.kind === 'file') {
+        await apiFetch(`/repos/${owner}/${repo}/folders/files/${id}`, { method: 'DELETE' });
+      } else {
+        await apiFetch(`/repos/${owner}/${repo}/documents/${id}`, { method: 'DELETE' });
+      }
+      // Close the tabs of what was deleted (for a folder: everything inside it, at any depth).
+      let gone = new Set([id]);
+      if (isFolder) {
+        const inside = new Set([id]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const f of folders) if (f.parent_id && inside.has(f.parent_id) && !inside.has(f.id)) { inside.add(f.id); grew = true; }
+        }
+        gone = new Set(items.filter((i) => i.folderId && inside.has(i.folderId)).map((i) => i.id));
+      }
+      const remaining = tabs.filter((t) => !gone.has(t.id));
+      if (remaining.length !== tabs.length) {
+        setTabs(remaining);
+        if (activeId && gone.has(activeId)) setActiveId(remaining[remaining.length - 1]?.id ?? null);
+      }
+      try { gone.forEach((g) => localStorage.removeItem(`doc_${g}_draft`)); } catch { /* ignore */ }
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: queryKeys.docs.list(owner, repo) }),
+        qc.invalidateQueries({ queryKey: queryKeys.folders.list(owner, repo) }),
+        qc.invalidateQueries({ queryKey: queryKeys.folders.files(owner, repo) }),
+      ]);
+      toast.success(isFolder ? 'Folder deleted' : 'Deleted');
+      setToDelete(null);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not delete. Please try again.');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  // The path bar's name, being renamed in place.
+  const [pathRenaming, setPathRenaming] = useState<string | null>(null);
+
   // + in the tab strip: a new empty tab (the welcome screen).
   const newTab = () => {
     const id = `new:${Date.now().toString(36)}`;
@@ -446,7 +521,25 @@ export function ProjectDocumentsPage() {
           )}
           <span className="flex min-w-0 shrink-0 items-center gap-1.5" style={{ maxWidth: chain.length ? '70%' : '100%' }}>
             {itemIcon(item, true, true)}
-            <span className="truncate text-muted-foreground" aria-current="page">{item.name}</span>
+            {pathRenaming === item.id ? (
+              <RenameInput
+                value={item.name}
+                onSubmit={async (name) => { await renameItem(item.id, false, name); setPathRenaming(null); }}
+                onCancel={() => setPathRenaming(null)}
+                className="w-64 flex-none"
+              />
+            ) : (
+              // Click the name to rename it.
+              <button
+                type="button"
+                onClick={() => setPathRenaming(item.id)}
+                className="truncate rounded px-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                aria-current="page"
+                title="Rename"
+              >
+                {item.name}
+              </button>
+            )}
           </span>
         </nav>
       </div>
@@ -469,6 +562,8 @@ export function ProjectDocumentsPage() {
           onToggle={toggleFolder}
           activeId={activeId}
           onOpen={(n) => openItem(n.id)}
+          onRename={(n, name) => renameItem(n.id, n.type === 'folder', name)}
+          onDelete={(n) => setToDelete({ id: n.id, name: n.name, isFolder: n.type === 'folder' })}
           loading={loading}
           emptyText={filtering ? 'Nothing matches.' : 'No specs or files yet.'}
         />
@@ -548,6 +643,26 @@ export function ProjectDocumentsPage() {
           />
         </aside>
       )}
+
+      <Dialog open={!!toDelete} onOpenChange={(o) => { if (!o && !deleting) setToDelete(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete “{toDelete?.name}”?</DialogTitle>
+            <DialogDescription>
+              {toDelete?.isFolder
+                ? 'This deletes the folder and everything in it. This cannot be undone.'
+                : 'This cannot be undone.'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setToDelete(null)} disabled={deleting}>Cancel</Button>
+            <Button variant="destructive" onClick={confirmDelete} disabled={deleting}>
+              {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <SearchDialog open={searchOpen} onOpenChange={setSearchOpen} entries={searchEntries} onSelect={openFromSearch} />
 

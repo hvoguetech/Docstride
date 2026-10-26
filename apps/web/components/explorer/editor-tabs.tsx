@@ -33,11 +33,14 @@ export function EditorTabs({
   /** Shows a + right after the last tab that opens a new (empty) tab. */
   onNew?: () => void;
 }) {
+  // Tabs (and the +) scroll sideways when there are many; the actions sit outside that scroll,
+  // pinned at the right end, so nothing overlaps them.
   return (
+    <div className="flex h-9 shrink-0 items-end border-b bg-muted/30">
     <div
       role="tablist"
       aria-label="Open items"
-      className="flex h-9 shrink-0 items-end gap-1 overflow-x-auto border-b bg-muted/30 px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      className="flex h-full min-w-0 flex-1 items-end gap-1 overflow-x-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
       {tabs.map((t) => {
         const active = t.id === activeId;
@@ -90,7 +93,8 @@ export function EditorTabs({
           </button>
         </IconTooltip>
       )}
-      {actions && <div className="sticky right-0 ml-auto flex shrink-0 items-center gap-1 self-center bg-transparent pl-2">{actions}</div>}
+    </div>
+      {actions && <div className="flex shrink-0 items-center gap-1 self-center pl-2 pr-2">{actions}</div>}
     </div>
   );
 }
