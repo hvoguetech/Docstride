@@ -51,12 +51,15 @@ const server = Server.configure({
     if (request.url === '/healthz' || request.url === '/') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify({ status: 'ok', service: 'atlas-hocuspocus' }));
-      // Resolving stops Hocuspocus from further handling this request.
-      return;
+      // Hocuspocus convention: REJECT with null to stop its default handler — resolving lets it write
+      // its own response too, which throws ERR_HTTP_HEADERS_SENT and crashes the process (a load
+      // balancer health-checking every few seconds turned that into a crash loop).
+      throw null;
     }
-    // Reject anything else so it doesn't fall through to a hanging socket.
+    // Anything else that isn't a websocket upgrade: 404, and stop the default handler the same way.
     response.writeHead(404);
     response.end('not found');
+    throw null;
   },
 
   async onConnect({ documentName, context }) {
