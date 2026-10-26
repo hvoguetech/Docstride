@@ -81,6 +81,7 @@ const CAPABILITY_CATALOG: PickerGroup[] = [
     { v: 'publish_document_draft', label: 'Publish drafts' }, { v: 'discard_document_draft', label: 'Discard drafts' },
     { v: 'submit_spec_for_review', label: 'Submit spec for review (not approve)' },
     { v: 'resume_spec_editing', label: 'Reopen bounced spec' },
+    { v: 'set_version_label', label: 'Move version labels (not protected)' }, { v: 'set_document_stage', label: 'Change stage within a phase' },
   ] },
   { group: 'Spec authoring (drafts)', tools: [
     { v: 'create_spec_section', label: 'Create spec sections' }, { v: 'update_section_status', label: 'Update section status' },

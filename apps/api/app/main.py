@@ -208,6 +208,8 @@ from .api.github import (
     github_ws_router, github_repo_router, github_setup_router, github_webhook_router,
     github_oauth_router,
 )
+from .api.document_lifecycle import ws_lifecycle_router, ws_doc_lifecycle_router, repo_doc_lifecycle_router
+from .services import github_doc_mirror as _github_doc_mirror  # noqa: F401 — registers the live-version → GitHub mirror hook
 
 # API routes
 app.include_router(auth_router, prefix=f"{settings.API_V1_STR}/auth", tags=["auth"])
@@ -332,6 +334,9 @@ app.include_router(github_webhook_router, prefix=f"{settings.API_V1_STR}/github"
 # Artifacts: release/issue asset endpoints under the repo prefix; public share links at root.
 app.include_router(artifacts_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["artifacts"])
 app.include_router(artifacts_public_router, tags=["artifacts-public"])
+app.include_router(ws_lifecycle_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}", tags=["document-lifecycle"])
+app.include_router(ws_doc_lifecycle_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/documents", tags=["document-lifecycle"])
+app.include_router(repo_doc_lifecycle_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/documents", tags=["document-lifecycle"])
 
 # Inngest durable pipeline runtime (atlas #539 P1.5). INERT unless INNGEST_ENABLED: registers the
 # runtime on the PipelineRuntime port + mounts the serve endpoint Inngest calls back over HTTP.

@@ -28,7 +28,7 @@ GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App*
 | **Where can this App be installed?** | **Any account** ← makes it multi-tenant (customers can install it) |
 
 ### Permissions (Repository)
-- **Contents** → Read-only
+- **Contents** → Read & write (write is used by the document GitHub mirror — Settings › Document lifecycle — and by Builder `/promote`; read-only is enough if you use neither)
 - **Pull requests** → Read & write
 - **Metadata** → Read-only (auto-selected)
 

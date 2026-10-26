@@ -8,6 +8,7 @@ from .issue import Issue, Label, Milestone, Comment
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
 from .issue_view import IssueView
+from .document_lifecycle import VersionLabel, DocumentVersionLabel, DocumentStage, GitHubDocMirror
 from .issue_carryover import IssueCarryover
 from .issue_embedding import IssueEmbedding
 from .mention import Mention, MENTION_SOURCE_TYPES
@@ -163,6 +164,10 @@ __all__ = [
     "IssueDependency",
     "IssueEvent",
     "IssueView",
+    "VersionLabel",
+    "DocumentVersionLabel",
+    "DocumentStage",
+    "GitHubDocMirror",
     "IssueCarryover",
     "IssueEmbedding",
     "Label",

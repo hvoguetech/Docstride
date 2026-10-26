@@ -231,6 +231,35 @@ def get_file_content(token: str, owner: str, repo: str, path: str, *, max_bytes:
         return None
 
 
+def get_file_sha(token: str, owner: str, repo: str, path: str, *, ref: str = "") -> Optional[str]:
+    """The blob SHA of a file (needed to update it via the contents API), or None if absent."""
+    try:
+        resp = httpx.get(f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}",
+                         params={"ref": ref} if ref else None, headers=_token_headers(token), timeout=20.0)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
+        return data.get("sha") if isinstance(data, dict) else None
+    except (httpx.HTTPError, ValueError):
+        logger.exception("github get_file_sha %s/%s:%s failed", owner, repo, path)
+        return None
+
+
+def put_file(token: str, owner: str, repo: str, path: str, *, content: str, message: str,
+             branch: str, sha: Optional[str] = None) -> dict:
+    """Create or update a text file in one commit (contents API). Returns GitHub's response
+    ({content: {sha,…}, commit: {sha, html_url,…}}). Raises httpx.HTTPStatusError on failure.
+    Needs the GitHub App's Contents permission set to Read & write."""
+    import base64
+    body = {"message": message, "content": base64.b64encode(content.encode("utf-8")).decode(), "branch": branch}
+    if sha:
+        body["sha"] = sha
+    resp = httpx.put(f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}",
+                     json=body, headers=_token_headers(token), timeout=30.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
 def verify_webhook_signature(secret: str, body: bytes, signature_header: Optional[str]) -> bool:
     """Verify GitHub's X-Hub-Signature-256 (HMAC-SHA256 of the raw body) in constant time."""
     if not secret or not signature_header or not signature_header.startswith("sha256="):

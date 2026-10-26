@@ -1393,6 +1393,10 @@ async def workspace_document(
         item.is_live = (r.id == _cur_id)
         item.is_draft = (_draft_id is not None and r.id == _draft_id)
         resp.revisions.append(item)
+    from ..services import document_lifecycle as _lifecycle
+    _lifecycle.enrich_revisions(db, document, resp.revisions)
+    resp.stage = _lifecycle.effective_stage(db, document)
+    db.commit()   # persists lazily-seeded default stages/labels on first view
     return resp
 
 

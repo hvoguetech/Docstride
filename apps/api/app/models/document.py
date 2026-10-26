@@ -251,6 +251,9 @@ class Document(Base):
     # ── Spec Gate & Lock (F13): human-owned readiness lifecycle ──
     # String-backed (values from SpecReadiness) for migration safety; validated at
     # the API layer. server_default lets an ALTER backfill existing rows to 'draft'.
+    # Custom workspace stage (models/document_lifecycle.DocumentStage.key); None = the default stage for
+    # the document's readiness phase.
+    stage_key = Column(String(40), nullable=True)
     readiness = Column(
         String(32),
         nullable=False,
@@ -433,6 +436,11 @@ class DocumentRevision(Base):
 
     # The snapshot this edit started from. Version numbers remain globally increasing
     # even when a writer branches from an older published snapshot.
+    # GitHub mirror (models/document_lifecycle.GitHubDocMirror): the commit this version was mirrored in.
+    git_commit_sha = Column(String(40), nullable=True)
+    git_path = Column(String(500), nullable=True)
+    git_synced_at = Column(DateTime(timezone=True), nullable=True)
+    git_sync_error = Column(Text, nullable=True)
     base_revision_number = Column(Integer, nullable=True)
 
     id = Column(

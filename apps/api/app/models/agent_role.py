@@ -96,7 +96,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "create_proposal", "promote_direction", "save_carryover",
             "create_milestone", "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
             "request_document_review", "create_note", "promote_note", "attach_artifact",
-            "check_issue_transition",
+            "check_issue_transition", "set_version_label", "set_document_stage",
         ],
     },
     "doc_author": {
@@ -116,7 +116,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "extract_spec_sections_from_body", "request_document_review",
             "publish_document_draft", "discard_document_draft", "submit_spec_for_review", "resume_spec_editing",
             "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
-            "add_comment", "create_note",
+            "add_comment", "create_note", "set_version_label", "set_document_stage",
         ],
     },
     CUSTOM_ROLE_KEY: {

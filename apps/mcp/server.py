@@ -1471,6 +1471,40 @@ def get_issue_lifecycle(issue_number: int, owner: str = "", repo: str = "") -> A
 
 
 @mcp.tool()
+def set_version_label(doc_id: str, label: str, revision_number: int, owner: str = "", repo: str = "") -> Any:
+    """Put a version label (e.g. 'dev', 'qa', 'production' — the workspace defines the set) on a
+    published version of a document. A label sits on ONE version per document, so this MOVES it off
+    whichever version had it. Protected labels (production by default) can only be moved by a human."""
+    o, r = _repo(owner, repo)
+    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/labels/{label}",
+                    json={"revision_number": revision_number})
+
+
+@mcp.tool()
+def remove_version_label(doc_id: str, label: str, owner: str = "", repo: str = "") -> Any:
+    """Take a version label off a document (no version carries it afterwards)."""
+    o, r = _repo(owner, repo)
+    return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/labels/{label}")
+
+
+@mcp.tool()
+def get_document_at_label(doc_id: str, label: str, owner: str = "", repo: str = "") -> Any:
+    """Read the version of a document a label points to — e.g. label='production' for the spec as
+    released, rather than the latest draft. Returns that revision's number and content."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/at/{label}")
+
+
+@mcp.tool()
+def set_document_stage(doc_id: str, stage_key: str, owner: str = "", repo: str = "") -> Any:
+    """Move a document to another workspace-defined stage WITHIN its current phase (e.g. from
+    'In Review' to 'Legal Review'). Changing phase still goes through submit_spec_for_review /
+    approval (human) / resume_spec_editing; the error says which action moves it."""
+    o, r = _repo(owner, repo)
+    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/stage", json={"stage_key": stage_key})
+
+
+@mcp.tool()
 def list_repo_members(owner: str = "", repo: str = "") -> Any:
     """People who can be assigned issues in this repo ([{id, username}]). Use usernames with
     update_issue(assignees=[...]) / create_task(assignees=[...])."""

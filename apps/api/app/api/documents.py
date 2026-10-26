@@ -988,6 +988,10 @@ async def get_document(
         item.is_live = (r.id == _live_id)
         item.is_draft = (r.id == _draft_id)
         resp.revisions.append(item)
+    from ..services import document_lifecycle as _lifecycle
+    _lifecycle.enrich_revisions(db, document, resp.revisions)
+    resp.stage = _lifecycle.effective_stage(db, document)
+    db.commit()   # persists lazily-seeded default stages/labels on first view
 
     # Workspace slug so the UI can resolve this doc's custom-metadata field definitions.
     ws = getattr(document, "workspace", None) or getattr(repository, "workspace", None)
@@ -2628,6 +2632,8 @@ async def list_revisions(
         item.is_live = (r.id == live_id)
         item.is_draft = (r.id == draft_id)
         out.append(item)
+    from ..services import document_lifecycle as _lifecycle
+    _lifecycle.enrich_revisions(db, document, out)
     return out
 
 

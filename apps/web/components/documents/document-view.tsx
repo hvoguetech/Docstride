@@ -32,6 +32,9 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SpecAgentPane } from '@/app/(app)/[owner]/[repo]/docs/[docId]/spec-agent-pane';
 import { SessionChat } from '@/components/builder/session-chat';
 import { ChatHistoryPopover } from '@/components/builder/chat-history-popover';
@@ -63,7 +66,7 @@ import {
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
   History, ArrowLeft, FileText, GitCommitHorizontal, BookOpen,
   LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
-  X, ChevronDown, Eye,
+  X, ChevronDown, Eye, Tag,
 } from 'lucide-react';
 
 interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string }
@@ -75,6 +78,9 @@ interface WorkspaceDoc {
   folder_name?: string | null; product?: { id: string; name: string } | null;
   current_revision?: Revision | null;
   draft_revision?: Revision | null;
+  // Workspace-defined lifecycle stage (each mapped to a built-in phase).
+  stage?: DocStage | null;
+  revisions?: HistoryRevision[];
 }
 
 const READINESS_LABEL: Record<string, string> = { agent_ready: 'Approved', in_review: 'In review', draft: 'Draft' };
@@ -573,7 +579,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // the document body while reading — identical markup either place.
   const statusPills = (
     <>
-      {readiness && <span className={`pill ${readinessPill(doc.readiness)}`}><span className="dot" />{readiness}</span>}
+      {doc.stage
+        ? <StageControl slug={slug} docId={docId} stage={doc.stage} onChanged={() => { refetch(); }} />
+        : readiness && <span className={`pill ${readinessPill(doc.readiness)}`}><span className="dot" />{readiness}</span>}
       {doc.is_locked && <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"><Lock className="h-3 w-3" /> Locked</span>}
       {isUploadedKnowledge && <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground"><BookOpen className="h-3 w-3" /> Knowledge · read-only</span>}
     </>
@@ -623,12 +631,14 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             isPreviewing ? 'border-warning/50 bg-warning/10' : approved ? 'border-success/40 bg-success/10' : 'border-border bg-card hover:bg-muted')}>
           {isPreviewing ? <Eye className="h-3 w-3 text-warning" /> : approved && <Lock className="h-3 w-3 text-success" />}
           <span className="font-mono font-semibold">v{isPreviewing ? viewingRev : revNum}</span>
-          <span className={isPreviewing ? 'text-warning' : approved ? 'text-success' : 'text-muted-foreground'}>{isPreviewing ? 'viewing' : approved ? 'approved' : (readiness ?? 'draft')}</span>
+          <span className={isPreviewing ? 'text-warning' : approved ? 'text-success' : 'text-muted-foreground'}>{isPreviewing ? 'viewing' : approved ? 'approved' : (doc.stage?.name ?? readiness ?? 'draft')}</span>
+          <LabelChips labels={(doc.revisions ?? []).find((r) => r.revision_number === (isPreviewing ? viewingRev : revNum))?.labels} />
           <ChevronDown className="h-3 w-3 opacity-50" />
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="w-[320px] p-0">
         <VersionSwitcher slug={slug} docId={docId} currentRev={revNum} viewingRev={viewingRev} canOpen={canEditDirect && !hasUnpublished && !publishing}
+          onLabelsChanged={() => { refetch(); }}
           onOpen={(rev) => { void openVersion(rev).then(() => setVersionOpen(false)); }}
           onBackToCurrent={() => { void discardEditing(); setVersionOpen(false); }} />
       </PopoverContent>
@@ -1677,9 +1687,77 @@ function TopLevelComposer({ slug, onSubmit }: { slug: string; onSubmit: (body: s
 // summary — which for comment/suggestion-driven edits reads "Accepted suggestion by …"), and the
 // line-level diff of WHAT changed in that version (vs the previous one). Read-only.
 
+// Version labels (dev / qa / production …) — each sits on at most one version of a document.
+type VersionLabelChip = { key: string; name: string; color: string; protected?: boolean };
+type DocStage = { key: string; name: string; color: string; phase: string };
+
+function LabelChips({ labels, className }: { labels?: VersionLabelChip[]; className?: string }) {
+  if (!labels?.length) return null;
+  return (
+    <span className={cn('inline-flex flex-wrap items-center gap-1', className)}>
+      {labels.map((l) => (
+        <span key={l.key} title={l.protected ? `${l.name} (protected)` : l.name}
+          className="inline-flex items-center gap-0.5 rounded-full border px-1.5 py-[1px] text-[10px] font-semibold leading-tight"
+          style={{ borderColor: l.color, color: l.color }}>
+          {l.protected && <Lock className="h-2.5 w-2.5" />}{l.name}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+const PHASE_HOW: Record<string, string> = {
+  review: 'Reached by submitting for review', approved: 'Reached by approval (human)',
+  rework: 'Reached when a reviewer requests changes', editing: 'Reached by reopening for editing',
+  building: 'Reached when an agent claims the work', done: 'Reached when the work is closed',
+};
+
+/** The document's stage pill — pick another stage of the current phase; other phases are reached by
+ *  the lifecycle actions (submit / approve / request changes), which enforce the gates. */
+function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: string; stage: DocStage; onChanged: () => void }) {
+  const { data: stages } = useApi<DocStage[]>(`/workspaces/${slug}/document-stages`);
+  const choose = async (key: string) => {
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/stage`, { method: 'PUT', body: JSON.stringify({ stage_key: key }) });
+      onChanged();
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not change the stage'); }
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" title="Document stage"
+          className="pill inline-flex items-center gap-1" style={{ color: stage.color, borderColor: stage.color }}>
+          <span className="dot" style={{ background: stage.color }} />{stage.name}
+          <ChevronDown className="h-3 w-3 opacity-60" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-64">
+        <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">Stage</DropdownMenuLabel>
+        {(stages ?? []).map((st) => {
+          const samePhase = st.phase === stage.phase;
+          return (
+            <DropdownMenuItem key={st.key} disabled={!samePhase} onClick={() => samePhase && st.key !== stage.key && void choose(st.key)}
+              title={samePhase ? undefined : PHASE_HOW[st.phase]} className="flex items-center gap-2">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: st.color }} />
+              <span className="flex-1 truncate">{st.name}</span>
+              {st.key === stage.key ? <Check className="h-3.5 w-3.5" /> : !samePhase && <span className="text-[10px] text-muted-foreground">{st.phase}</span>}
+            </DropdownMenuItem>
+          );
+        })}
+        <DropdownMenuSeparator />
+        <div className="px-2 py-1 text-[10.5px] leading-snug text-muted-foreground">Other phases are reached by the lifecycle actions (submit, approve, request changes).</div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 interface HistoryRevision {
   id: string;
   revision_number: number;
+  labels?: VersionLabelChip[];
+  git_commit_sha?: string | null;
+  git_commit_url?: string | null;
+  git_sync_error?: string | null;
   base_revision_number?: number | null;
   editor_id: string;
   editor_username?: string | null;
@@ -1761,15 +1839,27 @@ function HistoryAuthor({ rev, className }: { rev: HistoryRevision; className?: s
 // to OPEN it — load it into the editor to view (and optionally edit). Opening mints NOTHING; only
 // Publishing a change does. Deliberately separate from History (which shows what CHANGED in each
 // version): this is pure "which version am I on / open another".
-function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen, onBackToCurrent }: {
+function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen, onBackToCurrent, onLabelsChanged }: {
   slug: string; docId: string; currentRev?: number; viewingRev?: number | null; canOpen: boolean;
   onOpen: (rev: { id: string; revision_number: number }) => void;
   onBackToCurrent: () => void;
+  onLabelsChanged?: () => void;
 }) {
+  const { data: allLabels } = useApi<VersionLabelChip[]>(`/workspaces/${slug}/version-labels`);
+  // Put a label on this version (moving it off whichever version had it), or take it off if it's here.
+  const toggleLabel = async (label: VersionLabelChip, rev: HistoryRevision) => {
+    const here = rev.labels?.some((l) => l.key === label.key);
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/labels/${label.key}`,
+        here ? { method: 'DELETE' } : { method: 'PUT', body: JSON.stringify({ revision_number: rev.revision_number }) });
+      await refetchVersions();
+      onLabelsChanged?.();
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not update the label'); }
+  };
   // While previewing a PAST version, the live version's row becomes a "switch back" action instead of a
   // static badge — so the current version is reachable from the list, not a dead end.
   const previewing = viewingRev != null;
-  const { data, loading, error } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
+  const { data, loading, error, refetch: refetchVersions } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
   // Published versions only. The autosaved DRAFT (unpublished working copy on top of the current
   // version) isn't a real version — it becomes the current version when you Publish, and History
   // already records what changed. So it's never listed as its own "vN · Draft" row.
@@ -1799,7 +1889,34 @@ function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen,
                 <div className="min-w-0 flex-1">
                   <div className={cn('truncate text-[12.5px] font-medium', rev.is_live && 'text-success')}>{rev.summary || `Version ${rev.revision_number}`}</div>
                   <HistoryAuthor rev={rev} />
+                  <LabelChips labels={rev.labels} className="mt-1" />
                 </div>
+                {(allLabels?.length ?? 0) > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button type="button" title={`Labels for v${rev.revision_number}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-card px-1.5 py-1 text-[11px] text-muted-foreground hover:text-foreground">
+                        <Tag className="h-3 w-3" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-52">
+                      <DropdownMenuLabel className="text-[11px] text-muted-foreground">Label v{rev.revision_number}</DropdownMenuLabel>
+                      {allLabels!.map((l) => {
+                        const here = rev.labels?.some((x) => x.key === l.key);
+                        return (
+                          <DropdownMenuItem key={l.key} onClick={() => void toggleLabel(l, rev)} className="flex items-center gap-2">
+                            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: l.color }} />
+                            <span className="flex-1">{l.name}</span>
+                            {l.protected && <Lock className="h-3 w-3 text-muted-foreground" />}
+                            {here && <Check className="h-3.5 w-3.5" />}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                      <DropdownMenuSeparator />
+                      <div className="px-2 py-1 text-[10.5px] leading-snug text-muted-foreground">A label sits on one version — choosing it here moves it.</div>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
                 {rev.is_live ? (
                   previewing ? (
                     <button type="button" onClick={onBackToCurrent}
@@ -1968,6 +2085,17 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
                       </span>
                       <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
                         <HistoryAuthor rev={rev} />
+                        <LabelChips labels={rev.labels} />
+                        {rev.git_commit_sha && (
+                          <a href={rev.git_commit_url ?? undefined} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
+                            title="Mirrored to GitHub in this commit"
+                            className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:text-foreground">
+                            <GitCommitHorizontal className="h-2.5 w-2.5" />{rev.git_commit_sha.slice(0, 7)}
+                          </a>
+                        )}
+                        {rev.git_sync_error && !rev.git_commit_sha && (
+                          <span title={rev.git_sync_error} className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">GitHub sync failed</span>
+                        )}
                         {feedback && (
                           <span className="inline-flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                             <MessageSquare className="h-2.5 w-2.5" /> From feedback

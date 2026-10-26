@@ -102,6 +102,13 @@ _RAW: dict[tuple[str, str], str] = {
     ("PATCH",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}"):        "update_spec_section",
     ("DELETE", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}"):        "delete_spec_section",
     ("PATCH",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/sections/{section_id}/acceptance-criteria/{ac_id}"): "update_acceptance_criterion_text",
+    # ── version labels + stages (protected labels stay human-only in the service) ──────────────────
+    ("PUT",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/labels/{key}"):                 "set_version_label",
+    ("DELETE", "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/labels/{key}"):                 "set_version_label",
+    ("PUT",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/stage"):                        "set_document_stage",
+    ("PUT",    "/api/v1/workspaces/{slug}/documents/{doc_id}/labels/{key}"):                    "set_version_label",
+    ("DELETE", "/api/v1/workspaces/{slug}/documents/{doc_id}/labels/{key}"):                    "set_version_label",
+    ("PUT",    "/api/v1/workspaces/{slug}/documents/{doc_id}/stage"):                           "set_document_stage",
     # ── agent-driven approval workflows (atlas #680) — the approvals agent's surface ───────────
     ("GET",  "/api/v1/workspaces/{slug}/approvals/runs"):                    "list_approval_runs",
     ("GET",  "/api/v1/workspaces/{slug}/approvals/runs/{run_id}"):          "get_approval_run",
