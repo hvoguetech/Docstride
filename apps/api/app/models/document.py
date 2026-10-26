@@ -91,16 +91,6 @@ class Folder(Base):
         nullable=True,
         index=True
     )
-    # Product ownership (pivot: per-product Knowledge). NULL = a workspace-level (documentation)
-    # folder; set = this folder belongs to a product's knowledge base. Inherited from the parent on
-    # create and set on the product-root folder, so a product's Knowledge is a first-class subtree
-    # rather than merely inferred by ancestry. SET NULL if the product is deleted.
-    product_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("products.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True
-    )
     parent_id = Column(
         UUID(as_uuid=True),
         ForeignKey("folders.id", ondelete="CASCADE"),
@@ -161,14 +151,6 @@ class Document(Base):
     workspace_id = Column(
         UUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True
-    )
-    # The Product this spec/doc belongs to (atlas: Product-centric workflow). Repo-independent — a
-    # product owns its specs directly. Null = not yet homed on a product. Backref: Product.documents.
-    product_id = Column(
-        UUID(as_uuid=True),
-        ForeignKey("products.id", ondelete="SET NULL"),
         nullable=True,
         index=True
     )

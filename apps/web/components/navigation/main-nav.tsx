@@ -28,6 +28,7 @@ import {
   Users,
   LifeBuoy,
   Boxes,
+  FolderGit2,
   Sparkles,
   Inbox,
   StickyNote,
@@ -54,10 +55,10 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Products',
-    href: '/products',
-    icon: Boxes,
-    description: 'Your products — specs, projects & docs hang off each one'
+    title: 'Repositories',
+    href: '/repositories',
+    icon: FolderGit2,
+    description: 'Your repositories — issues, boards, releases & specs'
   },
   {
     title: 'Documents',
@@ -242,11 +243,6 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
   return [
     // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
     // workspace already opens the overview), so the tab was redundant.
-    {
-      title: 'Products',
-      href: `/workspaces/${slug}/products`,
-      icon: Boxes,
-    },
     {
       title: 'Team',
       href: `/workspaces/${slug}/team`,
@@ -440,17 +436,12 @@ export function AppNav() {
   // Primary rail = the few day-to-day surfaces. Everything else (workspace admin + occasional tools)
   // lives in the gear-triggered SettingsOverlay, grouped Personal · Workspace · More — so the rail
   // stays uncluttered. "Workspace" itself is the switcher, so it's dropped from the flat list.
-  const primaryHrefs = ['/products', '/documents', '/inbox'];
-  // Products is workspace-scoped — point it straight at the active workspace's products (keeps the
-  // rail highlight + skips the /products resolver hop). Falls back to the resolver route pre-load.
-  const primary = navigation
-    .filter((i) => primaryHrefs.includes(i.href))
-    .map((i) => (i.href === '/products' && effectiveWs ? { ...i, href: `/workspaces/${effectiveWs}/products` } : i));
+  const primaryHrefs = ['/repositories', '/documents', '/inbox'];
+  const primary = navigation.filter((i) => primaryHrefs.includes(i.href));
   // Workspace "Settings" is dropped from the overlay — it re-exports the same screen as Personal ›
-  // Preferences (/settings), so it's a redundant entry point here. "Products" is dropped too: it's a
-  // primary-rail surface (above), so showing it again in the gear overlay is redundant.
+  // Preferences (/settings), so it's a redundant entry point here.
   const wsAdmin = effectiveWs
-    ? getWorkspaceNavigation(effectiveWs).filter((i) => !i.href.endsWith('/settings') && !i.href.endsWith('/products'))
+    ? getWorkspaceNavigation(effectiveWs).filter((i) => !i.href.endsWith('/settings'))
     : [];
   // Fleet and Migrate are hidden from the overlay (occasional tools, de-cluttered out).
   const moreItems: NavItem[] = [

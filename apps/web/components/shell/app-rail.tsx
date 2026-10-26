@@ -8,16 +8,14 @@
  *   • WORKSPACE band (sticky) — the workspace's constant surfaces: Dashboard · Inbox ·
  *     Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
  *   • A rule.
- *   • PRODUCT band (nested: inset with a 2px accent bar + tint; the ONLY region that scrolls) —
- *     the product chip (switcher) then its tabs: Overview · Specs · Knowledge · Activity ·
- *     Product settings. Degrades to a "New product" invite (no products) or a dashed
- *     "Choose a product" chip (none selected) — never a disabled row.
+ *   • REPOSITORIES (the ONLY region that scrolls) — Linear-style collapsible repo rows, each
+ *     expanding to its project-management surfaces.
  *   • ACCOUNT chip (sticky) — the signed-in user + current workspace; its menu carries workspace
  *     switching, Workspace settings and Sign out.
  *
- * Avatars encode scope: product = ringed circle, account = circle. Holds at 60px collapsed
+ * Holds at 60px collapsed
  * (icons + the same nesting). Search / notifications / Ask live in the shell top bar. Follows the
- * theme. The rail derives active state from the pathname; collapse, workspaces, products and the
+ * theme. The rail derives active state from the pathname; collapse, workspaces and the
  * unread count are owned by AppShell and passed in.
  */
 
@@ -25,7 +23,6 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Home, Inbox as InboxIcon, FileText, LayoutTemplate, Settings,
-  LayoutGrid, ScrollText, BookOpen, Activity as ActivityIcon,
   ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2, ChevronRight,
   type LucideIcon,
 } from 'lucide-react';
@@ -46,9 +43,8 @@ import { getRepoNavigation } from '@/components/navigation/main-nav';
 interface RailRepo { id: string; name: string; owner?: { username: string } | null }
 const EXPANDED_REPOS_KEY = 'rail.expandedRepos';
 
-export type RailSection = 'ask' | 'products' | 'documents' | 'inbox' | 'settings' | null;
+export type RailSection = 'ask' | 'documents' | 'inbox' | 'settings' | null;
 export interface RailWorkspace { slug: string; name?: string; owner_id?: string }
-export interface RailProduct { id: string; name: string; slug?: string }
 
 function initials(name?: string | null) {
   if (!name) return '?';
@@ -75,7 +71,6 @@ const rowCls = (active: boolean, muted = false) =>
 export function AppRail({
   collapsed, onToggle, user,
   workspaces, activeWs, onSwitchWs,
-  products, activeProduct, onSwitchProduct,
   unread = 0,
 }: {
   collapsed: boolean;
@@ -84,9 +79,6 @@ export function AppRail({
   workspaces: RailWorkspace[];
   activeWs: string;
   onSwitchWs: (slug: string) => void;
-  products: RailProduct[];
-  activeProduct: string;
-  onSwitchProduct: (id: string) => void;
   unread?: number;   // unread Inbox count → badge on the Inbox row (shell owns the source)
 }) {
   const pathname = usePathname();
@@ -118,7 +110,6 @@ export function AppRail({
   const subActive = (href: string) => pathname === href || pathname.startsWith(href + '/');
 
   const activeWsName = workspaces.find((w) => w.slug === activeWs)?.name || activeWs || 'Workspace';
-  const currentProduct = products.find((p) => p.id === activeProduct) || null;
   const userName = user?.username || 'Account';
 
   // ── workspace-scoped hrefs (constant surfaces) ────────────────────────────
@@ -133,42 +124,8 @@ export function AppRail({
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
   ];
 
-  const productBase = activeWs && activeProduct ? `/workspaces/${activeWs}/products/${activeProduct}` : '';
-  const tabActive = (seg: string) => !!productBase && (seg === '' ? pathname === productBase : pathname.startsWith(productBase + seg));
-  const PRODUCT_TABS: { key: string; label: string; seg: string; Icon: LucideIcon; muted?: boolean }[] = [
-    { key: 'overview', label: 'Overview', seg: '', Icon: LayoutGrid },
-    { key: 'specs', label: 'Specs', seg: '/specs', Icon: ScrollText },
-    { key: 'knowledge', label: 'Knowledge', seg: '/knowledge', Icon: BookOpen },
-    { key: 'activity', label: 'Activity', seg: '/activity', Icon: ActivityIcon },
-    { key: 'psettings', label: 'Product settings', seg: '/settings', Icon: Settings, muted: true },
-  ];
-
-  // ── switchers ─────────────────────────────────────────────────────────────
-  // The product chip is a switcher; the account chip (bottom) carries workspace switching,
-  // Workspace settings and Sign out. (Workspace-scope switching was consolidated here.)
-  const ProductPicker = ({ children }: { children: React.ReactNode }) => (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-60">
-        <DropdownMenuLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">Switch product</DropdownMenuLabel>
-        {products.length === 0 && <div className="px-2 py-1.5 text-[12px] text-muted-foreground">No products yet.</div>}
-        {products.map((p) => (
-          <DropdownMenuItem key={p.id} onClick={() => onSwitchProduct(p.id)} className="justify-between gap-2">
-            <span className="truncate">{p.name}</span>
-            {p.id === activeProduct && <Check className="h-4 w-4 shrink-0" />}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem asChild>
-          <Link href={activeWs ? `/workspaces/${activeWs}/products` : '/products'}><LayoutGrid className="mr-2 h-4 w-4" /> All products</Link>
-        </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <Link href="/onboarding?product=1"><Plus className="mr-2 h-4 w-4" /> New product</Link>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-
+  // ── account menu ──────────────────────────────────────────────────────────
+  // The account chip (bottom) carries workspace switching, Workspace settings and Sign out.
   const AccountMenu = ({ children }: { children: React.ReactNode }) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
@@ -229,34 +186,8 @@ export function AppRail({
 
         <div className="my-1 h-px w-6 shrink-0 bg-border" />
 
-        {/* Product band — nested (accent bar + tint) */}
-        {products.length === 0 ? (
-          <>
-            <Link href="/onboarding?product=1" title="New product"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-dashed border-muted-foreground/30 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
-              <Plus className="h-[18px] w-[18px]" />
-            </Link>
-            <div className="flex-1" />
-          </>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto rounded-l-[4px] rounded-r-[12px] border-l-2 border-primary bg-muted/50 px-[7px] py-2">
-            <ProductPicker>
-              <button title={currentProduct ? `${currentProduct.name} · Product` : 'Choose a product'}
-                className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold',
-                  currentProduct ? 'bg-primary text-primary-foreground ring-[3px] ring-primary/15' : 'border border-dashed border-primary/50 text-primary')}>
-                {currentProduct ? initials(currentProduct.name) : <Plus className="h-[15px] w-[15px]" />}
-              </button>
-            </ProductPicker>
-            {currentProduct && PRODUCT_TABS.map(({ key, label, seg, Icon, muted }) => (
-              <Link key={key} href={`${productBase}${seg}`} title={label} className={cn(rowCls(tabActive(seg), muted), 'nav-row h-10 w-10 justify-center')}>
-                <NavIcon nav={key} Fallback={Icon} className="h-[18px] w-[18px]" />
-              </Link>
-            ))}
-          </div>
-        )}
-
         {/* Repositories — the list, plus the current repo's surfaces as icons */}
-        <div className="mt-1 flex shrink-0 flex-col items-center gap-1">
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
           <Link href="/repositories" title="Repositories"
             className={cn(rowCls(pathname.startsWith('/repositories')), 'nav-row h-10 w-10 justify-center')}>
             <FolderGit2 className="h-[18px] w-[18px]" />
@@ -312,54 +243,10 @@ export function AppRail({
       {/* rule */}
       <div className="mx-0.5 my-2 h-px shrink-0 bg-border" />
 
-      {/* Scroll region: the PRODUCT band, then REPOSITORIES (Linear-style collapsible repo rows). */}
+      {/* Scroll region: REPOSITORIES (Linear-style collapsible repo rows). */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-      {/* PRODUCT band — nested scope: 2px accent bar + tint */}
-      {products.length === 0 ? (
-        <>
-          <Link href="/onboarding?product=1"
-            className="flex shrink-0 items-center gap-2.5 rounded-[10px] border border-dashed border-muted-foreground/30 px-2.5 py-2 text-left text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
-            <Plus className="h-[17px] w-[17px] shrink-0" />
-            <span className="flex-1 truncate text-[13px] font-semibold tracking-tight">New product</span>
-          </Link>
-        </>
-      ) : (
-        <div className="flex shrink-0 flex-col rounded-l-[4px] rounded-r-[12px] border-l-2 border-primary bg-muted/50">
-          <div className="flex flex-col gap-0.5 p-2">
-            <ProductPicker>
-              <button className={cn('flex w-full items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-left transition-colors',
-                currentProduct ? 'border border-border bg-card hover:bg-muted' : 'border border-dashed border-primary/40 bg-primary/[0.04] hover:bg-primary/[0.07]')}>
-                {currentProduct ? (
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary text-[10.5px] font-semibold text-primary-foreground ring-[3px] ring-primary/15">{initials(currentProduct.name)}</span>
-                ) : (
-                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary"><Plus className="h-[15px] w-[15px]" /></span>
-                )}
-                <span className="min-w-0 flex-1">
-                  <span className={cn('block truncate text-[13px] font-semibold tracking-tight', currentProduct ? 'text-foreground' : 'text-primary')}>{currentProduct?.name || 'Choose a product'}</span>
-                  <span className="block truncate text-[10.5px] text-muted-foreground">Product</span>
-                </span>
-                <ChevronsUpDown className="h-[13px] w-[13px] shrink-0 text-muted-foreground" />
-              </button>
-            </ProductPicker>
-
-            {currentProduct ? (
-              <div className="mt-1 flex flex-col gap-0.5">
-                {PRODUCT_TABS.map(({ key, label, seg, Icon, muted }) => (
-                  <Link key={key} href={`${productBase}${seg}`} className={cn(rowCls(tabActive(seg), muted), 'nav-row h-[34px] gap-3 px-2.5')}>
-                    <NavIcon nav={key} Fallback={Icon} className="h-[18px] w-[18px] shrink-0" />
-                    <span className="flex-1 truncate text-[13.5px] font-medium tracking-tight">{label}</span>
-                  </Link>
-                ))}
-              </div>
-            ) : (
-              <p className="mt-2 px-1 text-[11.5px] leading-relaxed text-muted-foreground">Pick a product to see its specs, knowledge and activity.</p>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* REPOSITORIES — header links to the full list; each repo expands to its surfaces */}
-      <div className="mt-3 flex flex-col gap-0.5">
+      <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-1 px-1">
           <Link href="/repositories"
             className={cn('flex-1 truncate rounded-md px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide transition-colors hover:text-foreground',

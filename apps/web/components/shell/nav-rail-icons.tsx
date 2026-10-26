@@ -139,17 +139,12 @@ export function GearAnimIcon({ className }: IconProps) {
   );
 }
 
-// Rail row key → animated icon. Keys match WORKSPACE_NAV / PRODUCT_TABS in app-rail.tsx.
+// Rail row key → animated icon. Keys match WORKSPACE_NAV in app-rail.tsx.
 const NAV_ANIM_ICONS: Record<string, (p: IconProps) => JSX.Element> = {
   dashboard: HomeAnimIcon,
   inbox: InboxAnimIcon,
   documents: FileAnimIcon,
   types: TemplateAnimIcon,
-  overview: GridAnimIcon,
-  specs: ScrollAnimIcon,
-  knowledge: BookAnimIcon,
-  activity: ActivityAnimIcon,
-  psettings: GearAnimIcon,
 };
 
 /**

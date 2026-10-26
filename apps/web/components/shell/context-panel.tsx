@@ -2,23 +2,18 @@
 
 /**
  * ContextPanel — the 272px side panel that sits between the rail and the main content and
- * changes with the active section (the design's "sidePanel" with panAsk / panProducts /
- * panDocs / panInbox). Presentational + lightly wired: products come from the workspace API;
- * chat history and inbox filters render their structure and deep-link to the real screens,
+ * changes with the active section (the design's "sidePanel" with panAsk / panDocs / panInbox).
+ * Presentational + lightly wired: chat history and inbox filters render their structure and deep-link to the real screens,
  * which own the data in their own phases.
  */
 
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
   Search, Plus, MessageSquare, Clock, Users, Star, MessageCircle,
-  BookOpen, Compass, Inbox as InboxIcon, CircleDot, AtSign, Activity,
+  Inbox as InboxIcon, CircleDot, AtSign, Activity,
 } from 'lucide-react';
 import type { RailSection } from './app-rail';
-
-interface Product { id: string; name: string; slug: string; description?: string | null; project_count: number; spec_count: number }
 
 export function ContextPanel({ section, slug, onOpenSearch }: {
   section: RailSection;
@@ -38,7 +33,6 @@ export function ContextPanel({ section, slug, onOpenSearch }: {
         </button>
       </div>
       {section === 'ask' && <AskPanel />}
-      {section === 'products' && <ProductsPanel slug={slug} />}
       {section === 'documents' && <DocsPanel slug={slug} />}
       {section === 'inbox' && <InboxPanel />}
     </aside>
@@ -74,53 +68,7 @@ function AskPanel() {
   );
 }
 
-function ProductsPanel({ slug }: { slug: string }) {
-  const { data } = useApi<Product[]>(slug ? `/workspaces/${slug}/products` : null);
-  const products = data ?? [];
-  const pathname = usePathname();
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center justify-between px-4 pb-2 pt-0.5">
-        <span className="ctx-label">Products</span>
-        {slug && (
-          <Link href="/onboarding?product=1" title="New product"
-            className="flex h-6 w-6 items-center justify-center rounded-[7px] border border-border bg-card">
-            <Plus className="h-[13px] w-[13px] text-muted-foreground" />
-          </Link>
-        )}
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3.5">
-        {products.map((p) => {
-          const href = `/workspaces/${slug}/products/${p.id}`;
-          const active = pathname.startsWith(href);
-          return (
-            <Link key={p.id} href={href} className={cn('ctx-item', active && 'active')}>
-              <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md bg-muted text-[10px] font-bold text-muted-foreground">
-                {p.name.slice(0, 2).toUpperCase()}
-              </span>
-              <span className="flex-1 truncate">{p.name}</span>
-              <span className="text-[11px] text-muted-foreground">{p.spec_count}</span>
-            </Link>
-          );
-        })}
-        <div className="mx-2 my-2.5 h-px bg-border" />
-        <Label>Workspace</Label>
-        <Link href="/documents" className="ctx-item">
-          <BookOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">Knowledge base</span>
-        </Link>
-        {slug && (
-          <Link href={`/workspaces/${slug}/governance`} className="ctx-item">
-            <Compass className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">Governance</span>
-          </Link>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function DocsPanel({ slug }: { slug: string }) {
-  const { data } = useApi<Product[]>(slug ? `/workspaces/${slug}/products` : null);
-  const products = data ?? [];
   const docsHref = slug ? `/workspaces/${slug}/docs` : '/documents';
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -132,16 +80,6 @@ function DocsPanel({ slug }: { slug: string }) {
         <Link href={docsHref} className="ctx-item"><Users className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">Shared with me</span></Link>
         <Link href={docsHref} className="ctx-item"><Star className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">Starred</span></Link>
         <Link href="/inbox" className="ctx-item"><MessageCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">Needs my review</span></Link>
-        <div className="mx-2 my-2.5 h-px bg-border" />
-        <Label>Scope</Label>
-        <Link href={docsHref} className="ctx-item"><span className="h-[7px] w-[7px] shrink-0 rounded-full bg-border" /><span className="flex-1">All products</span></Link>
-        {products.map((p) => (
-          <Link key={p.id} href={docsHref} className="ctx-item">
-            <span className="h-[7px] w-[7px] shrink-0 rounded-full bg-muted-foreground/50" />
-            <span className="flex-1 truncate">{p.name}</span>
-            <span className="text-[11px] text-muted-foreground">{p.spec_count}</span>
-          </Link>
-        ))}
       </div>
     </div>
   );

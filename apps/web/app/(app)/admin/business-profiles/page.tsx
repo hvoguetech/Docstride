@@ -88,7 +88,7 @@ export default function AdminBusinessProfilesPage() {
       <div>
         <h1 className="flex items-center gap-2 t-h1"><Building2 className="h-6 w-6" /> Business profiles</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Pre-populate any workspace&apos;s business context so its members see it when they join. Grounds product onboarding.
+          Pre-populate any workspace&apos;s business context so its members see it when they join.
         </p>
       </div>
 

@@ -30,8 +30,6 @@ class FolderResponse(BaseModel):
     # independent of any project (docs decoupling, atlas #421/#423).
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
-    # Product ownership (pivot): NULL = workspace documentation folder; set = a product's knowledge.
-    product_id: Optional[uuid.UUID] = None
     parent_id: Optional[uuid.UUID] = None
     name: str
     path: Optional[str] = None
@@ -128,7 +126,6 @@ class DocumentCreate(BaseModel):
     """Schema for document creation (includes first revision body)."""
     title: str = Field(..., min_length=1, max_length=255)
     folder_id: Optional[uuid.UUID] = None
-    product_id: Optional[uuid.UUID] = None   # home the new doc on a Product (its specs), atlas #654
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
     content_json: Any = Field(default_factory=lambda: {"type": "doc", "content": []}, description="TipTap/ProseMirror JSON content")
@@ -190,7 +187,6 @@ class DocumentResponse(BaseModel):
     id: uuid.UUID
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
-    product_id: Optional[uuid.UUID] = None   # the Product this doc belongs to (product-centric grouping)
     folder_id: Optional[uuid.UUID] = None
     title: str
     author_id: uuid.UUID
@@ -342,8 +338,6 @@ class DocumentListingRow(BaseModel):
     status: str
     category_name: Optional[str] = None
     category_slug: Optional[str] = None
-    product_id: Optional[uuid.UUID] = None
-    product_name: Optional[str] = None
     owner_username: Optional[str] = None
     owner_avatar_url: Optional[str] = None
     comment_count: int = 0

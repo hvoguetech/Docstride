@@ -1,11 +1,10 @@
 """Business-profile grounding (atlas #656): SSRF guard, research/save endpoints (owner/admin), the
-workspace→product override resolution, and business-context grounding of the onboard draft + thesis."""
+and glossary seeding from the workspace summary."""
 
 import pytest
 
 from app.api import workspace_scoped as ws_api
 from app.models.workspace import Workspace
-from app.models.product import Product
 
 
 def _ws(db, owner):
@@ -75,36 +74,7 @@ def test_put_business_profile_saves(client, db, owner):
     assert saved["summary"] == "Acme does X." and saved["website"] == "acme.com"
 
 
-# ── workspace→product override resolution ───────────────────────────────────────
-
-def test_product_inherits_then_overrides_business_profile(client, db, owner):
-    ws = _ws(db, owner)
-    ws.business_profile = {"website": "acme.com", "summary": "WS default summary."}; db.flush()
-    p = Product(workspace_id=ws.id, name="P", slug="p", created_by=owner.id); db.add(p); db.flush()
-    # inherits the workspace default
-    got = client.get(f"/api/v1/workspaces/{ws.slug}/products/{p.id}").json()
-    assert got["effective_business_profile"]["summary"] == "WS default summary."
-    # override at the product level
-    up = client.patch(f"/api/v1/workspaces/{ws.slug}/products/{p.id}",
-                      json={"business_profile": {"summary": "Product-specific summary."}})
-    assert up.status_code == 200, up.text
-    assert up.json()["effective_business_profile"]["summary"] == "Product-specific summary."
-
-
-# ── onboard grounds on the business + drafts a thesis ───────────────────────────
-
-def test_onboard_passes_business_context(client, db, owner, monkeypatch):
-    ws = _ws(db, owner)
-    ws.business_profile = {"website": "acme.com", "summary": "Acme sells widgets."}; db.flush()
-    p = Product(workspace_id=ws.id, name="P", slug="p2", created_by=owner.id); db.add(p); db.flush()
-    from app.services import product_onboard
-    seen = {}
-    monkeypatch.setattr(product_onboard, "draft_model",
-                        lambda _db, _p, source, business_context=None: (seen.update(biz=business_context) or {"identity": "x"}))
-    r = client.post(f"/api/v1/workspaces/{ws.slug}/products/{p.id}/onboard", json={"text": "a product doc"})
-    assert r.status_code == 200, r.text
-    assert seen["biz"] == "Acme sells widgets."      # effective business summary reached the drafter
-
+# ── glossary seeding ────────────────────────────────────────────────────────────
 
 def test_seed_glossary_creates_suggested_terms(client, db, owner, monkeypatch):
     ws = _ws(db, owner)
@@ -145,17 +115,3 @@ def test_seed_glossary_never_clobbers_verified(client, db, owner, monkeypatch):
     assert d.definition == "Human def." and d.status == "verified"
 
 
-def test_draft_model_includes_thesis_and_business(db, owner, monkeypatch):
-    from app.services import product_onboard, ai_stage_resolver
-    ws = _ws(db, owner)
-    p = Product(workspace_id=ws.id, name="P", slug="p3", created_by=owner.id); db.add(p); db.flush()
-
-    class _Creds:
-        available = True; api_key = "k"; model = "claude-test"
-    monkeypatch.setattr(ai_stage_resolver, "effective_creds", lambda *a, **k: _Creds())
-    cap = {}
-    monkeypatch.setattr(product_onboard, "stream_llm",
-                        lambda system, user, **k: (cap.update(user=user) or '{"identity":"i","thesis":"the bet"}'))
-    model = product_onboard.draft_model(db, p, "product doc", business_context="Acme sells widgets.")
-    assert model["thesis"] == "the bet"
-    assert "BUSINESS CONTEXT" in cap["user"] and "Acme sells widgets." in cap["user"]

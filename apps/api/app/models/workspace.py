@@ -62,8 +62,8 @@ class Workspace(Base):
     # per-doc LLM call). A per-doc Re-parse can override this. NULL ⇒ DOC_PARSER_DEFAULT.
     doc_parser = Column(String(16), nullable=True)  # one of DOC_PARSERS
 
-    # Workspace business/company context (atlas #656): {website, summary} — the default that grounds
-    # every product's onboarding (a product can override it). Human-owned: the summary is agent-drafted
+    # Workspace business/company context (atlas #656): {website, summary} — grounds glossary
+    # seeding. Human-owned: the summary is agent-drafted
     # from the website but a person edits + saves it. NULL ⇒ not set.
     business_profile = Column(JSONB, nullable=True)
 

@@ -2,12 +2,12 @@
 
 /**
  * Documents listing (Ramanaos Redesign) — the workspace Documents browse surface: all docs in
- * most-recently-edited order with a filter bar (search · product · reviewer · sort) and rich rows
+ * most-recently-edited order with a filter bar (search · reviewer · sort) and rich rows
  * (Name + category · N comments · Status · Owner · Updated). Renders both the `table` and `cards`
  * browse modes; the `tree` mode stays in workspace-docs-explorer.
  *
  * Hovering a row opens a scrollable content preview (hover card) so you can skim a document without
- * opening it. Data comes from GET /workspaces/{slug}/documents/listing (owner, product, comment
+ * opening it. Data comes from GET /workspaces/{slug}/documents/listing (owner, comment
  * count, reviewers and a derived status joined server-side).
  */
 
@@ -24,7 +24,6 @@ import {
   Loader2, FileText, BookOpen, Compass, Search, ChevronDown, ArrowUpDown,
   MessageSquare, Check, X, UserCheck,
 } from 'lucide-react';
-import type { ProductDocsScope } from './docs-scope';
 
 interface Reviewer { username: string; status: string }
 interface DocRow {
@@ -34,8 +33,6 @@ interface DocRow {
   status: 'draft' | 'in_review' | 'approved' | 'indexed' | string;
   category_name?: string | null;
   category_slug?: string | null;
-  product_id?: string | null;
-  product_name?: string | null;
   owner_username?: string | null;
   owner_avatar_url?: string | null;
   comment_count: number;
@@ -43,7 +40,6 @@ interface DocRow {
   parse_status?: string | null;   // set = uploaded knowledge; null = authored spec (atlas #654)
 }
 interface ListingResponse { documents: DocRow[]; total: number; waiting_on_me: number }
-interface Product { id: string; name: string }
 interface Member { username: string; email?: string | null; role?: string }
 
 const STATUS_META: Record<string, { label: string; dot: string; badge: string }> = {
@@ -186,19 +182,14 @@ function DocPreviewCard({ state, data, onEnter, onLeave }: {
 }
 
 export function DocumentsListing({
-  slug, view, onOpen, onMeta, product,
+  slug, view, onOpen, onMeta,
 }: {
   slug: string;
   view: 'table' | 'cards';
   onOpen: (id: string) => void;
   onMeta?: (m: { total: number }) => void;
-  product?: ProductDocsScope;   // present → this product's specs only (atlas #654)
 }) {
-  // Workspace mode: workspace-level documentation only (`?scope=workspace` excludes product-owned
-  // docs). Product mode: the enriched listing filtered to THIS product's specs.
-  const isProduct = !!product;
-  const { data, loading } = useApi<ListingResponse>(
-    isProduct ? `/workspaces/${slug}/documents/listing` : `/workspaces/${slug}/documents/listing?scope=workspace`);
+  const { data, loading } = useApi<ListingResponse>(`/workspaces/${slug}/documents/listing`);
   const { user } = useCurrentUser();
   const me = user?.username ?? null;
 
@@ -219,16 +210,11 @@ export function DocumentsListing({
     return () => { cancelled = true; };
   }, [slug]);
 
-  const docs = useMemo(() => {
-    const all = data?.documents ?? [];
-    // Product Specs = the product's AUTHORED docs only. Uploaded reference (parse_status set) is the
-    // read-only Knowledge base, shown on its own tab — not here (atlas #654).
-    return isProduct ? all.filter((d) => d.product_id === product!.productId && !d.parse_status) : all;
-  }, [data, isProduct, product]);
+  const docs = useMemo(() => data?.documents ?? [], [data]);
 
   useEffect(() => {
-    if (data && onMeta) onMeta({ total: isProduct ? docs.length : data.total });
-  }, [data, onMeta, isProduct, docs.length]);
+    if (data && onMeta) onMeta({ total: data.total });
+  }, [data, onMeta]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();

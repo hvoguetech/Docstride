@@ -26,18 +26,15 @@ import { isRepoRoute } from './app-sections';
 
 const COLLAPSED_KEY = 'app-nav-collapsed';
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
-const PRODUCT_KEY = (ws: string) => `settings.productId:${ws}`;
 
 
 interface Ws { slug: string; name?: string; owner_id?: string }
-interface ProductLite { id: string; name: string; slug?: string }
 
 /** Whether — and for which section — the 272px context panel shows (list surfaces only).
  * Ask (/builder) is intentionally excluded: the Builder renders its own chat-history rail
  * (BuilderLibrary), which serves as the design's Ask side panel — showing the shell panel
- * too would double the chat rail. The Products listing panel is gone (the listing page was
- * removed; products live in the rail switcher now). The rail derives its own active state from
- * the pathname, so no railSection() is needed here anymore. */
+ * too would double the chat rail. The rail derives its own active state from the pathname, so no
+ * railSection() is needed here anymore. */
 function panelSection(pathname: string): RailSection {
   if (pathname.startsWith('/inbox') || pathname.startsWith('/reviews')) return 'inbox';
   return null;
@@ -110,18 +107,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [pathWs]);
   const effectiveWs = pathWs || activeWs;
 
-  // Products for the active workspace — powers the rail's product switcher AND the first-run gate.
-  const { data: productsData } = useQuery<ProductLite[]>({
-    queryKey: ['products-shell', effectiveWs],
-    queryFn: () => apiFetch(`/workspaces/${effectiveWs}/products`),
-    enabled: !!effectiveWs,
-    retry: false,
-  });
-  const products = useMemo(() => productsData ?? [], [productsData]);
-
   // First-run gate (atlas): send a signed-in user to /onboarding ONLY when they have no workspace.
-  // Products are OPTIONAL now (a workspace can be documentation-only), so a zero-product workspace is
-  // a valid steady state and no longer forces onboarding. Fails OPEN — undefined while loading/on error.
+  // Fails OPEN — undefined while loading/on error.
   // Wait for the query to SETTLE (`!wsFetching`): a stale-cached empty list — e.g. right after a
   // brand-new account creates its first workspace in onboarding — is still being refetched, and
   // bouncing on it would send the user straight back to /onboarding after they just finished it.
@@ -129,38 +116,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (wsData && !wsFetching && workspaces.length === 0) router.replace('/onboarding');
   }, [wsData, wsFetching, workspaces.length, router]);
 
-  // Active product — URL wins inside a product route; otherwise the remembered one, else the first.
-  // Keyed by product UUID (slug is display-only), remembered per workspace.
-  const pathProductId = pathname.match(/^\/workspaces\/[^/]+\/products\/([^/]+)/)?.[1];
-  const pathProduct = pathProductId && pathProductId !== 'new' ? pathProductId : '';
-  const [activeProduct, setActiveProduct] = useState('');
-  useEffect(() => {
-    if (!effectiveWs) return;
-    if (pathProduct) {
-      setActiveProduct(pathProduct);
-      try { window.localStorage.setItem(PRODUCT_KEY(effectiveWs), pathProduct); } catch { /* ignore */ }
-      return;
-    }
-    if (!products.length) { setActiveProduct(''); return; }
-    setActiveProduct((prev) => {
-      if (prev && products.some((p) => p.id === prev)) return prev;
-      let saved = '';
-      try { saved = window.localStorage.getItem(PRODUCT_KEY(effectiveWs)) || ''; } catch { /* ignore */ }
-      return (products.find((p) => p.id === saved) || products[0])?.id || '';
-    });
-  }, [effectiveWs, pathProduct, products]);
-
   const switchWs = useCallback((slug: string) => {
     setActiveWs(slug);
     try { window.localStorage.setItem(ACTIVE_WS_KEY, slug); } catch { /* ignore */ }
     router.push('/documents');
   }, [router]);
-
-  const switchProduct = useCallback((id: string) => {
-    setActiveProduct(id);
-    try { window.localStorage.setItem(PRODUCT_KEY(effectiveWs), id); } catch { /* ignore */ }
-    router.push(`/workspaces/${effectiveWs}/products/${id}`);
-  }, [effectiveWs, router]);
 
   const panel = panelSection(pathname);
   const openSearch = useCallback(() => setPaletteOpen(true), []);
@@ -188,9 +148,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         workspaces={workspaces}
         activeWs={effectiveWs}
         onSwitchWs={switchWs}
-        products={products}
-        activeProduct={activeProduct}
-        onSwitchProduct={switchProduct}
         unread={unread}
       />
       {panel && <ContextPanel section={panel} slug={effectiveWs} onOpenSearch={openSearch} />}

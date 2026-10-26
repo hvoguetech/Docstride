@@ -7,11 +7,6 @@
  * read-only nav mode with a workspace `linkBase`, so the Documents view is tree-left + spec-right
  * like the project Specs tab without the repo-only actions.
  *
- * Scope (atlas #654): with a `product`, the exact same tree is confined to that product's folder
- * subtree — folders filtered to `product_id`, the product's Documents folder mapped to the tree's
- * "Root", and every create/move/upload homed back on the product (mirrors the Knowledge tab's
- * scoping). Without it, the whole-workspace Documents view, unchanged.
- *
  * Everything the tree can DO in this scope is wired here, because the shared tree's built-in actions
  * target repo-only endpoints. That is the full folder/document/file CRUD surface — create a document
  * or upload a file into any folder (or the root), new subfolder, rename, move, merge, share,
@@ -31,11 +26,9 @@ import { RichKgDialog } from '@/components/governance/rich-kg-view';
 import { useDialogs } from '@/components/ui/prompt-dialog';
 import { Input } from '@/components/ui/input';
 import { FileText, File, Loader2, Search, X } from 'lucide-react';
-import type { ProductDocsScope } from './docs-scope';
 
-interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null; product_id?: string | null }
+interface WsFolder { id: string; name: string; parent_id: string | null; path?: string | null }
 interface WsDoc { id: string; title: string; folder_id: string | null;
-  product_id?: string | null;
   parse_status?: string | null; parse_error?: string | null }
 interface WsFile { id: string; name: string; folderId: string | null; mimeType: string }
 interface FolderNode {
@@ -60,37 +53,26 @@ function buildTree(flat: WsFolder[], docs: WsDoc[]): FolderNode[] {
   });
   return roots;
 }
-function findNode(nodes: FolderNode[], id: string): FolderNode | null {
-  for (const n of nodes) { if (n.id === id) return n; const hit = findNode(n.children, id); if (hit) return hit; }
-  return null;
-}
 
 export function WorkspaceDocsSidebar({
-  slug, activeDocId, onSelectDoc, canManage = false, canShare = false, onSelectRoot, product,
+  slug, activeDocId, onSelectDoc, canManage = false, canShare = false, onSelectRoot,
 }: {
   slug: string; activeDocId?: string | null; onSelectDoc?: (id: string) => void;
   // canManage = workspace member (folder/doc/file CRUD). canShare = owner/admin (grants).
   canManage?: boolean; canShare?: boolean;
   onSelectRoot?: () => void;
-  product?: ProductDocsScope;   // present → confine the tree to this product (atlas #654)
 }) {
   const qc = useQueryClient();
-  const isProduct = !!product;
-  const pid = product?.productId ?? null;
-  const rootId = product?.rootFolderId ?? null;
   const { prompt, confirm, node: dialogNode } = useDialogs();
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderRef = useRef<string | null>(null);
   const [shareTarget, setShareTarget] = useState<ShareTarget | null>(null);
   const [graphTarget, setGraphTarget] = useState<{ id: string; name: string } | null>(null);   // #670
   const [query, setQuery] = useState('');
-  // Workspace mode pulls only workspace-level folders/docs (`?scope=workspace` excludes product-owned
-  // ones); product mode pulls the full lists and filters to the product's subtree client-side (same
-  // as the Knowledge tab, sharing its cache keys). Distinct keys keep the two caches separate.
-  const docsUrl = isProduct ? `/workspaces/${slug}/documents` : `/workspaces/${slug}/documents?scope=workspace`;
-  const foldersUrl = isProduct ? `/workspaces/${slug}/folders` : `/workspaces/${slug}/folders?scope=workspace`;
-  const docsKey = isProduct ? ['ws-docs', slug] : ['ws-docs', slug, 'ws'];
-  const foldersKey = isProduct ? ['ws-folders', slug] : ['ws-folders', slug, 'ws'];
+  const docsUrl = `/workspaces/${slug}/documents`;
+  const foldersUrl = `/workspaces/${slug}/folders`;
+  const docsKey = ['ws-docs', slug];
+  const foldersKey = ['ws-folders', slug];
   const { data: docsResp, isLoading: ld } = useApiQuery<{ documents: WsDoc[] }>(
     docsKey, docsUrl,
     // Poll while any upload is still parsing (#650) so the "Parsing…" badge clears itself, then stop.
@@ -100,59 +82,19 @@ export function WorkspaceDocsSidebar({
   const { data: wsFiles } = useApiQuery<WsFile[]>(
     ['ws-files', slug], `/workspaces/${slug}/files`);
 
-  // Folders in scope. Workspace mode = all returned. Product mode = the product's Documents folder
-  // and everything UNDER it — descend by parent chain, not by folders.product_id (imports like
-  // `.product/docs/**` set product_id only on the product root, so a product_id filter would drop
-  // every real subfolder and leave the tree empty).
-  const scopedFolders = useMemo(() => {
-    const all = folders ?? [];
-    if (!isProduct) return all;
-    if (!rootId) return [];
-    const kidsOf = new Map<string, WsFolder[]>();
-    for (const f of all) { if (f.parent_id) { (kidsOf.get(f.parent_id) ?? kidsOf.set(f.parent_id, []).get(f.parent_id)!).push(f); } }
-    const rootFolder = all.find((f) => f.id === rootId);
-    const out: WsFolder[] = rootFolder ? [rootFolder] : [];
-    const stack = [rootId];
-    while (stack.length) { const cur = stack.pop()!; for (const c of kidsOf.get(cur) ?? []) { out.push(c); stack.push(c.id); } }
-    return out;
-  }, [folders, isProduct, rootId]);
+  const scopedFolders = useMemo(() => folders ?? [], [folders]);
   const fullTree = useMemo(() => buildTree(scopedFolders, docsResp?.documents ?? []), [scopedFolders, docsResp]);
-  // Product mode maps the product's Documents folder to the tree's "Root", so its subfolders nest
-  // under it and its own docs sit at the top (folder_id === rootId → null).
-  const productRoot = useMemo(() => (isProduct && rootId ? findNode(fullTree, rootId) : null), [isProduct, rootId, fullTree]);
-  const treeRoots = isProduct ? (productRoot?.children ?? []) : fullTree;
-  const subtreeIds = useMemo(() => new Set(scopedFolders.map((f) => f.id)), [scopedFolders]);
 
-  const documents = useMemo(() => {
-    const all = docsResp?.documents ?? [];
-    if (!isProduct) {
-      return all.map((d) => ({
-        id: d.id, title: d.title, folderId: d.folder_id ?? null,
-        parseStatus: d.parse_status ?? null, parseError: d.parse_error ?? null,
-      }));
-    }
-    // Product SPECS = the product's own AUTHORED documents. `product_id` scopes to this product (so a
-    // shared workspace doc that happens to sit in the product folder is excluded); `!parse_status`
-    // excludes UPLOADED docs — those are the read-only Knowledge base, which lives on its own tab, not
-    // here (atlas #654; the user: "product specs are unique to products … knowledge base is just
-    // uploaded to give extra info"). `folder_id === rootId` (or outside the subtree) → the tree Root.
-    return all
-      .filter((d) => d.product_id === pid && !d.parse_status)
-      .map((d) => ({
-        id: d.id, title: d.title,
-        folderId: (!!d.folder_id && d.folder_id !== rootId && subtreeIds.has(d.folder_id)) ? d.folder_id : null,
-        parseStatus: null, parseError: null,
-      }));
-  }, [docsResp, isProduct, subtreeIds, rootId, pid]);
-  const tree = treeRoots;
-  // Files (uploaded attachments) are reference material — the Knowledge base, not specs. So the
-  // product Specs tree shows none of them; the workspace Documents tree shows those in workspace folders.
+  const documents = useMemo(() => (docsResp?.documents ?? []).map((d) => ({
+    id: d.id, title: d.title, folderId: d.folder_id ?? null,
+    parseStatus: d.parse_status ?? null, parseError: d.parse_error ?? null,
+  })), [docsResp]);
+  const tree = fullTree;
+  // Files (uploaded attachments) in workspace folders (or the root).
   const wsFolderIds = useMemo(() => new Set((folders ?? []).map((f) => f.id)), [folders]);
   const scopedFiles = useMemo(
-    () => (isProduct
-      ? []
-      : (wsFiles ?? []).filter((f) => !f.folderId || wsFolderIds.has(f.folderId))),
-    [wsFiles, isProduct, wsFolderIds]);
+    () => (wsFiles ?? []).filter((f) => !f.folderId || wsFolderIds.has(f.folderId)),
+    [wsFiles, wsFolderIds]);
 
   // Search across docs + files (folders are navigational). Empty query → normal tree.
   const q = query.trim().toLowerCase();
@@ -174,11 +116,9 @@ export function WorkspaceDocsSidebar({
     qc.invalidateQueries({ queryKey: ['ws-docs', slug] });
     qc.invalidateQueries({ queryKey: ['ws-files', slug] });
   };
-  // `parentId` is '' (or null) for the Root row. Workspace mode makes it a top-level folder (parent
-  // omitted); product mode nests it under the product's Documents folder so it inherits product_id.
+  // `parentId` is '' (or null) for the Root row → a top-level folder (parent omitted).
   const onNewSubfolder = canManage ? async (parentId: string | null) => {
-    const parent = isProduct ? (parentId || rootId) : parentId;
-    if (isProduct && !parent) return;   // product with no folder yet — nothing to nest under
+    const parent = parentId;
     const name = (await prompt({ title: parent ? 'New subfolder' : 'New folder', label: 'Folder name', confirmText: 'Create' }))?.trim();
     if (!name) return;
     apiFetch(`/workspaces/${slug}/folders`, {
@@ -189,23 +129,20 @@ export function WorkspaceDocsSidebar({
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to create folder'));
   } : undefined;
 
-  // New document IN a folder (null = Root). Workspace mode creates at the library root; product mode
-  // homes it on the product (product_id + the folder, defaulting to the product's Documents folder).
+  // New document IN a folder (null = the library root).
   const onNewDoc = canManage ? async (folderId: string | null) => {
     const title = (await prompt({
-      title: isProduct ? 'New spec' : 'New document',
-      label: isProduct ? 'Spec title' : 'Document title',
+      title: 'New document',
+      label: 'Document title',
       defaultValue: 'Untitled', placeholder: 'Untitled', confirmText: 'Create',
     }))?.trim();
     if (!title) return;
-    const body = isProduct
-      ? { title, product_id: pid, folder_id: folderId ?? rootId }
-      : { title, folder_id: folderId || null };
+    const body = { title, folder_id: folderId || null };
     apiFetch<{ id: string }>(`/workspaces/${slug}/documents`, {
       method: 'POST', body: JSON.stringify(body),
     })
       .then((d) => {
-        toast.success(isProduct ? 'Spec created' : 'Document created');
+        toast.success('Document created');
         invalidate();
         if (d?.id) onSelectDoc?.(d.id);
       })
@@ -213,20 +150,18 @@ export function WorkspaceDocsSidebar({
   } : undefined;
 
   // Upload INTO a folder (null = Root). apiFetch forces JSON, so this posts FormData with the same
-  // auth header — the workspace files endpoint takes an optional `folder_id`. Product Specs omit
-  // upload entirely: uploaded files are reference material (the Knowledge base), not specs.
-  const onUploadTo = canManage && !isProduct ? (folderId: string | null) => {
+  // auth header — the workspace files endpoint takes an optional `folder_id`.
+  const onUploadTo = canManage ? (folderId: string | null) => {
     uploadFolderRef.current = folderId;
     uploadInputRef.current?.click();
   } : undefined;
 
   const doUpload = async (file: File) => {
-    const dest = isProduct ? (uploadFolderRef.current ?? rootId) : uploadFolderRef.current;
+    const dest = uploadFolderRef.current;
     try {
       const fd = new FormData();
       fd.append('file', file);
       if (dest) fd.append('folder_id', dest);
-      if (isProduct && pid) fd.append('product_id', pid);
       const token = getToken();
       const res = await fetch(`${API_URL}/api/v1/workspaces/${slug}/files`, {
         method: 'POST',
@@ -252,10 +187,8 @@ export function WorkspaceDocsSidebar({
       .then(() => { toast.success('File renamed'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to rename file'));
   } : undefined;
-  // Product mode remaps a drop on "Root" (null) back to the product's Documents folder — a bare null
-  // would move the item to the WORKSPACE root while it keeps its product_id, hiding it from both trees.
   const onMoveFile = canManage ? (id: string, destFolderId: string | null) => {
-    const dest = isProduct ? (destFolderId ?? rootId) : destFolderId;
+    const dest = destFolderId;
     apiFetch(`/workspaces/${slug}/files/${id}`, { method: 'PATCH', body: JSON.stringify({ folder_id: dest }) })
       .then(() => { toast.success('File moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move file'));
@@ -280,7 +213,7 @@ export function WorkspaceDocsSidebar({
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to delete folder'));
   } : undefined;
   const onMoveFolder = canManage ? (id: string, destFolderId: string | null) => {
-    const dest = isProduct ? (destFolderId ?? rootId) : destFolderId;
+    const dest = destFolderId;
     apiFetch(`/workspaces/${slug}/folders/${id}`, { method: 'PATCH', body: JSON.stringify({ parent_id: dest }) })
       .then(() => { toast.success('Folder moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move folder'));
@@ -292,14 +225,14 @@ export function WorkspaceDocsSidebar({
   } : undefined;
 
   const onRenameDoc = canManage ? async (id: string, current: string) => {
-    const title = (await prompt({ title: isProduct ? 'Rename spec' : 'Rename document', label: 'Title', defaultValue: current, confirmText: 'Rename' }))?.trim();
+    const title = (await prompt({ title: 'Rename document', label: 'Title', defaultValue: current, confirmText: 'Rename' }))?.trim();
     if (!title || title === current) return;
     apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'PATCH', body: JSON.stringify({ title }) })
       .then(() => { toast.success('Document renamed'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to rename document'));
   } : undefined;
   const onMoveDoc = canManage ? (id: string, destFolderId: string | null) => {
-    const dest = isProduct ? (destFolderId ?? rootId) : destFolderId;
+    const dest = destFolderId;
     apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'PATCH', body: JSON.stringify({ folder_id: dest }) })
       .then(() => { toast.success('Document moved'); invalidate(); })
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Failed to move document'));
@@ -313,7 +246,7 @@ export function WorkspaceDocsSidebar({
       .catch((e: unknown) => toast.error((e as Error)?.message || 'Re-parse failed'));
   };
   const onDeleteDoc = canManage ? async (id: string, name: string) => {
-    if (!(await confirm({ title: isProduct ? 'Delete spec' : 'Delete document', description: `“${name}” will be permanently deleted. This cannot be undone.`, confirmText: 'Delete', destructive: true }))) return;
+    if (!(await confirm({ title: 'Delete document', description: `“${name}” will be permanently deleted. This cannot be undone.`, confirmText: 'Delete', destructive: true }))) return;
     apiFetch(`/workspaces/${slug}/documents/${id}`, { method: 'DELETE' })
       .then(() => {
         toast.success('Document deleted');
@@ -338,7 +271,7 @@ export function WorkspaceDocsSidebar({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={isProduct ? 'Search specs…' : 'Search documents…'}
+          placeholder="Search documents…"
           className="h-8 pl-7 pr-7 text-sm"
         />
         {query && (

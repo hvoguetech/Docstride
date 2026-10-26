@@ -36,12 +36,6 @@ class ChatSession(Base):
     document_id = Column(
         UUID(as_uuid=True), ForeignKey("documents.id", ondelete="SET NULL"), nullable=True, index=True,
     )
-    # Optional Product scope (atlas — Flow 2 / enhance). When set, chat replies ground on this
-    # product's Product Model (identity/personas/features/glossary/decisions/open questions). NULL = a
-    # chat not tied to a product.
-    product_id = Column(
-        UUID(as_uuid=True), ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True,
-    )
     title = Column(String(200), nullable=True)
     # Optional user-defined folder name for grouping chats in the Builder rail (atlas). Flat named
     # buckets per workspace ("Pinned", "test", …); NULL = ungrouped.
@@ -53,7 +47,6 @@ class ChatSession(Base):
     workspace = relationship("Workspace")
     repository = relationship("Repository")
     document = relationship("Document")
-    product = relationship("Product")
     created_by = relationship("User")
     messages = relationship("SessionMessage", back_populates="session", cascade="all, delete-orphan")
 

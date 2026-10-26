@@ -18,7 +18,6 @@ def test_builder_specs_lists_spec_with_project_and_category_fields(client, db, o
     # … and carries readiness + a category field (may be None when uncategorized).
     assert "readiness" in row
     assert "category" in row
-    assert "product" in row      # the Product a doc belongs to (atlas #675); None when unbound
 
 
 def test_builder_documents_lists_accessible_docs_with_project(client, db, owner, repo, make_spec_doc):

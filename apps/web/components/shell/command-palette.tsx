@@ -14,8 +14,7 @@ import { cn } from '@/lib/utils';
 
 interface Cmd { label: string; hint: string; href: string; Icon: typeof Search }
 
-// Primary workspace-level surfaces. Products aren't listed here — the app is "in" one product at a
-// time via the rail switcher, and there's no products listing page to jump to anymore.
+// Primary workspace-level surfaces.
 const COMMANDS: Cmd[] = [
   { label: 'Documents', hint: 'Open the library', href: '/documents', Icon: FileText },
   { label: 'Inbox', hint: 'Mentions & reviews', href: '/inbox', Icon: InboxIcon },

@@ -250,7 +250,7 @@
   .ctx-item:hover { @apply bg-muted; }
   .ctx-item.active { @apply bg-accent font-semibold text-primary; }
 
-  /* Health / status pills used across Products & Documents (semantic tokens). */
+  /* Health / status pills used across Repositories & Documents (semantic tokens). */
   .health { @apply inline-flex items-center gap-1.5 h-5 px-2 rounded-full text-[10.5px] font-bold uppercase tracking-wide; }
   .health .dot { @apply w-[5px] h-[5px] rounded-full; }
   .health-ok   { @apply bg-success/10 text-success; }        .health-ok .dot   { @apply bg-success; }

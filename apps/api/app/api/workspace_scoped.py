@@ -26,7 +26,6 @@ from ..models.document import (
     DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion,
     ReviewStatus,
 )
-from ..models.product import Product
 from ..models.file import FileAsset, FileVersion
 from ..models.document_share import DocumentShare, SHARE_ROLES
 from ..services.object_store import blob_store, make_key
@@ -476,7 +475,6 @@ async def create_workspace_milestone(
 async def list_workspace_documents(
     slug: str,
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
-    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level docs (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -491,9 +489,6 @@ async def list_workspace_documents(
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
 
     query = db.query(Document).filter(Document.workspace_id == workspace.id)
-    if scope == "workspace":
-        # Workspace documentation only — exclude docs owned by a product (their Knowledge/Specs).
-        query = query.filter(Document.product_id.is_(None))
     if not include_archived:
         query = query.filter(Document.context_status == ContextStatus.active)
     docs = query.order_by(Document.updated_at.desc()).all()
@@ -541,11 +536,10 @@ def _derive_doc_status(doc: Document, has_pending_review: bool) -> str:
 async def list_workspace_documents_enriched(
     slug: str,
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
-    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level docs (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Enriched Documents listing for the browse UI (Ramanaos Redesign) — owner, product,
+    """Enriched Documents listing for the browse UI (Ramanaos Redesign) — owner,
     comment count, reviewers and a derived status joined in, in `updated_at DESC` order.
 
     Visibility mirrors ``list_workspace_documents`` exactly (grant-based under FGA, legacy
@@ -556,9 +550,6 @@ async def list_workspace_documents_enriched(
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
 
     query = db.query(Document).filter(Document.workspace_id == workspace.id)
-    if scope == "workspace":
-        # Workspace documentation only — exclude docs owned by a product (their Knowledge/Specs).
-        query = query.filter(Document.product_id.is_(None))
     if not include_archived:
         query = query.filter(Document.context_status == ContextStatus.active)
     docs = query.order_by(Document.updated_at.desc()).all()
@@ -588,13 +579,6 @@ async def list_workspace_documents_enriched(
     if author_ids:
         for u in db.query(User.id, User.username, User.avatar_url).filter(User.id.in_(author_ids)).all():
             owners[u.id] = (u.username, u.avatar_url)
-
-    # Products: product_id -> name
-    product_ids = {d.product_id for d in docs if d.product_id}
-    product_names: dict = {}
-    if product_ids:
-        for p in db.query(Product.id, Product.name).filter(Product.id.in_(product_ids)).all():
-            product_names[p.id] = p.name
 
     # Comment counts: document_id -> count
     comment_counts: dict = dict(
@@ -634,8 +618,6 @@ async def list_workspace_documents_enriched(
             status=_derive_doc_status(d, pending_by_doc.get(d.id, False)),
             category_name=getattr(getattr(d, "category", None), "name", None),
             category_slug=getattr(getattr(d, "category", None), "slug", None),
-            product_id=d.product_id,
-            product_name=product_names.get(d.product_id),
             owner_username=owner_username,
             owner_avatar_url=owner_avatar,
             comment_count=comment_counts.get(d.id, 0),
@@ -702,25 +684,8 @@ async def create_workspace_document(
     if not may_create:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
 
-    # Homing on a Product (atlas #654): the new doc becomes one of that product's specs
-    # (documents.product_id) and — unless another folder was named — lands in the product's own
-    # Documents folder, so it also shows in the product's Knowledge tree.
-    product_id = None
     folder_id = data.folder_id
-    if data.product_id is not None:
-        product = db.query(Product).filter(
-            Product.id == data.product_id, Product.workspace_id == workspace.id,
-        ).first()
-        if not product:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND,
-                                detail="Product not found in this workspace")
-        product_id = product.id
-        if folder_id is None:
-            from .products import _ensure_product_folder
-            fid = _ensure_product_folder(db, workspace, product)
-            folder_id = uuid.UUID(fid) if fid else None
-
-    # A folder, if given (or derived from the product), must be a workspace-level folder in THIS workspace.
+    # A folder, if given, must be a workspace-level folder in THIS workspace.
     if folder_id is not None:
         folder = db.query(Folder).filter(
             Folder.id == folder_id, Folder.workspace_id == workspace.id,
@@ -762,7 +727,6 @@ async def create_workspace_document(
         title=data.title,
         workspace_id=workspace.id,
         repository_id=None,
-        product_id=product_id,
         author_id=current_user.id,
         folder_id=folder_id,
         context_type=ctype,
@@ -838,7 +802,6 @@ async def ingest_upload_as_document(
     slug: str,
     file: UploadFile = File(...),
     folder_id: Optional[str] = Form(None),
-    product_id: Optional[str] = Form(None),   # home the upload onto a Product (atlas #654)
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -867,19 +830,9 @@ async def ingest_upload_as_document(
 
     workspace = get_workspace_or_404(slug, db, current_user)
 
-    # Destination folder: an explicit folder_id wins; else — when this upload is homed on a product —
-    # the product's own Documents folder (atlas #662, named after the product); else the shared
-    # "Uploads" folder (#650) so chat uploads don't clutter the library root.
-    prod = None
-    if product_id:
-        from ..models.product import Product
-        prod = db.query(Product).filter(
-            Product.id == product_id, Product.workspace_id == workspace.id).first()
-    product_folder = None
-    if prod is not None:
-        from .products import _ensure_product_folder
-        product_folder = _ensure_product_folder(db, workspace, prod)
-    target_folder = folder_id or product_folder or _ensure_uploads_folder(db, workspace, current_user)
+    # Destination folder: an explicit folder_id wins; else the shared "Uploads" folder (#650) so chat
+    # uploads don't clutter the library root.
+    target_folder = folder_id or _ensure_uploads_folder(db, workspace, current_user)
 
     # Create the Document in a `parsing` state (placeholder revision — nobody sees it until the parse
     # publishes the markdown), then store the original blob and enqueue the async parse.
@@ -893,10 +846,6 @@ async def ingest_upload_as_document(
     )
     resp = await create_workspace_document(slug, data, db, current_user)
     doc = db.query(Document).filter(Document.id == resp.id).first()
-
-    # Home the upload onto the Product when one was given (atlas #654) — resolved above.
-    if prod is not None:
-        doc.product_id = prod.id
 
     key = make_key(f"uploads/ws/{doc.workspace_id}", f"{doc.id}/{name}")
     blob_store.put_bytes(key, contents, file.content_type or "application/octet-stream")
@@ -956,7 +905,7 @@ async def reparse_document(
     return {"id": str(doc.id), "status": "parsing", "parser": parser}
 
 
-# ── Business profile (atlas #656): company context that grounds product onboarding ──────────────
+# ── Business profile (atlas #656): company context that grounds glossary seeding ──────────────
 
 class _BusinessProfileBody(BaseModel):
     website: Optional[str] = None
@@ -971,7 +920,7 @@ class _SeedGlossaryBody(BaseModel):
     summary: Optional[str] = None   # the current (edited) summary; falls back to the saved profile
 
 
-# SYNC def on purpose (like product onboard): the blocking website-fetch + LLM run in FastAPI's threadpool
+# SYNC def on purpose: the blocking website-fetch + LLM run in FastAPI's threadpool
 # so they never block the event loop.
 @router.post("/business-profile/research")
 def research_business_profile(
@@ -999,8 +948,8 @@ async def set_business_profile(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Save the workspace's business profile (owner/admin). {website, summary} — grounds every product's
-    onboarding; a product may override it."""
+    """Save the workspace's business profile (owner/admin). {website, summary} — grounds glossary
+    seeding."""
     workspace, _is_member, is_manager = _ws_access(slug, db, current_user)
     if not (is_manager or getattr(current_user, "is_superadmin", False)):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
@@ -2137,19 +2086,15 @@ def _ws_folder_or_403(slug: str, folder_id: str, db: Session, current_user: User
 @router.get("/folders", response_model=list[FolderResponse])
 async def list_workspace_folders(
     slug: str,
-    scope: Optional[str] = Query(None, description="'workspace' → only workspace-level folders (not owned by a product)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """List workspace-level folders the caller may see. Grant-based like documents: owner/admin
     see all; others see folders reachable via a grant (workspace doc-space grant / folder share /
-    workspace-public). FGA off → workspace members see all. ``scope=workspace`` returns only
-    workspace-level folders (product_id NULL) — a product's Knowledge folders are excluded."""
+    workspace-public). FGA off → workspace members see all."""
     from ..rbac import fga
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
     fq = db.query(Folder).filter(Folder.workspace_id == workspace.id)
-    if scope == "workspace":
-        fq = fq.filter(Folder.product_id.is_(None))
     folders = fq.order_by(Folder.path).all()
     if fga.enabled():
         if not is_manager:
@@ -2202,9 +2147,6 @@ async def create_workspace_folder(
         id=new_id,
         workspace_id=workspace.id,
         repository_id=None,
-        # Inherit product ownership from the parent (pivot: a folder created inside a product's
-        # Knowledge belongs to that product; a workspace-root folder stays workspace-level).
-        product_id=(parent.product_id if parent is not None else None),
         parent_id=data.parent_id,
         name=data.name,
         path=_ws_folder_path(db, workspace.id, data.parent_id, data.name, new_id),

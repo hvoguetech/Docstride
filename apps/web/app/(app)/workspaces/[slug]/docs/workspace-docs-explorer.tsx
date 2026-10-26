@@ -28,31 +28,26 @@ import { DocPreviewPane } from './doc-preview-pane';
 import { seedGettingStartedDocs } from '@/lib/getting-started-docs';
 import { useDialogs } from '@/components/ui/prompt-dialog';
 import { NewDocumentDialog } from '../types/new-document-dialog';
-import type { ProductDocsScope } from './docs-scope';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 interface Workspace { id: string; slug: string; name?: string }
 
-export type { ProductDocsScope };
-
-export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
-  slug: string; initialDocId?: string | null; product?: ProductDocsScope;
+export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
+  slug: string; initialDocId?: string | null;
 }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const isProduct = !!product;
   const { prompt, node: dialogNode } = useDialogs();
   const [selectedId, setSelectedId] = useState<string | null>(initialDocId);
-  // Browse mode (the design's table / cards / tree). A deep-linked doc — or the product Specs tab,
-  // whose whole point is the two-pane list+preview — starts in tree (master-detail).
-  const [view, setView] = useState<'table' | 'cards' | 'tree'>(initialDocId || isProduct ? 'tree' : 'table');
+  // Browse mode (the design's table / cards / tree). A deep-linked doc starts in tree (master-detail).
+  const [view, setView] = useState<'table' | 'cards' | 'tree'>(initialDocId ? 'tree' : 'table');
   useEffect(() => {
-    if (initialDocId || isProduct) return;   // product mode always starts (and stays defaulting) on tree
+    if (initialDocId) return;
     try { const v = localStorage.getItem('settings.docsView'); if (v === 'table' || v === 'cards' || v === 'tree') setView(v); } catch { /* ignore */ }
-  }, [initialDocId, isProduct]);
+  }, [initialDocId]);
   const changeView = (v: 'table' | 'cards' | 'tree') => {
     setView(v);
-    if (!isProduct) { try { localStorage.setItem('settings.docsView', v); } catch { /* ignore */ } }
+    try { localStorage.setItem('settings.docsView', v); } catch { /* ignore */ }
   };
   // Tree mode is master-detail: a click SELECTS (right pane previews it, URL unchanged). The
   // table/cards modes stay browse-and-go — a click there opens the canonical DocumentView.
@@ -105,7 +100,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
 
   // "New document" now opens the type-picker dialog (Types redesign): pick a type from the active
   // set (its starred default preselected) and see what the doc starts with, then create. The doc is
-  // created "Untitled …" and named in the editor. Product mode homes it on the product + its folder.
+  // created "Untitled …" and named in the editor.
   const [newDocOpen, setNewDocOpen] = useState(false);
   const onDocCreated = (id: string) => {
     qc.invalidateQueries({ queryKey: ['ws-docs', slug] });
@@ -117,10 +112,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
     if (!name) return;
     setCreatingFolder(true);
     try {
-      // Product mode nests the folder under the product's Documents folder (so it inherits product_id);
-      // workspace mode creates a top-level library folder.
-      const body = isProduct ? { name, parent_id: product!.rootFolderId } : { name };
-      await apiFetch(`/workspaces/${slug}/folders`, { method: 'POST', body: JSON.stringify(body) });
+      await apiFetch(`/workspaces/${slug}/folders`, { method: 'POST', body: JSON.stringify({ name }) });
       qc.invalidateQueries({ queryKey: ['ws-folders', slug] });
       toast.success(`Created “${name}”`);
       changeView('tree');
@@ -137,15 +129,12 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
   };
 
   // Multipart upload to the workspace — apiFetch forces JSON, so use raw fetch with FormData + the
-  // same auth header. Lands as a FileAsset; refresh the tree's files. Product mode homes it in the
-  // product's Documents folder (+ product_id) so it shows in the product tree, not the workspace root.
+  // same auth header. Lands as a FileAsset; refresh the tree's files.
   const uploadFile = async (file: File) => {
     setUploading(true);
     try {
       const fd = new FormData();
       fd.append('file', file);
-      if (isProduct && product!.rootFolderId) fd.append('folder_id', product!.rootFolderId);
-      if (isProduct) fd.append('product_id', product!.productId);
       const token = getToken();
       const res = await fetch(`${API_URL}/api/v1/workspaces/${slug}/files`, {
         method: 'POST',
@@ -166,25 +155,23 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
     }
   };
 
-  const noun = isProduct ? 'spec' : 'document';
+  const noun = 'document';
   return (
     <div className="flex h-full flex-col bg-card">
       <div className="flex flex-wrap items-center gap-3 border-b border-border px-7 pb-4 pt-6">
         <div className="min-w-0">
-          <div className="text-[20px] font-semibold tracking-tight">{isProduct ? 'Specs' : 'Documents'}</div>
+          <div className="text-[20px] font-semibold tracking-tight">Documents</div>
           {view !== 'tree' && meta ? (
             <div className="mt-1 text-[13px] text-muted-foreground">
               {meta.total} {noun}{meta.total === 1 ? '' : 's'}
             </div>
           ) : (
             <div className="mt-1 text-[13px] text-muted-foreground">
-              {isProduct
-                ? `${product!.productName} — this product’s specs & documents.`
-                : 'Workspace knowledge — specs, standards & research.'}
+              Workspace knowledge — specs, standards &amp; research.
             </div>
           )}
         </div>
-        {!isProduct && wsList.length > 1 && (
+        {wsList.length > 1 && (
           <select
             value={slug}
             onChange={(e) => switchWorkspace(e.target.value)}
@@ -213,27 +200,21 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
               e.target.value = ''; // allow re-selecting the same file
             }}
           />
-          {!isProduct && (
-            <Button variant="outline" size="sm" disabled={seeding} onClick={addGettingStarted}
-              title="Add ready-made guides that explain the document editor">
-              {seeding ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <BookOpen className="mr-1.5 h-4 w-4" />} Getting started
-            </Button>
-          )}
-          {/* Uploading a file adds reference material — that's the Knowledge base, not a spec — so the
-              product Specs tab omits Upload (it lives on the Knowledge tab). */}
-          {!isProduct && (
-            <Button variant="outline" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
-              {uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Upload className="mr-1.5 h-4 w-4" />} Upload
-            </Button>
-          )}
+          <Button variant="outline" size="sm" disabled={seeding} onClick={addGettingStarted}
+            title="Add ready-made guides that explain the document editor">
+            {seeding ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <BookOpen className="mr-1.5 h-4 w-4" />} Getting started
+          </Button>
+          <Button variant="outline" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+            {uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Upload className="mr-1.5 h-4 w-4" />} Upload
+          </Button>
           {canManage && (
-            <Button variant="outline" size="sm" disabled={creatingFolder || (isProduct && !product!.rootFolderId)} onClick={createRootFolder}
-              title={isProduct ? 'Create a folder inside this product' : "Create a top-level folder in this workspace's library"}>
+            <Button variant="outline" size="sm" disabled={creatingFolder} onClick={createRootFolder}
+              title="Create a top-level folder in this workspace's library">
               {creatingFolder ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <FolderPlus className="mr-1.5 h-4 w-4" />} New folder
             </Button>
           )}
           <Button size="sm" onClick={() => setNewDocOpen(true)}>
-            <Plus className="mr-1.5 h-4 w-4" /> {isProduct ? 'New spec' : 'New document'}
+            <Plus className="mr-1.5 h-4 w-4" /> New document
           </Button>
         </div>
       </div>
@@ -247,8 +228,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
               onSelectDoc={selectDoc}
               onSelectRoot={() => setSelectedId(null)}
               canManage={canManage}
-              canShare={isManager && !isProduct}
-              product={product}
+              canShare={isManager}
             />
           </aside>
           {selectedId ? (
@@ -263,15 +243,13 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null, product }: {
           )}
         </div>
       ) : (
-        <DocumentsListing slug={slug} view={view} onOpen={openDoc} onMeta={setMeta} product={product} />
+        <DocumentsListing slug={slug} view={view} onOpen={openDoc} onMeta={setMeta} />
       )}
       <NewDocumentDialog
         slug={slug}
         open={newDocOpen}
         onOpenChange={setNewDocOpen}
-        contextName={isProduct ? product!.productName : (wsList.find((w) => w.slug === slug)?.name || slug)}
-        productId={isProduct ? product!.productId : undefined}
-        folderId={isProduct ? product!.rootFolderId : undefined}
+        contextName={wsList.find((w) => w.slug === slug)?.name || slug}
         onCreated={onDocCreated}
       />
       {dialogNode}

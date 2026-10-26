@@ -22,7 +22,7 @@ import { SpecParticipantsPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/s
 interface Revision { id: string; content_html?: string; content_text?: string }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
-  scaffold_generated?: boolean;   // seeded by the product scaffold (vs human-authored)
+  scaffold_generated?: boolean;   // seeded by a scaffold (vs human-authored)
   // owner/repo are set for repo-bound docs (null for repo-less specs) — atlas #449.
   repository_id?: string | null; owner?: string | null; repo?: string | null;
   current_revision?: Revision | null;
@@ -90,7 +90,7 @@ export function WorkspaceDocReader({ slug, docId }: { slug: string; docId: strin
           <div className="mb-4 flex flex-wrap items-center gap-2">
             {readiness && <span className={`pill ${readinessPill}`}><span className="dot" />{readiness}</span>}
             {doc.is_locked && <Badge variant="outline" className="gap-1"><Lock className="h-3 w-3" /> Locked</Badge>}
-            {doc.scaffold_generated && <Badge variant="outline" title="Seeded by the product scaffold — safe-regen never overwrites your edits">Generated</Badge>}
+            {doc.scaffold_generated && <Badge variant="outline" title="Seeded by a scaffold — safe-regen never overwrites your edits">Generated</Badge>}
             {/* At-a-glance approval-workflow stage (atlas #681) — renders only when a run exists. */}
             <ApprovalStageBadge slug={slug} docId={docId} />
             {/* Open this spec in the Builder to refine it via chat (atlas #446). */}

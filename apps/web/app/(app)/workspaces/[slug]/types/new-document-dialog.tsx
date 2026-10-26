@@ -18,13 +18,12 @@ import { TemplateStructure } from './type-structure';
 import { useTypes, useTypeSets } from './use-type-sets';
 
 export function NewDocumentDialog({
-  slug, open, onOpenChange, contextName, productId, folderId, onCreated,
+  slug, open, onOpenChange, contextName, folderId, onCreated,
 }: {
   slug: string;
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  contextName: string;              // product or workspace name, for the subtitle
-  productId?: string;
+  contextName: string;              // workspace name, for the subtitle
   folderId?: string | null;
   onCreated: (docId: string) => void;
 }) {
@@ -68,7 +67,6 @@ export function NewDocumentDialog({
         title: `Untitled ${selectedType.name.toLowerCase()}`,
         category: selectedType.category_slug,
       };
-      if (productId) body.product_id = productId;
       if (folderId) body.folder_id = folderId;
       const doc = await apiFetch<{ id: string }>(`/workspaces/${slug}/documents`, {
         method: 'POST', body: JSON.stringify(body),

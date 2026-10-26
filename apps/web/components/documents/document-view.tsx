@@ -75,7 +75,7 @@ interface WorkspaceDoc {
   scaffold_generated?: boolean;
   parse_status?: string | null;   // set = an UPLOADED knowledge doc (read-only reference); null = authored
   owner?: string | null; repo?: string | null;
-  folder_name?: string | null; product?: { id: string; name: string } | null;
+  folder_name?: string | null;
   current_revision?: Revision | null;
   draft_revision?: Revision | null;
   // Workspace-defined lifecycle stage (each mapped to a built-in phase).
@@ -550,7 +550,6 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // (until the reader edits + Publishes, or goes back to the current version).
   const editorValue = viewingMd ?? (md || '');
   const repoBound = !!(doc.owner && doc.repo);
-  const productName = doc.product?.name;
   const folder = doc.folder_name;
   const reviewList: Review[] = Array.isArray(reviews) ? reviews : [];
   // Latest review per reviewer (the list is created_at desc) → their current standing.
@@ -667,7 +666,6 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       {/* Breadcrumb header */}
       <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-5">
         <Link href={`/workspaces/${slug}/docs`} className="text-[13px] text-muted-foreground hover:text-foreground">Documents</Link>
-        {productName && (<><ChevronRight className="h-3.5 w-3.5 text-border" /><span className="text-[13px] text-muted-foreground">{productName}</span></>)}
         {folder && (<><ChevronRight className="h-3.5 w-3.5 text-border" /><span className="text-[13px] text-muted-foreground">{folder}</span></>)}
         <ChevronRight className="h-3.5 w-3.5 text-border" />
         <span className="min-w-0 truncate text-[13.5px] font-semibold">{doc.title || 'Untitled'}</span>

@@ -32,7 +32,6 @@ router = APIRouter()
 class ChatSessionCreate(BaseModel):
     title: Optional[str] = None
     repository_id: Optional[str] = None  # optional project grounding
-    product_id: Optional[str] = None     # optional Product scope → replies ground on its Product Model
     document_id: Optional[str] = None    # optional: bind the chat to an existing spec (modify-a-feature)
 
 
@@ -84,18 +83,12 @@ def _topic(session_id) -> str:
     return f"chatsession:{session_id}"
 
 
-def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: Optional[int] = None,
-                  product_name: Optional[str] = None) -> dict:
-    pid = str(s.product_id) if getattr(s, "product_id", None) else None
+def _session_dict(s: ChatSession, last: Optional[SessionMessage] = None, count: Optional[int] = None) -> dict:
     return {
         "id": str(s.id),
         "workspace_id": str(s.workspace_id) if s.workspace_id else None,
         "repository_id": str(s.repository_id) if s.repository_id else None,
         "document_id": str(s.document_id) if s.document_id else None,
-        "product_id": pid,
-        # {id, name} so the Builder rail can group chats by product (name is the group key), not just
-        # the bare id. name is None if the caller didn't resolve it — the rail falls back to "No product".
-        "product": ({"id": pid, "name": product_name} if pid else None),
         "title": s.title,
         "folder": s.folder,
         "created_by_id": str(s.created_by_id) if s.created_by_id else None,
@@ -150,15 +143,6 @@ async def create_chat_session(
         if not repo:
             raise HTTPException(status_code=404, detail="Project not found in this workspace")
         repository_id = repo.id
-    product_id = None
-    if data.product_id:
-        from ..models.product import Product
-        product = db.query(Product).filter(
-            Product.id == data.product_id, Product.workspace_id == workspace.id
-        ).first()
-        if not product:
-            raise HTTPException(status_code=404, detail="Product not found in this workspace")
-        product_id = product.id
     document_id = None
     if data.document_id:
         from ..models.document import Document
@@ -171,7 +155,6 @@ async def create_chat_session(
     s = ChatSession(
         workspace_id=workspace.id,
         repository_id=repository_id,
-        product_id=product_id,
         document_id=document_id,
         title=(data.title or None),
         created_by_id=current_user.id,
@@ -198,13 +181,6 @@ async def list_chat_sessions(
         .limit(limit)
         .all()
     )
-    # Batch-resolve product names so the rail can group chats by product (atlas #675 follow-up) — one
-    # query for all the sessions' product_ids instead of N.
-    pids = {s.product_id for s in sessions if getattr(s, "product_id", None)}
-    pnames = {}
-    if pids:
-        from ..models.product import Product  # local import (mirrors create_chat_session) — Product
-        pnames = {p.id: p.name for p in db.query(Product.id, Product.name).filter(Product.id.in_(pids)).all()}
     out = []
     for s in sessions:
         last = (
@@ -214,8 +190,7 @@ async def list_chat_sessions(
             .first()
         )
         count = db.query(SessionMessage).filter(SessionMessage.session_id == s.id).count()
-        out.append(_session_dict(s, last=last, count=count,
-                                 product_name=pnames.get(s.product_id) if getattr(s, "product_id", None) else None))
+        out.append(_session_dict(s, last=last, count=count))
     return {"sessions": out}
 
 
@@ -542,43 +517,6 @@ def _edit_impact(db: Session, document, draft_body: str) -> Optional[dict]:
     return {"removed_ids": removed[:20], "added_ids": added[:20], "sections": counts}
 
 
-def _product_model_grounding(product) -> Optional[tuple]:
-    """Render a product's confirmed Product Model (else its draft) as a compact grounding block +
-    a citation source, so a product-scoped chat answers FROM the model (atlas — Flow 2 / enhance).
-    Returns (context_text, source_dict) or None when the product has no model yet."""
-    model = getattr(product, "model", None) or getattr(product, "model_draft", None)
-    if not isinstance(model, dict) or not model:
-        return None
-    import json as _json
-    parts = [f"# Product: {product.name}"]
-    thesis = (model.get("thesis") or "").strip() if isinstance(model.get("thesis"), str) else model.get("thesis")
-    if thesis:
-        parts.append(f"Thesis: {thesis}")
-    ident = model.get("identity")
-    if ident:
-        parts.append("Identity: " + (ident if isinstance(ident, str) else _json.dumps(ident)))
-    for key, label in (("personas", "Personas"), ("features", "Features"), ("glossary", "Glossary"),
-                       ("decisions", "Decisions"), ("assumptions", "Assumptions"),
-                       ("open_questions", "Open questions")):
-        items = model.get(key) or []
-        if not isinstance(items, list) or not items:
-            continue
-        lines = []
-        for it in items[:30]:
-            if isinstance(it, dict):
-                name = (it.get("name") or it.get("term") or it.get("title") or "").strip()
-                desc = (it.get("description") or it.get("definition") or it.get("text")
-                        or it.get("rationale") or "").strip()
-                lines.append(f"- {name}: {desc}".rstrip(": ").strip())
-            else:
-                lines.append(f"- {it}")
-        parts.append(f"{label}:\n" + "\n".join(lines))
-    text = "\n\n".join(p for p in parts if p).strip()[:8000]
-    if not text:
-        return None
-    source = {"id": str(product.id), "title": f"{product.name} — Product Model", "kind": "product"}
-    return text, source
-
 
 def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
     """When this chat is attached to a spec, a message that intends to CHANGE the spec should actually
@@ -658,12 +596,11 @@ def _try_spec_edit(db: Session, s: ChatSession, current_user: User, ref_ids: lis
 
 
 def _try_enhance(db: Session, s: ChatSession, current_user: User, ref_ids: list) -> Optional[dict]:
-    """Product-scoped ENHANCE (atlas — Flow 2 increment 2): a "change feature X" request against a
-    product's spec runs the governed loop instead of a bare edit — capture a :class:`ChangeEvent`
+    """Governed ENHANCE (atlas — Flow 2 increment 2): a "change feature X" request against the
+    bound spec runs the governed loop instead of a bare edit — capture a :class:`ChangeEvent`
     (the signal + audit trail), analyze its impact, draft a proposed revision via the shared refine
     engine (``change_loop.propose``), and STAGE it as the doc's draft so the human reviews impact and
-    Publish/Discards (agent-drafts / human-confirms). Target spec = the bound doc, else the product's
-    most-recently-updated spec. Returns a message payload, or None to fall through to a plain reply."""
+    Publish/Discards (agent-drafts / human-confirms). Target spec = the bound doc. Returns a message payload, or None to fall through to a plain reply."""
     from ..models.document import Document, DocumentRevision
     from ..models.change_event import ChangeEvent
     from ..services import spec_refine, impact_analysis, change_loop
@@ -675,15 +612,9 @@ def _try_enhance(db: Session, s: ChatSession, current_user: User, ref_ids: list)
         prompt = (last.content or "").strip() if last else ""
         if not prompt:
             return None
-        # Resolve which spec this change targets: the bound doc, else the product's most-recent spec.
+        # The spec this change targets: the bound doc.
         target = (db.query(Document).filter(Document.id == s.document_id).first()
                   if s.document_id else None)
-        if target is None and getattr(s, "product_id", None):
-            target = (db.query(Document)
-                      .filter(Document.product_id == s.product_id,
-                              Document.workspace_id == s.workspace_id,
-                              Document.current_revision_id.isnot(None))
-                      .order_by(Document.updated_at.desc()).first())
         if target is None:
             return None  # no spec to change yet → fall through (the grounded reply can guide)
 
@@ -769,21 +700,10 @@ _CHAT_INTENTS_BOUND = {
     "chat": "ask a question, discuss, or brainstorm — no spec/file action",
     "clarify": "genuinely ambiguous between the above",
 }
-# Product-scoped chat (atlas — Flow 2 / enhance): a "change feature X" goes through the governed
-# enhance loop (ChangeEvent → impact → proposed revision) rather than a bare edit.
-_CHAT_INTENTS_PRODUCT = {
-    "enhance": "change/add/modify a feature, requirement, or scope of THIS product (edits its spec)",
-    "spec_create": "turn THIS conversation into a NEW spec for the product",
-    "search": "search across ALL specs in the workspace for something",
-    "file": "produce a downloadable file/document to save or export (e.g. a .md file)",
-    "chat": "ask a question, discuss, or brainstorm about the product — no change",
-    "clarify": "genuinely ambiguous between the above",
-}
 # The clarify MCQ chips (label shown; intent sent back as force_intent for the deterministic 2nd pass).
 _CLARIFY_OPTS = {
     "spec_create": {"label": "Turn this into a spec", "intent": "spec_create"},
     "spec_edit": {"label": "Edit the attached spec", "intent": "spec_edit"},
-    "enhance": {"label": "Change the product's spec", "intent": "enhance"},
     "search": {"label": "Search all specs", "intent": "search"},
     "chat": {"label": "Just answer / discuss", "intent": "chat"},
 }
@@ -822,10 +742,7 @@ def _action_message(s: ChatSession, action: str, query: Optional[str] = None) ->
 def _clarify_message(db: Session, s: ChatSession, bound: bool) -> dict:
     """Persist an assistant turn offering MCQ chips; the client sends the chosen intent as
     ``force_intent`` for a deterministic second pass."""
-    if getattr(s, "product_id", None):
-        keys = ["enhance", "search", "chat"]
-    else:
-        keys = (["spec_edit", "search", "chat"] if bound else ["spec_create", "search", "chat"])
+    keys = (["spec_edit", "search", "chat"] if bound else ["spec_create", "search", "chat"])
     msg = SessionMessage(
         session_id=s.id, document_id=s.document_id, author_id=None, role="assistant",
         content="I can take that a few ways — which did you mean?",
@@ -848,7 +765,6 @@ def _route_chat(db: Session, s: ChatSession, current_user: User, ref_ids: list, 
     search/clarify, or None meaning 'fall through to the plain create_file/chat reply'."""
     from ..services import intent_router
     bound = bool(s.document_id)
-    product = bool(getattr(s, "product_id", None))
     force = (body.force_intent if body else None)
     intent = force if force in {"spec_create", "spec_edit", "enhance", "search", "file", "chat"} else None
 
@@ -867,11 +783,10 @@ def _route_chat(db: Session, s: ChatSession, current_user: User, ref_ids: list, 
             router_system = prompt_registry.resolve_for_workspace(db, "chat.intent_router", s.workspace).system
         except Exception:
             router_system = None
-        menu = _CHAT_INTENTS_PRODUCT if product else (_CHAT_INTENTS_BOUND if bound else _CHAT_INTENTS_UNBOUND)
+        menu = _CHAT_INTENTS_BOUND if bound else _CHAT_INTENTS_UNBOUND
         cls = intent_router.classify(
             prompt, model=creds.model, api_key=creds.api_key, intents=menu,
-            context=("this chat is about a product" if product
-                     else "this chat is attached to a spec" if bound else "this chat has no spec yet"),
+            context=("this chat is attached to a spec" if bound else "this chat has no spec yet"),
             fallback="chat", system=router_system)
         intent = cls["intent"] if float(cls.get("confidence", 0)) >= 0.6 else "clarify"
 
@@ -935,18 +850,6 @@ async def assistant_reply(
         rev = db.query(DocumentRevision).filter(
             DocumentRevision.id == doc.current_revision_id).first()
         return ((rev.content_text if rev else "") or "").strip()[:limit]
-
-    # (a0) The product this chat is scoped to — ground the answer on its Product Model, the source of
-    # truth for the product (Flow 2 / enhance). Injected first so it frames everything below.
-    if getattr(s, "product_id", None):
-        from ..models.product import Product
-        product = db.query(Product).filter(Product.id == s.product_id).first()
-        pg = _product_model_grounding(product) if product else None
-        if pg:
-            context += ("This chat is about a product — ground your answer in its Product Model (the "
-                        "source of truth); if the model doesn't cover the question, say so:\n\n"
-                        f"{pg[0]}\n\n")
-            grounding_docs.append(pg[1])
 
     # (a) The bound spec — a spec-attached chat should answer FROM the spec, not ignore it.
     if s.document_id:
@@ -1087,44 +990,24 @@ async def promote_to_spec(
     else:
         category = None
         cat_slug = data.category_slug
-        # Feature journey: a product-scoped chat's spec inherits the product's default feature-spec type
-        # when the request doesn't name one, so it opens with the right template (atlas).
-        if not cat_slug and getattr(s, "product_id", None):
-            from ..models.product import Product
-            _p = db.query(Product).filter(Product.id == s.product_id).first()
-            if _p is not None and getattr(_p, "default_spec_category", None):
-                cat_slug = _p.default_spec_category
         if cat_slug:
             try:
                 category = document_categories.resolve(db, s.workspace_id, category=cat_slug)
             except ValueError:
-                # A bad EXPLICIT slug is a client error; a stale product DEFAULT just falls back to none.
-                if data.category_slug:
-                    raise HTTPException(status_code=422, detail="Unknown document type")
+                raise HTTPException(status_code=422, detail="Unknown document type")
 
         title = (data.title or s.title or "Untitled spec")[:200]
         # File a repo-less (workspace-level) spec into the workspace's 'Drafts' folder so it's organized
         # from creation instead of landing at the Documents root. Repo-bound specs live under their
         # project, so they're left folder-less here. Best-effort.
-        # A product-scoped chat (the add-a-feature journey) homes its new spec ON the product + in the
-        # product's Documents folder, so every feature spec generated in the Builder is a first-class
-        # part of the product (enhance target + product-first grounding). Else a repo-less spec goes to
-        # the workspace 'Drafts' folder.
-        product = None
-        if getattr(s, "product_id", None):
-            from ..models.product import Product
-            product = db.query(Product).filter(Product.id == s.product_id).first()
         folder_id = None
-        if product is not None and product.folder_id:
-            folder_id = product.folder_id
-        elif s.repository_id is None and s.workspace_id is not None:
+        if s.repository_id is None and s.workspace_id is not None:
             from ..services import spec_folders
             _drafts = spec_folders.ensure_drafts_folder(db, s.workspace_id)
             folder_id = _drafts.id if _drafts else None
         doc = Document(
             repository_id=s.repository_id,
             workspace_id=s.workspace_id,
-            product_id=(product.id if product is not None else None),
             folder_id=folder_id,
             title=title,
             author_id=current_user.id,

@@ -2,8 +2,8 @@
 
 /**
  * RichKgPanel (atlas #666/#669) — the Governance → Glossary home for the rich KG: a workspace folder
- * picker on top of the shared RichKgView (scan/load/graph). The same view is reused on the product page
- * and a folder's "…" menu via RichKgDialog (#670).
+ * picker on top of the shared RichKgView (scan/load/graph). The same view is reused in
+ * a folder's "…" menu via RichKgDialog (#670).
  */
 
 import { useCallback, useEffect, useState } from 'react';

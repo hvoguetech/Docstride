@@ -2,7 +2,7 @@
 
 Mirrors the repo assistant (:mod:`assistant`) but grounds on the WHOLE workspace (company)
 instead of one repo/tab, so the app-shell's top-bar Ask panel can answer questions across a
-company's products, specs, and documentation. Reuses the per-workspace Anthropic key +
+company's repositories, specs, and documentation. Reuses the per-workspace Anthropic key +
 ``call_llm`` (same seam as the Spec Agent). Read-only by design: it explains and suggests, it
 never mutates and never claims to have acted — actions stay with the human.
 """
@@ -24,7 +24,7 @@ _MAX_CTX = 6000  # budget for the assembled context block
 
 SYSTEM = (
     "You are the in-app assistant for an AI-native SDLC + documentation platform. You help the "
-    "user with questions about their company workspace — its products/teams, specifications, and "
+    "user with questions about their company workspace — its repositories, specifications, and "
     "documentation — and with general product and software questions. Answer concisely and "
     "helpfully. Prefer the grounded workspace context below; when it does not contain the answer "
     "you may still help from general knowledge, but say plainly when you are going beyond the "
@@ -40,17 +40,17 @@ def _assemble_context(db: Session, workspace: Workspace) -> tuple[str, str]:
     label = workspace.name or workspace.slug or "Workspace"
     parts = [f"Company workspace: {workspace.name} (slug: {workspace.slug})."]
 
-    # Products / teams (optional per the pivot — a workspace can be documentation-only).
+    # Repositories (a workspace can be documentation-only).
     try:
-        from ..models.product import Product
-        prods = db.query(Product.name).filter(Product.workspace_id == workspace.id).all()
-        names = [p[0] for p in prods if p and p[0]]
+        from ..models.repository import Repository
+        repos = db.query(Repository.name).filter(Repository.workspace_id == workspace.id).all()
+        names = [r[0] for r in repos if r and r[0]]
         if names:
-            parts.append(f"Products/teams in this workspace ({len(names)}): {', '.join(names[:40])}.")
+            parts.append(f"Repositories in this workspace ({len(names)}): {', '.join(names[:40])}.")
         else:
-            parts.append("This workspace has no products yet (it is documentation-only).")
+            parts.append("This workspace has no repositories yet (it is documentation-only).")
     except Exception as e:  # pragma: no cover — grounding is best-effort, never fatal
-        logger.debug("assistant_ws product grounding skipped: %s", e)
+        logger.debug("assistant_ws repository grounding skipped: %s", e)
 
     # Documents & specs (titles only — enough for "what do we have / is there a spec for X").
     try:

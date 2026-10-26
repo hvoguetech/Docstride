@@ -327,7 +327,7 @@ async def builder_specs(
     read data.
 
     Includes BOTH repo-bound specs (across every visible project) AND, for ``workspace``, that
-    workspace's repo-less (workspace-level / product-centric) specs — which are first-class but were
+    workspace's repo-less (workspace-level) specs — which are first-class but were
     invisible here because the query inner-joined Repository, so a /spec from a workspace chat created
     a spec that never appeared in the switcher (atlas)."""
     specs: list[dict] = []
@@ -342,7 +342,7 @@ async def builder_specs(
             db.query(Document, Repository.name, User.username)
             .join(Repository, Repository.id == Document.repository_id)
             .join(User, User.id == Repository.owner_id)
-            .options(joinedload(Document.category), joinedload(Document.product))
+            .options(joinedload(Document.category))
             .filter(
                 Document.repository_id.in_(visible_ids),
                 Document.context_status == ContextStatus.active,
@@ -357,8 +357,7 @@ async def builder_specs(
                 "id": str(d.id), "title": d.title, "readiness": _readiness(d),
                 "owner": owner_username, "repo": repo_name,
                 "category": {"slug": cat.slug, "name": cat.name} if cat else None,
-                "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
-                "scaffold_generated": d.scaffold_generated,   # product-scaffold doc → hidden in the rail by default
+                "scaffold_generated": d.scaffold_generated,   # scaffold-generated doc → hidden in the rail by default
                 "updated_at": d.updated_at.isoformat() if d.updated_at else None,
             })
 
@@ -369,7 +368,7 @@ async def builder_specs(
                                or bool(workspace_roles(db, current_user, ws))):
             wrows = (
                 db.query(Document)
-                .options(joinedload(Document.category), joinedload(Document.product))
+                .options(joinedload(Document.category))
                 .filter(
                     Document.workspace_id == ws.id,
                     Document.repository_id.is_(None),
@@ -385,8 +384,7 @@ async def builder_specs(
                     "id": str(d.id), "title": d.title, "readiness": _readiness(d),
                     "owner": None, "repo": None,
                     "category": {"slug": cat.slug, "name": cat.name} if cat else None,
-                    "product": {"id": str(d.product.id), "name": d.product.name} if d.product else None,
-                    "scaffold_generated": d.scaffold_generated,   # product-scaffold doc → hidden in the rail by default
+                    "scaffold_generated": d.scaffold_generated,   # scaffold-generated doc → hidden in the rail by default
                     "updated_at": d.updated_at.isoformat() if d.updated_at else None,
                 })
 
@@ -403,17 +401,16 @@ async def builder_documents(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Every document the user can access — the reference-doc (@ / +) picker. Includes repo-bound docs
-    (across visible projects) and, for ``workspace``, that workspace's repo-less (workspace-level /
-    product) docs — otherwise a workspace/product doc couldn't be @-referenced as grounding (same
-    repo-join exclusion that hid repo-less specs from the switcher, atlas). Each row carries its
-    project (owner/repo — null for a repo-less doc) + product_id for product-first grouping. Ungated
-    read data."""
+    (across visible projects) and, for ``workspace``, that workspace's repo-less (workspace-level)
+    docs — otherwise a workspace doc couldn't be @-referenced as grounding (same repo-join exclusion
+    that hid repo-less specs from the switcher, atlas). Each row carries its project (owner/repo —
+    null for a repo-less doc). Ungated read data."""
     documents: list[dict] = []
 
     visible_ids = listable_repo_ids_for_user(db, current_user)
     if visible_ids:
         rows = (
-            db.query(Document.id, Document.title, Document.product_id, Repository.name, User.username)
+            db.query(Document.id, Document.title, Repository.name, User.username)
             .join(Repository, Repository.id == Document.repository_id)
             .join(User, User.id == Repository.owner_id)
             .filter(
@@ -425,9 +422,8 @@ async def builder_documents(
             .all()
         )
         documents.extend(
-            {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn,
-             "product_id": str(pid) if pid else None}
-            for i, t, pid, rn, o in rows
+            {"id": str(i), "title": t or "Untitled", "owner": o, "repo": rn}
+            for i, t, rn, o in rows
         )
 
     if workspace:
@@ -435,7 +431,7 @@ async def builder_documents(
         if ws is not None and (ws.owner_id == current_user.id
                                or bool(workspace_roles(db, current_user, ws))):
             wrows = (
-                db.query(Document.id, Document.title, Document.product_id)
+                db.query(Document.id, Document.title)
                 .filter(
                     Document.workspace_id == ws.id,
                     Document.repository_id.is_(None),
@@ -446,9 +442,8 @@ async def builder_documents(
                 .all()
             )
             documents.extend(
-                {"id": str(i), "title": t or "Untitled", "owner": None, "repo": None,
-                 "product_id": str(pid) if pid else None}
-                for i, t, pid in wrows
+                {"id": str(i), "title": t or "Untitled", "owner": None, "repo": None}
+                for i, t in wrows
             )
 
     return {"documents": documents[:limit]}

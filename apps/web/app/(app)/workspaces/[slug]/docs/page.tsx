@@ -15,7 +15,7 @@ import { WorkspaceDocsExplorer } from './workspace-docs-explorer';
 export default function WorkspaceDocsIndexPage() {
   const { slug } = useParams<{ slug: string }>();
   const sp = useSearchParams();
-  const initialDoc = sp.get('doc');   // deep-link a document pre-selected (e.g. from a product)
+  const initialDoc = sp.get('doc');   // deep-link a document pre-selected
 
   return <WorkspaceDocsExplorer slug={slug} initialDocId={initialDoc} />;
 }

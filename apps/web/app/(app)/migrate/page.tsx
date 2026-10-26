@@ -55,7 +55,7 @@ export default function MigrateRedirectPage() {
       {error ? (
         <>
           <span>{error}</span>
-          <Link href="/products" className="font-medium text-primary hover:underline">Go to Products →</Link>
+          <Link href="/repositories" className="font-medium text-primary hover:underline">Go to Repositories →</Link>
         </>
       ) : (
         <Loader2 className="h-5 w-5 animate-spin" />

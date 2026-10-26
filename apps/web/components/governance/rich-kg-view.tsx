@@ -3,7 +3,7 @@
 /**
  * RichKgView (atlas #666/#669/#670) — the reusable rich-KG surface for a SINGLE folder: load the saved
  * scan, Scan/Re-scan its document subtree, and render a visual graph (typed entities + relations) of the
- * result. Card-less so it embeds anywhere — the Governance panel (with a folder picker), the product page,
+ * result. Card-less so it embeds anywhere — the Governance panel (with a folder picker)
  * and a folder's "…" menu (via RichKgDialog). Dependency-free SVG force layout; nothing extra installed.
  * The scan is persisted server-side (one per folder) and shown until an explicit re-scan.
  */

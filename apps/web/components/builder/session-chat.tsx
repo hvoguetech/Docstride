@@ -87,15 +87,13 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 }
 
 export function SessionChat({
-  slug, sessionId, sessionTitle, boundDocId, productId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
+  slug, sessionId, sessionTitle, boundDocId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp, onPreview,
   focusMessageId, onFocusHandled, seedReference,
 }: {
   slug: string;
   sessionId: string;
   sessionTitle?: string | null;
-  // The Product this chat is scoped to (if any) — groups its docs first in the "+" docs picker.
-  productId?: string | null;
   // Bumped by the host whenever the spec changed elsewhere (e.g. a merge from the Spec pane) → the
   // chat re-derives its staged-draft CTA state from the doc, so both surfaces stay in sync.
   refreshSignal?: number;
@@ -807,7 +805,7 @@ export function SessionChat({
                     <span className="opacity-70">Grounded on</span>
                     {((m.meta as any).grounding.docs as { id: string; title: string; kind?: string }[]).map((d) => (
                       d.kind === 'product' ? (
-                        // A Product Model isn't a doc → show it as a (non-navigating) chip.
+                        // Legacy grounding entry (the retired Product Model) — not a doc → non-navigating chip.
                         <span key={d.id} title={d.title}
                           className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5">
                           <Boxes className="h-3 w-3 shrink-0" /> <span className="max-w-[180px] truncate">{d.title}</span>
@@ -929,7 +927,7 @@ export function SessionChat({
             className="mb-1 max-h-40 min-h-[44px] w-full resize-none border-0 bg-transparent px-0 py-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
           />
           <div className="flex items-center gap-2">
-            <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft} productId={productId}
+            <ComposerPlusMenu workspaceSlug={slug} onInsert={insertIntoDraft}
                               onUploaded={(fs) => setAttachments((p) => [...p, ...fs])}
                               selectedSkillSlugs={selSkills.map((s) => s.slug)}
                               onToggleSkill={(s) => setSelSkills((p) => p.some((x) => x.slug === s.slug) ? p.filter((x) => x.slug !== s.slug) : [...p, s])}

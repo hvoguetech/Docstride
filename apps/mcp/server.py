@@ -1258,7 +1258,6 @@ def create_document(
     category: str = "",
     is_template: bool = False,
     folder_id: str = "",
-    product_id: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
@@ -1287,7 +1286,6 @@ def create_document(
         "category": category or None,
         "is_template": is_template,
         "folder_id": folder_id or None,
-        "product_id": product_id or None,
     })
 
 

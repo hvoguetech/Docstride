@@ -111,7 +111,7 @@ export function AskPanel({
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="h-6 w-6" /></span>
-              <p className="text-sm text-muted-foreground">Ask about {workspaceName || 'this workspace'} — its products, specs and docs — or start something new.</p>
+              <p className="text-sm text-muted-foreground">Ask about {workspaceName || 'this workspace'} — its repositories, specs and docs — or start something new.</p>
               <button onClick={newChat} disabled={busy}
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-[13px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-60">
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} New chat
