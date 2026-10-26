@@ -422,7 +422,7 @@ async def get_agent_context(
             "working": "Run `bd update <id> --claim` to claim a task. Write code, write tests that verify each acceptance criterion. Use `bd close <id> --reason='description'` when done.",
             "commit": f"Reference this issue in EVERY commit message (and PR title/body) so your work auto-links back to it. Use the qualified form `{owner}/{repo}#{issue.number}` (works from any repository), e.g. a trailer line `Refs: {owner}/{repo}#{issue.number}`. A bare `#{issue.number}` also links when you commit to this project's own repo.",
             "acceptance": "For each acceptance criterion: write a test or gather evidence, then call POST /agent/update-ac-status with ac_id, status='met', and evidence (PR URL or test file path). All ACs must be met before closing.",
-            "blocked": "If the spec is inadequate, call POST /agent/report-blocker with issue_number and reason. This reverses each in-flight spec to needs_rework, unlocks it for the PM, releases your claim, and records the reason so it shows up in rework diagnostics.",
+            "blocked": "If the spec is inadequate, call POST /agent/report-blocker with issue_number and reason. This reverses each in-flight spec to needs_rework, unlocks it for the PM, releases your claim, and records the reason on the spec's review history.",
             "review": "After implementing, call POST /documents/{doc_id}/request-review to get human feedback.",
             "close_gate": "The close endpoint enforces the gate: closing returns 409 if any acceptance criterion is unmet / missing evidence, or the spec went stale since you claimed it. Use GET /agent/check-stale to check staleness ahead of time.",
         },
@@ -711,7 +711,7 @@ def reroute_specs_to_rework(db: Session, issue: Issue, reason: str, actor: User)
 
     Reroutes each in-flight linked spec (in_progress / agent_ready) to needs_rework,
     unlocks the spec content for the PM, releases the issue claim-lock, durably records
-    a CHANGES_REQUESTED review (which feeds the rework diagnostics), and emits a
+    a CHANGES_REQUESTED review (the spec's review history), and emits a
     best-effort bead audit event. Returns the rerouted document ids ([] if there was
     nothing in flight to bounce). Does NOT commit — the caller owns the transaction.
     """

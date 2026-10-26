@@ -539,9 +539,9 @@ def _link_pr_to_issue(db, repo, issue, number=5, state="open"):
     return pr
 
 
-def test_workflow_run_records_ci_run_for_linked_pr(client, db, repo, make_issue, workspace, platform_app):
-    """A completed workflow_run correlated to a PR→issue records a stage-level CIRun
-    and mirrors the PR's ci_status."""
+def test_workflow_run_updates_linked_pr_ci_badge(client, db, repo, make_issue, workspace, platform_app):
+    """A completed workflow_run mirrors the conclusion onto the linked PR's ci_status badge.
+    Atlas no longer records CI runs itself (the CI feature was removed)."""
     from app.models.ci import CIRun
     repo.workspace_id = workspace.id
     repo.github_owner, repo.github_repo = "acme", "web"
@@ -562,20 +562,17 @@ def test_workflow_run_records_ci_run_for_linked_pr(client, db, repo, make_issue,
                        headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
     assert resp.status_code == 200, resp.text
     j = resp.json()
-    assert j["matched"] == 1 and j["ci_runs"] == 1 and j["stage"] == "UNIT_TEST" and j["status"] == "passed"
-
-    run = (db.query(CIRun).filter(CIRun.issue_id == issue.id, CIRun.stage == "UNIT_TEST").first())
-    assert run is not None and run.status == "passed" and run.commit_sha == "abc123"
+    assert j["matched"] == 1 and j["ci_status"] == "passed"
     db.refresh(pr)
     assert pr.ci_status == "passed"
+    assert db.query(CIRun).filter(CIRun.issue_id == issue.id).count() == 0
 
 
-def test_workflow_run_failure_maps_to_failed(client, db, repo, make_issue, workspace, platform_app):
-    from app.models.ci import CIRun
+def test_workflow_run_failure_marks_badge_failed(client, db, repo, make_issue, workspace, platform_app):
     repo.workspace_id = workspace.id
     db.add(WorkspaceGitHubInstall(workspace_id=workspace.id, installation_id=777))
     issue = make_issue()
-    _link_pr_to_issue(db, repo, issue, number=7)
+    pr = _link_pr_to_issue(db, repo, issue, number=7)
     payload = {
         "action": "completed", "installation": {"id": 777},
         "repository": {"name": "web", "owner": {"login": "acme"}, "full_name": "acme/web"},
@@ -586,9 +583,9 @@ def test_workflow_run_failure_maps_to_failed(client, db, repo, make_issue, works
     resp = client.post("/api/v1/github/webhooks", content=body,
                        headers={"X-GitHub-Event": "workflow_run", "X-Hub-Signature-256": _sign("whsec", body)})
     assert resp.status_code == 200, resp.text
-    assert resp.json()["status"] == "failed"
-    run = db.query(CIRun).filter(CIRun.issue_id == issue.id, CIRun.stage == "BUILD").first()
-    assert run is not None and run.status == "failed"
+    assert resp.json()["ci_status"] == "failed"
+    db.refresh(pr)
+    assert pr.ci_status == "failed"
 
 
 def test_workflow_run_no_prs_is_noop(client, db, workspace, platform_app):

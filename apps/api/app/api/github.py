@@ -38,8 +38,6 @@ from ..schemas.github import (
 )
 from ..services import github_install, issue_ref_linker
 from ..services.connectors import github_api
-from ..services.ci_ingest import ingest_ci_run, CIIngestError
-from ..schemas.ci import CIRunIngest, CIStageResult
 
 logger = logging.getLogger(__name__)
 
@@ -330,7 +328,7 @@ async def reconcile_repo_prs(owner: str, repo: str, db: Session = Depends(get_db
                              current_user: User = Depends(get_current_user)):
     """Pull current PR state from GitHub and update this repo's tracked PRs — a backstop
     for missed ``pull_request`` webhook deliveries (so `merged` state, and thus the
-    requirements-coverage `enforced` bucket, doesn't silently drift). On-demand: the
+    requirements-coverage `done` bucket, doesn't silently drift). On-demand: the
     coverage board calls this before recomputing. Only non-merged links are refreshed;
     the recent-updated batch (100) covers just-merged PRs, which is what reconciliation needs."""
     repository = _repo_or_404(owner, repo, db, current_user)
@@ -570,8 +568,7 @@ def _handle_installation_event(db: Session, payload: dict) -> dict:
     return {"ok": True, "event": "installation", "action": action, "bound": True}
 
 
-# workflow_run.conclusion → CIRun.status (one of CI_RUN_STATUSES). skipped/cancelled
-# are recorded as 'error' so they neither pass nor fail a gate silently.
+# workflow_run.conclusion → a coarse status for the PR's CI badge (skipped/cancelled → 'error').
 _WF_CONCLUSION_TO_STATUS = {
     "success": "passed", "neutral": "passed",
     "failure": "failed", "timed_out": "failed", "startup_failure": "failed",
@@ -579,30 +576,11 @@ _WF_CONCLUSION_TO_STATUS = {
     "cancelled": "error", "stale": "error", "skipped": "error",
 }
 
-# Map a workflow's name to a CI stage by keyword (order matters — most specific first).
-_WF_NAME_STAGES = (
-    ("e2e", "E2E_TEST"), ("integration", "INTEGRATION_TEST"), ("unit", "UNIT_TEST"),
-    ("test", "UNIT_TEST"), ("lint", "LINT"), ("security", "SECURITY_SCAN"),
-    ("coverage", "COVERAGE"), ("build", "BUILD"),
-)
-
-
-def _workflow_stage(name: str | None) -> str:
-    n = (name or "").lower()
-    for kw, stage in _WF_NAME_STAGES:
-        if kw in n:
-            return stage
-    return "BUILD"  # safe default; only gates if the repo lists BUILD as required
-
 
 def _handle_workflow_run_event(db: Session, payload: dict, workspace_id) -> dict:
-    """The ``workflow_run`` webhook — a *coarse*, per-workflow pass/fail signal.
-
-    GitHub sends the workflow's conclusion (not per-test results), so this records a
-    single stage-level ``CIRun`` and mirrors the linked PR's ci_status. It correlates
-    to work via the run's associated PRs → the issues those PRs are linked to. It does
-    NOT create per-test ``TestResult`` rows, so acceptance-criterion auto-flip and the
-    per-clause coverage buckets still require the richer ``POST /api/v1/ci/runs`` push.
+    """The ``workflow_run`` webhook — mirrors a workflow's pass/fail onto the linked PRs'
+    ``ci_status`` badge (shown on issue and release pages). Atlas no longer ingests CI runs or
+    test results itself (the CI feature was removed); this only keeps GitHub's own status visible.
     """
     if payload.get("action") != "completed":
         return {"ok": True, "event": "workflow_run", "ignored": "action not completed"}
@@ -621,38 +599,11 @@ def _handle_workflow_run_event(db: Session, payload: dict, workspace_id) -> dict
             .filter(Repository.workspace_id == workspace_id,
                     LinkedPullRequest.github_pr_number.in_(pr_numbers))
             .all())
-    if not rows:
-        return {"ok": True, "event": "workflow_run", "matched": 0,
-                "reason": "no linked PRs for these numbers"}
-
-    stage = _workflow_stage(wr.get("name"))
-    run_id = str(wr["id"]) if wr.get("id") is not None else None
-    slug = (payload.get("repository") or {}).get("full_name") or ""
-    ci_runs = 0
-    seen: set = set()
+    badge = "passed" if status_ == "passed" else ("failed" if status_ in ("failed", "error") else "running")
     for row in rows:
-        if row.issue_id in seen:
-            continue
-        seen.add(row.issue_id)
-        issue = db.query(Issue).filter(Issue.id == row.issue_id).first()
-        if not issue:
-            continue
-        repository = db.query(Repository).filter(Repository.id == issue.repository_id).first()
-        if not repository:
-            continue
-        try:
-            ingest_ci_run(db, repository, CIRunIngest(
-                scope="issue", repository=slug, issue_number=issue.number,
-                commit_sha=wr.get("head_sha"), pr_number=row.github_pr_number,
-                github_run_id=run_id, github_run_url=wr.get("html_url"),
-                workflow=wr.get("name"), job=wr.get("name"),
-                stages=[CIStageResult(name=stage, status=status_)],
-            ))
-            ci_runs += 1
-        except CIIngestError:
-            logger.exception("workflow_run ingest failed for issue #%s", issue.number)
-    return {"ok": True, "event": "workflow_run", "matched": len(rows),
-            "ci_runs": ci_runs, "stage": stage, "status": status_}
+        row.ci_status = badge
+    db.commit()
+    return {"ok": True, "event": "workflow_run", "matched": len(rows), "ci_status": badge}
 
 
 @github_webhook_router.post("/webhooks")

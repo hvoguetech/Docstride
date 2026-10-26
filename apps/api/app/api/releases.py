@@ -269,8 +269,8 @@ async def release_requirements_coverage(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Requirements-coverage rollup for a release: the spec → test → merged map across
-    every spec in the release's scope, plus one overall ``% enforced``. Advisory.
+    """Requirements-coverage rollup for a release: delivery of every clause across every spec in
+    the release's scope, plus one overall ``% done``. Advisory.
 
     Specs in scope = documents linked directly to the release, plus documents linked to
     any issue that belongs to the release."""
@@ -596,23 +596,7 @@ async def ship_release(
                 },
             )
 
-    # Release CI gate (c6g.6, plan §7.2): both-rollup — the release-scoped run AND
-    # every member issue's issue-scoped run must pass their required stages. In
-    # 'block' mode a failure blocks the ship (force overrides); in 'annotate' mode
-    # it is advisory and the ship proceeds.
-    from ..models.ci import resolve_ci_gate_mode
-    from ..services.ci_gate import evaluate_release_ci
-
-    ci_eval = evaluate_release_ci(db, release)
-    if not ci_eval["passed"] and resolve_ci_gate_mode(repository) == "block" and not ship_data.force:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail={
-                "message": "Cannot ship: release CI gate failed.",
-                "reason": "release_ci_not_passed",
-                "ci": ci_eval,
-            },
-        )
+    # (The release CI gate was removed with the CI feature — shipping no longer checks CI runs.)
 
     # Transition to released state
     release.state = ReleaseState.RELEASED

@@ -1,12 +1,11 @@
 'use client';
 
 /**
- * Requirements-coverage board — the spec → test → merged read model.
+ * Requirements-coverage board — how far each spec clause has been delivered.
  *
- * Renders a spec's acceptance criteria (PRD clauses) bucketed by how well a test
- * with teeth enforces them, so a non-engineer sees spec fidelity at a glance:
- * "this feature is 73% enforced; these clauses have no test, these are vacuous,
- * this one is failing." Advisory — nothing gates on it.
+ * Renders a spec's acceptance criteria (PRD clauses) bucketed by delivery, so a non-engineer
+ * sees progress at a glance: "this feature is 73% done; these clauses are met but not merged,
+ * these are in progress, these haven't started." Advisory — nothing gates on it.
  */
 
 import { useState } from 'react';
@@ -15,17 +14,16 @@ import { useApiQuery } from '@/lib/api-query';
 import { apiFetch } from '@/lib/use-api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Loader2, ExternalLink, RefreshCw } from 'lucide-react';
+import { Loader2, RefreshCw } from 'lucide-react';
 
 export interface CoverageSummary {
   total: number;
   waived: number;
-  enforced: number;
-  passing_unmerged: number;
-  failing: number;
-  vacuous: number;
-  no_test: number;
-  pct_enforced: number | null;
+  done: number;
+  met_unmerged: number;
+  in_progress: number;
+  not_started: number;
+  pct_done: number | null;
 }
 
 interface CoverageCriterion {
@@ -37,8 +35,8 @@ interface CoverageCriterion {
   verification_method: string | null;
   bucket: string;
   reasons: string[];
+  has_issue: boolean;
   merged: boolean;
-  test: { identifier: string | null; spec_status: string; last_result: string | null; ci_run_url: string | null } | null;
 }
 
 interface CoverageSection {
@@ -58,19 +56,18 @@ export interface DocumentCoverage {
 
 // Bucket presentation, in the order shown in the legend.
 export const BUCKETS = [
-  { key: 'enforced', label: 'Enforced', color: '#10B981', hint: 'Passing test, merged to trunk' },
-  { key: 'passing_unmerged', label: 'Passing · not merged', color: '#3B82F6', hint: 'Test passes but the PR is not merged yet' },
-  { key: 'failing', label: 'Failing', color: '#EF4444', hint: 'A required test is red' },
-  { key: 'vacuous', label: 'Vacuous', color: '#F59E0B', hint: 'A test is present but not enforcing the clause' },
-  { key: 'no_test', label: 'No test', color: '#94A3B8', hint: 'No test covers this clause' },
+  { key: 'done', label: 'Done', color: '#10B981', hint: 'Met, and the implementing work is merged' },
+  { key: 'met_unmerged', label: 'Met · not merged', color: '#3B82F6', hint: 'Met, but the implementing PR is not merged yet' },
+  { key: 'in_progress', label: 'In progress', color: '#F59E0B', hint: 'An issue implements it; not met yet' },
+  { key: 'not_started', label: 'Not started', color: '#94A3B8', hint: 'No issue implements this clause yet' },
   { key: 'waived', label: 'Waived', color: '#64748B', hint: 'Waived by a human — excluded from the score' },
 ] as const;
 
 const bucketCfg = (k: string) => BUCKETS.find((b) => b.key === k) ?? { key: k, label: k, color: '#94A3B8', hint: '' };
 
-/** Big headline "% enforced" ring-less bar, reused on cards and full pages. */
-export function EnforcedHeadline({ summary }: { summary: CoverageSummary }) {
-  const pct = summary.pct_enforced;
+/** Big headline "% done", reused on cards and full pages. */
+export function DoneHeadline({ summary }: { summary: CoverageSummary }) {
+  const pct = summary.pct_done;
   const denom = summary.total - summary.waived;
   const color = pct == null ? '#94A3B8' : pct >= 75 ? '#10B981' : pct >= 40 ? '#F59E0B' : '#EF4444';
   return (
@@ -79,9 +76,9 @@ export function EnforcedHeadline({ summary }: { summary: CoverageSummary }) {
         {pct == null ? '—' : `${pct}%`}
       </div>
       <div className="text-xs text-muted-foreground pb-0.5">
-        enforced
+        done
         <div className="text-[11px] text-muted-foreground/70">
-          {summary.enforced}/{denom} clause{denom === 1 ? '' : 's'}{summary.waived ? ` · ${summary.waived} waived` : ''}
+          {summary.done}/{denom} clause{denom === 1 ? '' : 's'}{summary.waived ? ` · ${summary.waived} waived` : ''}
         </div>
       </div>
     </div>
@@ -133,12 +130,6 @@ function CriterionRow({ owner, repo, c }: { owner: string; repo: string; c: Cove
         <Badge variant="outline" className="text-[10px] capitalize" style={{ borderColor: cfg.color, color: cfg.color }}>
           {cfg.label}
         </Badge>
-        {c.test?.ci_run_url && (
-          <a href={c.test.ci_run_url} target="_blank" rel="noreferrer"
-             className="text-muted-foreground hover:text-foreground" title="Latest CI run">
-            <ExternalLink className="h-3.5 w-3.5" />
-          </a>
-        )}
       </div>
     </div>
   );
@@ -152,7 +143,7 @@ interface ReleaseCoverage {
   specs: { document_id: string; title: string; readiness: string; summary: CoverageSummary }[];
 }
 
-/** Compact release-level rollup: one "% enforced" across the release's specs, with a
+/** Compact release-level rollup: one "% done" across the release's specs, with a
  *  per-spec breakdown that links into each spec's coverage board. */
 export function ReleaseCoverageCard({ owner, repo, releaseId }: { owner: string; repo: string; releaseId: string }) {
   const { data, isLoading } = useApiQuery<ReleaseCoverage>(
@@ -167,7 +158,7 @@ export function ReleaseCoverageCard({ owner, repo, releaseId }: { owner: string;
   }
   return (
     <div className="space-y-3">
-      <EnforcedHeadline summary={data.summary} />
+      <DoneHeadline summary={data.summary} />
       <CoverageBar summary={data.summary} />
       <div className="space-y-1 pt-1">
         {data.specs.map((s) => (
@@ -175,7 +166,7 @@ export function ReleaseCoverageCard({ owner, repo, releaseId }: { owner: string;
                 className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-muted/50 transition-colors">
             <span className="truncate min-w-0">{s.title}</span>
             <span className="tabular-nums text-xs text-muted-foreground shrink-0">
-              {s.summary.pct_enforced == null ? '—' : `${s.summary.pct_enforced}%`}
+              {s.summary.pct_done == null ? '—' : `${s.summary.pct_done}%`}
             </span>
           </Link>
         ))}
@@ -219,7 +210,7 @@ export function RequirementsCoverageBoard({ owner, repo, docId }: { owner: strin
     <div className="space-y-5">
       <div className="rounded-lg border p-4 space-y-3">
         <div className="flex items-start justify-between gap-3">
-          <EnforcedHeadline summary={data.summary} />
+          <DoneHeadline summary={data.summary} />
           <Button variant="outline" size="sm" className="h-8 shrink-0" onClick={refreshPRs} disabled={refreshing}
                   title="Pull current PR state from GitHub, then recompute coverage">
             <RefreshCw className={`h-4 w-4 mr-1.5 ${refreshing ? 'animate-spin' : ''}`} /> Refresh PR state

@@ -1,47 +1,15 @@
-"""Tests for the requirements-coverage engine (spec → test → merged).
+"""Requirements coverage — delivery of each spec clause (acceptance criterion).
 
-Exercises each of the five buckets, the waived exclusion, precedence
-(failing > enforced), the headline pct_enforced, and the release rollup.
-"""
+Buckets: done (met + implementing work merged) | met_unmerged | in_progress (an issue implements
+it) | not_started; waived is shown but excluded from the denominator. (Coverage used to bucket by
+CI test results; the CI feature was removed.)
 
-import pytest
+DB-backed; skips when the dev Postgres is unreachable (conftest)."""
+from __future__ import annotations
 
 from app.models.document import ACStatus
-from app.models.ci import CIRun, TestCase, TestResult, compute_test_identifier
-from app.models.test_case_spec import TestCaseSpec
 from app.models.linked_pr import LinkedPullRequest
 from app.services import requirements_coverage as rc
-
-
-# ── builders ─────────────────────────────────────────────────────────────────
-
-
-def _make_test_result(db, repo, file_path, test_name, status, *, class_name=None,
-                      params=None, run_url="http://run/1"):
-    """A TestCase + one TestResult (via a CIRun) with the given latest status."""
-    ident = compute_test_identifier(file_path, class_name, test_name, params)
-    tc = TestCase(repository_id=repo.id, file_path=file_path, class_name=class_name,
-                  test_name=test_name, params=params, identifier=ident)
-    db.add(tc)
-    db.flush()
-    run = CIRun(repository_id=repo.id, scope="issue", stage="UNIT_TEST",
-                status="passed" if status == "passed" else "failed", github_run_url=run_url)
-    db.add(run)
-    db.flush()
-    db.add(TestResult(ci_run_id=run.id, test_case_id=tc.id, status=status))
-    db.flush()
-    return ident
-
-
-def _make_spec(db, repo, doc, ac, *, identifier=None, spec_status="confirmed"):
-    spec = TestCaseSpec(
-        document_id=doc.id, repository_id=repo.id, acceptance_criterion_id=ac.id,
-        title="check " + (ac.ref or "AC"), bound_test_identifier=identifier,
-        status=spec_status,
-    )
-    db.add(spec)
-    db.flush()
-    return spec
 
 
 def _merge_issue(db, repo, issue):
@@ -50,7 +18,7 @@ def _merge_issue(db, repo, issue):
     db.flush()
 
 
-def _bucket_of(db, repo, doc, ac_id):
+def _crit(db, repo, doc, ac_id):
     cov = rc.compute_document_coverage(db, repo.id, doc)
     for section in cov["sections"]:
         for crit in section["criteria"]:
@@ -59,151 +27,69 @@ def _bucket_of(db, repo, doc, ac_id):
     raise AssertionError(f"AC {ac_id} not found in coverage map")
 
 
-# ── per-bucket ─────────────────────────────────────────────────────────────────
-
-
-def test_no_test_bucket(db, repo, make_spec_doc, make_section, make_ac):
+def test_not_started_without_an_issue(db, repo, make_spec_doc, make_section, make_ac):
     doc = make_spec_doc()
-    ac = make_ac(make_section(doc))
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_NO_TEST
+    ac = make_ac(make_section(doc), status=ACStatus.not_met)
+    c = _crit(db, repo, doc, ac.id)
+    assert c["bucket"] == "not_started" and c["has_issue"] is False
 
 
-def test_enforced_bucket(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
+def test_in_progress_when_an_issue_implements_it(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
+    doc = make_spec_doc()
+    ac = make_ac(make_section(doc), status=ACStatus.not_met)
+    link_issue_doc(make_issue(), doc)
+    assert _crit(db, repo, doc, ac.id)["bucket"] == "in_progress"
+
+
+def test_met_but_unmerged(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
+    doc = make_spec_doc()
+    ac = make_ac(make_section(doc), status=ACStatus.met, evidence="https://pr/1")
+    link_issue_doc(make_issue(), doc)
+    c = _crit(db, repo, doc, ac.id)
+    assert c["bucket"] == "met_unmerged" and c["merged"] is False
+
+
+def test_done_when_met_and_merged(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
+    doc = make_spec_doc()
+    ac = make_ac(make_section(doc), status=ACStatus.met, evidence="https://pr/1")
     issue = make_issue()
-    doc = make_spec_doc()
-    section = make_section(doc)
-    section.linked_issue_id = issue.id
     link_issue_doc(issue, doc)
-    ac = make_ac(section)
-    ident = _make_test_result(db, repo, "tests/test_a.py", "test_ok", "passed", class_name="TestA")
-    _make_spec(db, repo, doc, ac, identifier=ident, spec_status="confirmed")
     _merge_issue(db, repo, issue)
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_ENFORCED
-    assert crit["merged"] is True
-    assert crit["test"]["last_result"] == "passed"
+    c = _crit(db, repo, doc, ac.id)
+    assert c["bucket"] == "done" and c["merged"] is True
 
 
-def test_passing_unmerged_bucket(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
-    issue = make_issue()
+def test_ac_linked_issue_takes_precedence(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
+    """An AC's own linked issue decides 'merged', not some other issue on the document."""
     doc = make_spec_doc()
-    section = make_section(doc)
-    section.linked_issue_id = issue.id
-    link_issue_doc(issue, doc)
-    ac = make_ac(section)
-    ident = _make_test_result(db, repo, "tests/test_b.py", "test_ok", "passed")
-    _make_spec(db, repo, doc, ac, identifier=ident, spec_status="confirmed")
-    # no merged PR
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_PASSING_UNMERGED
-    assert crit["merged"] is False
-
-
-def test_failing_bucket(db, repo, make_spec_doc, make_section, make_ac):
-    doc = make_spec_doc()
-    ac = make_ac(make_section(doc))
-    ident = _make_test_result(db, repo, "tests/test_c.py", "test_bad", "failed")
-    _make_spec(db, repo, doc, ac, identifier=ident, spec_status="confirmed")
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_FAILING
-
-
-def test_vacuous_when_spec_only_proposed(db, repo, make_spec_doc, make_section, make_ac):
-    """A passing test bound to a NOT-yet-confirmed spec has no teeth → vacuous."""
-    doc = make_spec_doc()
-    ac = make_ac(make_section(doc))
-    ident = _make_test_result(db, repo, "tests/test_d.py", "test_ok", "passed")
-    _make_spec(db, repo, doc, ac, identifier=ident, spec_status="proposed")
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_VACUOUS
-    assert any("proposed" in r for r in crit["reasons"])
-
-
-def test_vacuous_when_met_by_hand(db, repo, make_spec_doc, make_section, make_ac):
-    """AC marked met with manual evidence and no automated test → vacuous, not enforced."""
-    doc = make_spec_doc()
-    ac = make_ac(make_section(doc), status=ACStatus.met, evidence="looked at it")
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_VACUOUS
-    assert any("manual" in r for r in crit["reasons"])
-
-
-def test_waived_excluded_from_denominator(db, repo, make_spec_doc, make_section, make_ac):
-    doc = make_spec_doc()
-    ac = make_ac(make_section(doc), status=ACStatus.waived, evidence="human waiver")
-    cov = rc.compute_document_coverage(db, repo.id, doc)
-    assert cov["summary"]["waived"] == 1
-    assert cov["summary"]["total"] == 1
-    # denominator is total - waived = 0 → pct undefined, not a divide-by-zero.
-    assert cov["summary"]["pct_enforced"] is None
-
-
-def test_failing_beats_enforced_precedence(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
-    """A clause with one passing (merged) and one failing teeth test is FAILING."""
-    issue = make_issue()
-    doc = make_spec_doc()
-    section = make_section(doc)
-    section.linked_issue_id = issue.id
-    link_issue_doc(issue, doc)
-    ac = make_ac(section)
-    good = _make_test_result(db, repo, "tests/test_e.py", "test_ok", "passed")
-    bad = _make_test_result(db, repo, "tests/test_e.py", "test_bad", "failed")
-    _make_spec(db, repo, doc, ac, identifier=good, spec_status="confirmed")
-    _make_spec(db, repo, doc, ac, identifier=bad, spec_status="confirmed")
-    _merge_issue(db, repo, issue)
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_FAILING
-
-
-def test_automated_verification_method_counts_as_teeth(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
-    """An automated verification_method (no TestCaseSpec) is human-ratified → teeth."""
-    issue = make_issue()
-    doc = make_spec_doc()
-    section = make_section(doc)
-    section.linked_issue_id = issue.id
-    link_issue_doc(issue, doc)
-    ac = make_ac(section)
-    _make_test_result(db, repo, "tests/test_f.py", "test_ok", "passed", class_name="TestF")
-    ac.verification_method = "automated:tests/test_f.py::TestF::test_ok"
+    ac = make_ac(make_section(doc), status=ACStatus.met, evidence="https://pr/1")
+    own, other = make_issue(), make_issue()
+    link_issue_doc(other, doc)
+    _merge_issue(db, repo, other)          # the doc's other issue is merged…
+    ac.linked_issue_id = own.id            # …but this clause's own issue is not
     db.flush()
-    _merge_issue(db, repo, issue)
-
-    crit = _bucket_of(db, repo, doc, ac.id)
-    assert crit["bucket"] == rc.BUCKET_ENFORCED
+    assert _crit(db, repo, doc, ac.id)["bucket"] == "met_unmerged"
 
 
-def test_pct_enforced_headline(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
-    """1 enforced + 1 no_test + 1 waived → denom 2, pct 50."""
-    issue = make_issue()
+def test_waived_excluded_and_pct_done(db, repo, make_issue, make_spec_doc, make_section, make_ac, link_issue_doc):
     doc = make_spec_doc()
-    section = make_section(doc)
-    section.linked_issue_id = issue.id
+    sec = make_section(doc)
+    issue = make_issue()
     link_issue_doc(issue, doc)
-
-    enforced = make_ac(section)
-    ident = _make_test_result(db, repo, "tests/test_g.py", "test_ok", "passed")
-    _make_spec(db, repo, doc, enforced, identifier=ident, spec_status="confirmed")
     _merge_issue(db, repo, issue)
-
-    make_ac(section)                                   # no_test
-    make_ac(section, status=ACStatus.waived, evidence="waived")
-
-    cov = rc.compute_document_coverage(db, repo.id, doc)
-    s = cov["summary"]
-    assert s["total"] == 3 and s["waived"] == 1 and s["enforced"] == 1
-    assert s["pct_enforced"] == 50
+    make_ac(sec, status=ACStatus.met, evidence="e")       # done
+    make_ac(sec, status=ACStatus.not_met)                 # in progress
+    make_ac(sec, status=ACStatus.waived, evidence="w")    # excluded
+    s = rc.compute_document_coverage(db, repo.id, doc)["summary"]
+    assert (s["total"], s["waived"], s["done"], s["in_progress"]) == (3, 1, 1, 1)
+    assert s["pct_done"] == 50
+    assert rc.pct_done_by_document(db, repo.id, [doc]) == {str(doc.id): 50}
 
 
 def test_aggregate_summaries_rollup():
-    a = {"total": 2, "waived": 0, "enforced": 2, "passing_unmerged": 0, "failing": 0, "vacuous": 0, "no_test": 0}
-    b = {"total": 3, "waived": 1, "enforced": 0, "passing_unmerged": 0, "failing": 1, "vacuous": 0, "no_test": 1}
-    agg = rc.aggregate_summaries([a, b])
-    assert agg["total"] == 5 and agg["enforced"] == 2 and agg["waived"] == 1
-    # denom = 5 - 1 = 4, enforced 2 → 50%
-    assert agg["pct_enforced"] == 50
+    agg = rc.aggregate_summaries([
+        {"total": 4, "waived": 0, "done": 2, "met_unmerged": 1, "in_progress": 1, "not_started": 0},
+        {"total": 2, "waived": 1, "done": 1, "met_unmerged": 0, "in_progress": 0, "not_started": 0},
+    ])
+    assert agg["total"] == 6 and agg["done"] == 3 and agg["waived"] == 1
+    assert agg["pct_done"] == 60

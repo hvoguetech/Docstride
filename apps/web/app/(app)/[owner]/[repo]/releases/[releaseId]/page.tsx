@@ -1067,7 +1067,7 @@ export default function ReleaseDetailPage() {
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg">Requirements Coverage</CardTitle>
-                <CardDescription>Clauses enforced by a passing, merged test across this release&apos;s specs</CardDescription>
+                <CardDescription>Acceptance criteria met with their implementing work merged, across this release&apos;s specs</CardDescription>
               </CardHeader>
               <CardContent>
                 <ReleaseCoverageCard owner={owner} repo={repo} releaseId={releaseId} />

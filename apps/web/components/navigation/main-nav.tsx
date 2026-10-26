@@ -23,7 +23,6 @@ import {
   MessageSquare,
   Activity,
   ShieldCheck,
-  Repeat,
   BookOpen,
   CircleDot,
   Users,
@@ -140,23 +139,8 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       href: `/${owner}/${repo}/milestones`,
       icon: Target
     },
-    {
-      title: 'Runs',
-      href: `/${owner}/${repo}/runs`,
-      icon: Activity
-    },
     // 'Governance' moved into the workspace nav — governance is workspace-scoped now (proposals/decisions
     // per workspace, atlas #644). The repo /governance URL still resolves for repo-scoped directions.
-    {
-      title: 'CI',
-      href: `/${owner}/${repo}/ci`,
-      icon: ShieldCheck
-    },
-    {
-      title: 'Rework',
-      href: `/${owner}/${repo}/rework`,
-      icon: Repeat
-    },
     {
       title: 'Automations',
       href: `/${owner}/${repo}/automations`,

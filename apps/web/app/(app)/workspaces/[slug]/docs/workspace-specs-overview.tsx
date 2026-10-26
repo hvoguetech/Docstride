@@ -2,7 +2,7 @@
 
 /**
  * Workspace Specs overview — the portfolio rollup across EVERY project in the workspace (plus
- * repo-less specs), mirroring the per-repo Specs board's columns (readiness · AC coverage · enforced
+ * repo-less specs), mirroring the per-repo Specs board's columns (readiness · AC coverage · done
  * · quality · updated) with a Project column. This is the workspace-level home for the view the
  * per-repo Specs tab used to provide. Read-only; data from GET /workspaces/{slug}/specs-overview.
  */
@@ -20,7 +20,7 @@ interface SpecRow {
   is_locked: boolean;
   ac_met: number;
   ac_total: number;
-  pct_enforced: number | null;
+  pct_done: number | null;
   quality_aggregate: number | null;
   updated_at: string | null;
   repository_id: string | null;
@@ -52,11 +52,11 @@ function ACBar({ met, total }: { met: number; total: number }) {
   );
 }
 
-function EnforcedBadge({ pct }: { pct: number | null }) {
+function DoneBadge({ pct }: { pct: number | null }) {
   if (pct == null) return <span className="text-xs text-muted-foreground/60">—</span>;
   const color = pct >= 75 ? '#10B981' : pct >= 40 ? '#F59E0B' : '#EF4444';
   return (
-    <Badge variant="outline" className="text-[11px] tabular-nums" style={{ borderColor: color, color }} title="Requirements enforced: passing test with teeth, merged to trunk">
+    <Badge variant="outline" className="text-[11px] tabular-nums" style={{ borderColor: color, color }} title="Requirements done: acceptance criterion met, implementing work merged">
       {pct}%
     </Badge>
   );
@@ -108,7 +108,7 @@ export function WorkspaceSpecsOverview({ slug }: { slug: string }) {
           <TableHead>Project</TableHead>
           <TableHead>Readiness</TableHead>
           <TableHead>AC coverage</TableHead>
-          <TableHead>Enforced</TableHead>
+          <TableHead>Done</TableHead>
           <TableHead>Quality</TableHead>
           <TableHead>Updated</TableHead>
         </TableRow>
@@ -133,7 +133,7 @@ export function WorkspaceSpecsOverview({ slug }: { slug: string }) {
                 </Badge>
               </TableCell>
               <TableCell><ACBar met={s.ac_met} total={s.ac_total} /></TableCell>
-              <TableCell><EnforcedBadge pct={s.pct_enforced} /></TableCell>
+              <TableCell><DoneBadge pct={s.pct_done} /></TableCell>
               <TableCell><QualityBadge score={s.quality_aggregate} /></TableCell>
               <TableCell className="text-xs text-muted-foreground">
                 {s.updated_at ? new Date(s.updated_at).toLocaleDateString() : '—'}

@@ -200,10 +200,8 @@ from .api.proposals import router as proposals_router
 from .api.decisions import router as decisions_router
 from .api.activity import router as activity_router
 from .api.telemetry import router as telemetry_router
-from .api.rework import router as rework_router
 from .api.fleet import router as fleet_router
 from .api.artifacts import router as artifacts_router, public_router as artifacts_public_router
-from .api.ci import ci_router, ci_admin_router
 from .api.support import connectors_router, support_router, me_support_router
 from .api.slack import slack_ws_router, slack_oauth_router
 from .api.github import (
@@ -301,7 +299,6 @@ app.include_router(graph_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{
 app.include_router(sync_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/sync", tags=["sync"])
 app.include_router(sync_repo_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/sync", tags=["sync"])
 app.include_router(sync_webhook_router, prefix=f"{settings.API_V1_STR}/sync/webhook", tags=["sync"])
-app.include_router(rework_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/rework", tags=["rework"])
 # run_analysis is a SECOND router on the /runs prefix (nhi.10 deep-debugging). It is
 # registered BEFORE runs_router so its static path GET /runs/diff matches ahead of
 # runs_router's GET /runs/{run_id} (which would otherwise capture "diff" as a run id).
@@ -314,8 +311,6 @@ app.include_router(telemetry_router, prefix=f"{settings.API_V1_STR}/telemetry", 
 app.include_router(fleet_router, prefix=f"{settings.API_V1_STR}/fleet", tags=["fleet"])
 app.include_router(activity_router, prefix=f"{settings.API_V1_STR}/activity", tags=["activity"])
 # CI/CD quality gates (c6g.3): flat HMAC-authenticated ingest + repo-scoped admin.
-app.include_router(ci_router, prefix=f"{settings.API_V1_STR}/ci", tags=["ci"])
-app.include_router(ci_admin_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/ci", tags=["ci"])
 # Customer-support: inbound webhooks stay global (token-routed); the support console
 # + portal are scoped under a workspace.
 app.include_router(connectors_router, prefix=f"{settings.API_V1_STR}/connectors", tags=["connectors"])

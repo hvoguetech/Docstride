@@ -1229,7 +1229,7 @@ async def workspace_specs_overview(
 ):
     """Workspace-wide spec rollup — one row per active spec across ALL the workspace's projects PLUS
     the repo-less workspace specs — with the same governed columns as the repo Specs board
-    (readiness · AC coverage · enforced · quality · updated) plus owner/repo so each row links to its
+    (readiness · AC coverage · done · quality · updated) plus owner/repo so each row links to its
     doc. This is what lets the workspace Documents page carry the portfolio view the per-repo Specs
     tab used to provide."""
     from ..models.document import SpecSection, AcceptanceCriterion, ACStatus, ContextStatus
@@ -1292,15 +1292,15 @@ async def workspace_specs_overview(
             q_sum[did] = q_sum.get(did, 0) + score
             q_cnt[did] = q_cnt.get(did, 0) + 1
 
-    # Enforcement % is computed per-repo; merge across projects (repo-less specs → None).
-    pct_enforced: dict = {}
+    # Coverage % is computed per-repo; merge across projects (repo-less specs → None).
+    pct_done: dict = {}
     by_repo: dict = {}
     for d in docs:
         if d.repository_id is not None:
             by_repo.setdefault(d.repository_id, []).append(d)
     for rid, rdocs in by_repo.items():
         try:
-            pct_enforced.update(requirements_coverage.pct_enforced_by_document(db, rid, rdocs))
+            pct_done.update(requirements_coverage.pct_done_by_document(db, rid, rdocs))
         except Exception:  # best-effort — one repo's coverage hiccup shouldn't blank the board
             pass
 
@@ -1314,7 +1314,7 @@ async def workspace_specs_overview(
             "is_locked": bool(d.is_locked),
             "ac_met": ac_met.get(d.id, 0),
             "ac_total": ac_total.get(d.id, 0),
-            "pct_enforced": pct_enforced.get(str(d.id)),
+            "pct_done": pct_done.get(str(d.id)),
             "quality_aggregate": round(q_sum[d.id] / cnt) if cnt else None,
             "updated_at": d.updated_at.isoformat() if d.updated_at else None,
             "repository_id": str(d.repository_id) if d.repository_id else None,

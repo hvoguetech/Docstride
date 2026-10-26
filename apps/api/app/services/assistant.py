@@ -33,9 +33,9 @@ SYSTEM = (
 
 # Human labels for the repo tabs (keep in sync with the web AssistantPane).
 TAB_LABELS = {
-    "issues": "Issues", "runs": "Runs", "notes": "Notes", "board": "Board", "ci": "CI",
+    "issues": "Issues", "notes": "Notes", "board": "Board",
     "releases": "Releases", "automations": "Automations", "docs": "Documents",
-    "rework": "Rework", "directions": "Directions", "groups": "Groups",
+    "directions": "Directions", "groups": "Groups",
     "settings": "Settings", "specs": "Specs",
 }
 

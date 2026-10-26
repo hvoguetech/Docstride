@@ -10,8 +10,8 @@ import { cn } from '@/lib/utils';
 // Human label for the tab the user is on, derived from the URL. Keep in sync with the repo
 // nav tabs (and the backend assistant.TAB_LABELS).
 const TAB_LABELS: Record<string, string> = {
-  issues: 'Issues', runs: 'Runs', notes: 'Notes', board: 'Board', ci: 'CI',
-  releases: 'Releases', automations: 'Automations', docs: 'Documents', rework: 'Rework',
+  issues: 'Issues', notes: 'Notes', board: 'Board',
+  releases: 'Releases', automations: 'Automations', docs: 'Documents',
   directions: 'Directions', groups: 'Groups', settings: 'Settings', specs: 'Specs',
 };
 

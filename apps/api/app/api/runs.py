@@ -726,28 +726,6 @@ async def get_run(
     return _run_summary(db, run)
 
 
-@router.get("/{run_id}/decisions")
-async def run_decisions(
-    run_id: str,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user_or_api_key),
-):
-    """The decisions captured in this run — the options an agent surfaced + the choice made —
-    for the run inspector's Decisions panel. Run-access-scoped (same guard as the timeline)."""
-    run = db.query(AgentRun).filter(AgentRun.id == run_id).first()
-    if not run:
-        raise HTTPException(status_code=404, detail="Run not found")
-    _require_run_access(db, run, current_user)
-    from ..schemas.decision import DecisionResponse
-    rows = (
-        db.query(Decision)
-        .filter(Decision.run_id == run.id)
-        .order_by(Decision.decided_at.asc().nullslast(), Decision.created_at.asc())
-        .all()
-    )
-    return [DecisionResponse.model_validate(r) for r in rows]
-
-
 @router.get("/{run_id}/stream")
 async def stream_run(
     run_id: str,

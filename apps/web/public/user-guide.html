@@ -234,7 +234,7 @@
     </ul>
 
     <h3>Project tabs (in order)</h3>
-    <p><strong>Specs → Spec Board → Issues → Board → Releases → Agent → Runs → CI → Rework → Settings</strong></p>
+    <p><strong>Specs → Spec Board → Issues → Board → Releases → Agent → Settings</strong></p>
     <ul>
       <li><strong>Specs</strong> — the document tree: create/upload specs &amp; docs, assign
         categories, mark templates, filter by category/type. The default landing tab
@@ -244,8 +244,7 @@
       <li><strong>Issues / Board</strong> — issue list and kanban (issues carry a colored
         <strong>type</strong> badge; epics read as purple).</li>
       <li><strong>Releases</strong> — plan releases, attach issues and build artifacts.</li>
-      <li><strong>Agent / Runs</strong> — trigger and observe agent runs and their traces.</li>
-      <li><strong>CI / Rework</strong> — CI results and the rework (attempt/hotspot) feedback loop.</li>
+      <li><strong>Agent</strong> — trigger agent work; watch live runs and their traces in <strong>Fleet</strong>.</li>
     </ul>
 
     <h3>Workspace tabs</h3>
@@ -494,7 +493,7 @@ npx . init --offline --global      # ~/.claude · omit --global for ./.claude ·
     <p>Beyond agents running in the managed sandbox (§6), you can capture your <strong>own local
       Claude Code sessions</strong> as <strong>runs</strong> — every tool call, the transcript,
       tokens/cost, and <strong>the directions you give the agent</strong> — visible in a project's
-      <strong>Runs</strong> tab and the <strong>Fleet</strong> view. Capture is <strong>opt-in</strong>
+      <strong>Fleet</strong> view. Capture is <strong>opt-in</strong>
       and installed by one script — the hook stays <strong>inert until you set the client-side env
       vars</strong>, so it's safe to commit.</p>
 
@@ -531,7 +530,7 @@ npx . init --offline --global      # ~/.claude · omit --global for ./.claude ·
     <p>Export <code>CLAUDE_TRACE_OWNER</code> / <code>CLAUDE_TRACE_REPO</code> (and optionally
       <code>CLAUDE_TRACE_ISSUE</code>) — or the project's <code>.mcp.json</code> owner/repo are used —
       so every event attributes its run to the repo (and issue) at ingest, no separate claim needed.
-      The <strong>Runs</strong> timeline reconstructs the full session; your directions are classified
+      <strong>Fleet</strong> reconstructs the full session; your directions are classified
       into <strong>opening ask</strong> vs mid-run <strong>course-corrections</strong> vs
       <strong>interrupts</strong>.</p>
 

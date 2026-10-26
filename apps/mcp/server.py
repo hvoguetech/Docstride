@@ -556,7 +556,7 @@ def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
 def report_blocker(issue_number: int, reason: str, owner: str = "", repo: str = "") -> Any:
     """Report that the spec is inadequate to implement. Reverts each in-flight linked
     spec to needs_rework, unlocks it for the PM, releases your claim, and records the
-    reason so it appears in rework diagnostics."""
+    reason on the spec's review history."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/report-blocker",
                     params={"issue_number": issue_number}, json={"reason": reason})

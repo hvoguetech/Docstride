@@ -599,7 +599,7 @@ async def report_blocker(
 
     Legacy endpoint. If the blocker maps to a spec-linked issue, it now performs the
     SAME full rework reversal as /agent/report-blocker (readiness -> needs_rework, spec
-    unlock, claim release, durable CHANGES_REQUESTED review that feeds rework diagnostics)
+    unlock, claim release, durable CHANGES_REQUESTED review on the spec)
     instead of silently marking the bead blocked. Non-spec or un-reroutable beads fall
     back to the lenient mark-blocked behavior."""
     repository = _get_repository_or_404(owner, repo, db, current_user)

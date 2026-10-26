@@ -191,11 +191,6 @@ export default function TelemetryAnalyticsPage() {
             <span className="font-mono text-muted-foreground">{lbl || val}</span>
             <X className="h-3 w-3" />
           </button>
-          {dim === 'repository' && lbl && (
-            <Link href={`/${lbl}/runs`} className="text-xs text-primary hover:underline">
-              View matching runs →
-            </Link>
-          )}
         </div>
       )}
 

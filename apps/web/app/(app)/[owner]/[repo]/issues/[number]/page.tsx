@@ -1135,12 +1135,7 @@ export default function IssuePage() {
                           <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
                         )}
                         {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
-                          <Link
-                            href={`/${owner}/${repo}/runs/${event.runId}`}
-                            className="text-primary hover:underline inline-flex items-center gap-1"
-                          >
-                            <code className="text-[11px]">{event.runId.slice(0, 8)}</code>
-                          </Link>
+                          <code className="text-[11px]" title={`Agent run ${event.runId}`}>{event.runId.slice(0, 8)}</code>
                         )}
                       </div>
                       <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
@@ -2041,7 +2036,7 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
     title: p.title,
     state: p.state,
     html_url: p.github_pr_url,
-    ci_status: p.ci_status,  // CI quality-gate status (c6g.8), populated by /api/ci/runs ingest
+    ci_status: p.ci_status,  // GitHub workflow status for the PR (from the workflow_run webhook)
   });
 
   // Fetch the issue's linked PRs on load.

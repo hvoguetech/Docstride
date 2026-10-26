@@ -81,54 +81,6 @@ def test_check_stale_pg_false_without_captured_revision(db, repo, make_issue):
     assert spec_tx.check_stale_pg(db, issue)["stale"] is False
 
 
-def test_spec_churn_diffs_captured_revisions(
-    client, db, repo, owner, make_issue, make_spec_doc, link_issue_doc, agent_user
-):
-    issue = make_issue(external_ref="bd-churn")
-    doc = make_spec_doc()
-    link_issue_doc(issue, doc)
-
-    run1 = run_lifecycle.open_run(db, session_id="p4-r1", agent_user_id=agent_user.id)
-    run_lifecycle.bind_bead(db, run1, issue=issue)  # captures rev1
-    db.flush()
-    _advance_doc(db, doc, owner, content_text="brand new spec body")
-    run2 = run_lifecycle.open_run(db, session_id="p4-r2", agent_user_id=agent_user.id)
-    run_lifecycle.bind_bead(db, run2, issue=issue)  # captures rev2
-    db.flush()
-
-    url = (
-        f"/api/v1/repos/{repo.owner.username}/{repo.name}/rework/{issue.number}"
-        f"/spec-churn?from_run={run1.id}&to_run={run2.id}"
-    )
-    resp = client.get(url)
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["available"] is True
-    assert body["from_revision"] != body["to_revision"]
-    assert body["changes"] and body["changes"][0]["field"] == "content_text"
-    assert "brand new spec body" in body["changes"][0]["diff"]
-
-
-def test_spec_churn_unavailable_without_revision(
-    client, db, repo, make_issue, agent_user
-):
-    """A run that bound an issue with no linked spec captured no revision -> available:false."""
-    issue = make_issue(external_ref="bd-norev")
-    run1 = run_lifecycle.open_run(db, session_id="p4-n1", agent_user_id=agent_user.id)
-    run_lifecycle.bind_bead(db, run1, issue=issue)  # no linked doc -> spec_revision_id None
-    run2 = run_lifecycle.open_run(db, session_id="p4-n2", agent_user_id=agent_user.id)
-    run_lifecycle.bind_bead(db, run2, issue=issue)
-    db.flush()
-
-    url = (
-        f"/api/v1/repos/{repo.owner.username}/{repo.name}/rework/{issue.number}"
-        f"/spec-churn?from_run={run1.id}&to_run={run2.id}"
-    )
-    resp = client.get(url)
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["available"] is False
-
-
 def test_close_route_blocks_on_real_staleness(
     client, db, repo, owner, make_issue, make_spec_doc, link_issue_doc, make_section, make_ac, agent_user
 ):

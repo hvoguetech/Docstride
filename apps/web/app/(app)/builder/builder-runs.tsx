@@ -10,8 +10,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
-import { RunStatusBadge } from '../[owner]/[repo]/runs/run-helpers';
-import type { Run, RunsResponse, RunEvent, RunEventsResponse } from '../[owner]/[repo]/runs/types';
+import { RunStatusBadge } from '@/components/runs/run-helpers';
+import type { Run, RunsResponse, RunEvent, RunEventsResponse } from '@/components/runs/types';
 import { Activity, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
 
 const TERMINAL = new Set(['completed', 'failed', 'aborted', 'cancelled', 'error']);

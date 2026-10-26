@@ -141,7 +141,7 @@ export function PreviewPane({ owner, repo, documentId, prompt }: {
           <div className="py-10 text-center space-y-2">
             {fellBack && <p className="text-xs text-amber-600">Interactive isn’t configured — ran autonomously.</p>}
             <p className="text-sm">Autonomous run started (isolated, E2B).</p>
-            <Link className="underline text-sm" href={`/${owner}/${repo}/runs/${result.run_id}`}>Open the run →</Link>
+            <Link className="underline text-sm" href="/fleet">Watch it in Fleet →</Link>
           </div>
         )}
         {prUrl && (

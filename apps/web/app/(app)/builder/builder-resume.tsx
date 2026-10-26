@@ -316,7 +316,7 @@ export function BuilderResume({
 
               {msg && (
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                  {msg} <Link href={`/${owner}/${repo}/runs`} className="underline">View runs</Link>
+                  {msg} <Link href="/fleet" className="underline">Watch in Fleet</Link>
                 </p>
               )}
               {error && <p className="text-xs text-red-600">{error}</p>}

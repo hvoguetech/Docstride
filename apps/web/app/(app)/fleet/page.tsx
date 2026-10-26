@@ -7,15 +7,14 @@ import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { buildEventTree, type RunEvent, type RunEventsResponse } from '../[owner]/[repo]/runs/types';
-import { EventStep } from '../[owner]/[repo]/runs/event-step';
+import { buildEventTree, type RunEvent, type RunEventsResponse } from '@/components/runs/types';
+import { EventStep } from '@/components/runs/event-step';
 import {
   Activity,
   AlertTriangle,
   Bot,
   Clock,
   Cpu,
-  ExternalLink,
   FileText,
   Loader2,
   Lock,
@@ -135,10 +134,6 @@ function AgentRow({
     parts && run.issue_number != null
       ? `/${parts.owner}/${parts.repo}/issues/${run.issue_number}`
       : null;
-  const runHref =
-    parts != null
-      ? `/${parts.owner}/${parts.repo}/runs/${run.run_id}`
-      : null;
 
   return (
     <Card className={run.stuck ? 'border-red-300 dark:border-red-800' : waiting ? 'border-blue-300 dark:border-blue-800' : idle ? 'border-amber-300 dark:border-amber-800' : undefined}>
@@ -239,14 +234,6 @@ function AgentRow({
 
         {/* Actions */}
         <div className="flex shrink-0 items-center gap-2">
-          {runHref && (
-            <Button variant="ghost" size="sm" className="gap-1.5" asChild>
-              <Link href={runHref}>
-                <ExternalLink className="h-3.5 w-3.5" />
-                Inspect
-              </Link>
-            </Button>
-          )}
           {run.stuck && (
             <Button
               variant="destructive"

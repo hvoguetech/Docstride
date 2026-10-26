@@ -1737,8 +1737,8 @@ export function SpecStudioChat({
           <Link className="underline" href={`/${launch.owner}/${launch.repo}/docs/${launch.document_id}`}>
             <FileText className="h-3.5 w-3.5 inline mr-1" />Open spec
           </Link>
-          <Link className="underline" href={`/${launch.owner}/${launch.repo}/runs/${launch.run_id}`}>
-            Open run
+          <Link className="underline" href="/fleet">
+            Watch in Fleet
           </Link>
         </div>
       </div>
