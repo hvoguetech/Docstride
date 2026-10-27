@@ -17,6 +17,7 @@ from ..models.document_lifecycle import (
     DEFAULT_LABELS, DEFAULT_STAGES, PHASE_READINESS, PHASES, READINESS_PHASE,
     DocumentStage, DocumentVersionLabel, VersionLabel,
 )
+from ..core.actors import acts_as_agent
 from . import activity_log
 
 _KEY = re.compile(r"[^a-z0-9]+")
@@ -40,7 +41,7 @@ def doc_workspace_id(db: Session, doc: Document):
 
 
 def _is_agent(user) -> bool:
-    return getattr(user, "user_type", "human") == "agent"
+    return acts_as_agent(user)
 
 
 # ── version labels ─────────────────────────────────────────────────────────────

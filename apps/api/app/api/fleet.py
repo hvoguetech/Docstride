@@ -338,6 +338,10 @@ async def force_release_lock(
     if not repository:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Repository not found")
 
+    # Freeing someone else's claim reassigns responsibility: a person signed in, not an agent/key.
+    from ..core.actors import require_human
+    require_human(current_user, "Force-releasing a claim")
+
     # RBAC: only owner or admin can force-release — roles keyed by the workspace slug.
     workspace = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
     workspace_slug = workspace.slug if workspace else None

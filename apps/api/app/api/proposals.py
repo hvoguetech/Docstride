@@ -31,6 +31,7 @@ from ..models.workspace import Workspace
 from ..models.proposal import Proposal, PROPOSAL_KINDS, PROPOSAL_STATUSES
 from ..schemas.proposal import ProposalCreate, ProposalDecision, ProposalResponse
 from ..services.proposal_apply import apply_accepted_proposal
+from ..core.actors import acts_as_agent
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def _accessible_workspace_ids(db: Session, user: User) -> set:
 
 
 def _require_human(u: User) -> None:
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accountability action: only a human can decide a proposal",

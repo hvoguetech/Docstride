@@ -20,6 +20,7 @@ from ..models.run_lesson import RunLesson, LESSON_STATUSES
 from ..models.skill import Skill
 from ..models.user import User
 from ..services import reflect_engine  # noqa: F401 — registers ReflectionEngine on the port (API side)
+from ..core.actors import acts_as_agent
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -53,7 +54,7 @@ def _to_response(l: RunLesson) -> LessonResponse:
 
 
 def _require_human(u: User) -> None:
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can review lessons")
 

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 
 from ..core import doc_access
 from ..rbac.enforcer import get_user_roles
+from ..core.actors import acts_as_agent
 
 # ── capability vocabulary (grouped by tier) ─────────────────────────────────────────────────────
 READ = {"view", "query", "comment"}
@@ -39,7 +40,7 @@ def readiness_str(document) -> str:
 
 
 def _is_agent(user) -> bool:
-    return getattr(user, "user_type", "human") == "agent"
+    return acts_as_agent(user)
 
 
 def capabilities_from(*, role, is_human: bool, readiness: str, locked: bool,

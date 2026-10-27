@@ -204,18 +204,47 @@ def _repo_id(owner: str, repo: str) -> Any:
 
 @mcp.tool()
 def list_ready_work(owner: str = "", repo: str = "", release: str = "",
-                    priority: str = "", type: str = "") -> Any:
-    """List work items ready to be claimed — no unmet blockers, priority-ordered.
+                    priority: str = "", type: str = "",
+                    include_claimed: bool = False, include_unready: bool = False) -> Any:
+    """List work you can claim now — no unmet blockers, priority-ordered.
+
+    By default it leaves out issues someone else has claimed and issues whose linked spec isn't
+    approved + locked (claim_issue would refuse them). Your own claims are listed with
+    claimed_by_you=true.
 
     Optional filters so an orchestrator targets the right slice:
       release  — scope to a release by NAME (drains that release, the planning unit)
       priority — critical | high | normal | low
       type     — task | bug | feature | epic | chore
+      include_claimed — also list issues claimed by others (orchestrators)
+      include_unready — also list issues whose spec isn't approved yet (planners)
     """
     o, r = _repo(owner, repo)
     params = {k: v for k, v in
               {"release": release, "priority": priority, "type": type}.items() if v}
+    if include_claimed:
+        params["include_claimed"] = "true"
+    if include_unready:
+        params["include_unready"] = "true"
     return _request("GET", f"/repos/{o}/{r}/tasks/queue", params=params or None)
+
+
+@mcp.tool()
+def release_claim(issue_number: int, reason: str = "", owner: str = "", repo: str = "") -> Any:
+    """Give up your claim on an issue so another agent can take it (e.g. you're stopping, or it's
+    not something you can do). Frees the lock and puts in-progress work back to open. Say why in
+    `reason` — it's logged on the issue."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/release",
+                    json={"issue_number": issue_number, "reason": reason or None})
+
+
+@mcp.tool()
+def list_my_claims(owner: str = "", repo: str = "") -> Any:
+    """Issues you currently have claimed in this repo, with how long you've held each and the
+    state of your run on it — use it to resume your work or release what you won't finish."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/agent/claims")
 
 
 @mcp.tool()
@@ -388,9 +417,13 @@ def promote_direction(text: str, title: str = "", scope: str = "repo",
 @mcp.tool()
 def list_documents(q: str = "", folder_id: str = "", type: str = "",
                    category: str = "", is_template: Optional[bool] = None,
+                   include_workspace: bool = True,
                    owner: str = "", repo: str = "") -> Any:
-    """List documents in the repo (id + title + metadata, no body). Use to discover
-    documents to read in full with get_document — e.g. specs/PRDs linked to your issue.
+    """List documents you can read: the repo's own plus its workspace's documents (each has
+    `scope`: "repo" or "workspace"; pass include_workspace=False for repo docs only). Returns
+    id + title + metadata, no body. Use to discover documents to read in full with
+    get_document — e.g. specs/PRDs linked to your issue. Workspace documents work with every
+    document tool (get/update/draft/publish/labels/stage/references) through this repo.
 
     Filter by `category` (slug or name, e.g. 'product-spec' / 'Design Doc' — see
     list_document_categories) and/or `is_template` (True for reusable templates only,
@@ -407,6 +440,8 @@ def list_documents(q: str = "", folder_id: str = "", type: str = "",
         params["category"] = category
     if is_template is not None:
         params["is_template"] = is_template
+    if include_workspace:
+        params["include_workspace"] = "true"
     return _request("GET", f"/repos/{o}/{r}/documents", params=params)
 
 
@@ -495,12 +530,40 @@ def get_skill(slug: str, owner: str = "", repo: str = "") -> Any:
 
 
 @mcp.tool()
-def get_document(doc_id: str, owner: str = "", repo: str = "") -> Any:
+def get_document(doc_id: str, revision_number: Optional[int] = None,
+                 owner: str = "", repo: str = "") -> Any:
     """Fetch a full document by id, including its current revision content (the raw
     text/markdown). Use to read a linked spec/PRD in full when the budgeted context
-    window from get_issue_context is not enough for implementation."""
+    window from get_issue_context is not enough for implementation.
+
+    Pass `revision_number` to read that exact published version instead of the live one —
+    e.g. the version your issue is pinned to (get_issue_context → linked_specs[].pinned_revision)."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}")
+    params = {"revision_number": revision_number} if revision_number is not None else None
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}", params=params)
+
+
+@mcp.tool()
+def list_document_revisions(doc_id: str, limit: int = 20, owner: str = "", repo: str = "") -> Any:
+    """A document's published versions, newest first: number, summary, author, when, version
+    labels (dev/qa/production…) and which one is live. No content — read one with
+    get_document(revision_number=…) or compare two with diff_document_revisions."""
+    o, r = _repo(owner, repo)
+    revs = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/revisions")
+    if isinstance(revs, list):
+        revs = [x for x in revs if not (isinstance(x, dict) and x.get("is_draft"))][:max(1, limit)]
+    return revs
+
+
+@mcp.tool()
+def diff_document_revisions(doc_id: str, from_revision: int, to_revision: int,
+                            owner: str = "", repo: str = "") -> Any:
+    """What changed between two published versions of a document: a section summary
+    (added / removed / modified headings) plus a unified text diff (cut at a size limit —
+    `truncated` tells you). Use it when get_issue_context reports spec_drift."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/revisions/diff",
+                    params={"from_revision": from_revision, "to_revision": to_revision})
 
 
 @mcp.tool()
@@ -714,7 +777,7 @@ def update_issue(issue_number: int, state: str = "", priority: str = "",
     - state: 'open' | 'closed' (the only two states). Closing is gated (acceptance criteria, and an
       agent must hold the issue lock) — prefer close_work. Board progress (in progress, blocked,
       dev done) moves via claim_issue, report_blocker and mark_dev_done, not state.
-    - priority: urgent | high | normal | low. type: task | bug | feature | epic | chore | ticket.
+    - priority: critical | high | normal | low ('urgent' is accepted as critical). type: task | bug | feature | epic | chore | ticket.
     - labels REPLACES the label set; add_labels / remove_labels adjust it. assignees REPLACES the
       assignees (usernames). milestone (title), release (name), groups (names or paths).
     - expected_version: optimistic concurrency — refused (409) if the issue changed meanwhile.
@@ -935,7 +998,7 @@ def create_task(
     """Create a new task/issue — e.g. a bug, sub-task, or decomposed work item discovered
     while implementing. The created issue is recorded as agent-created (created_via='agent').
 
-    priority: 0=urgent, 1=high, 2=normal, 3=low, 4=backlog.
+    priority: 0=critical, 1=high, 2=normal, 3=low, 4=backlog (low).
     task_type: task | bug | feature | epic | chore | ticket.
     parent_task_id: parent issue (number, ref or id). spec_id: a document to bind as the issue's
     PRIMARY spec (its acceptance criteria gate closing).

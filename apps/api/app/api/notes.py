@@ -25,6 +25,7 @@ from ..models.issue import Issue, IssueState, IssuePriority
 from ..schemas.note import NoteCreate, NoteUpdate
 from ..services import activity_log, chunking, context_taxonomy, document_categories
 from ..services.event_bus import event_bus
+from ..core.actors import acts_as_agent
 
 router = APIRouter()  # mounted at /repos/{owner}/{repo}/notes
 
@@ -370,7 +371,7 @@ async def _promote_to_issue(note: Note, repository: Repository, db: Session, cur
 
     from ..services.issue_numbering import allocate_issue_number
     next_number = allocate_issue_number(db, repository.id)
-    is_agent = getattr(current_user, "user_type", "human") == "agent"
+    is_agent = acts_as_agent(current_user)
     issue = Issue(
         repository_id=repository.id,
         number=next_number,

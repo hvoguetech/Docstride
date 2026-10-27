@@ -1,9 +1,9 @@
 {
-  "//": "Per-project GPM agent config. Copy to .mcp.json and fill in the values for THIS",
+  "//": "Per-project Atlas (ros) agent config. Copy to .mcp.json and fill in the values for THIS",
   "//2": "project. Each project carries its own owner/repo (and key) — the shared hosted",
   "//3": "MCP reads X-GPM-Owner/X-GPM-Repo per request, so one server serves every project.",
   "mcpServers": {
-    "gpm": {
+    "ros": {
       "type": "http",
       "url": "https://mcp-production-7a10.up.railway.app/mcp",
       "headers": {

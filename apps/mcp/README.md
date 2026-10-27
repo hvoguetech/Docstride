@@ -17,11 +17,12 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `assemble_context` | `POST /context/assemble` | budgeted, trust-ranked retrieval for a free-text query |
 | `claim_issue` | `POST /agent/claim-issue` | claim work (claim gate + spec lock) |
 | `update_acceptance_criterion` | `POST /agent/update-ac-status` | mark an AC met/waived with evidence |
-| `pre_close_check` | `GET /agent/pre-close-check` | staleness / lock / AC check before closing |
 | `close_work` | `POST /tasks/{id}/close` | close (AC close gate; advances readiness to done) |
-| `report_blocker` | `POST /agent/report-blocker` | bounce an inadequate spec to needs_rework |
+| `report_blocker` | `POST /agent/report-blocker` | mark the issue blocked with a reason (a bad spec bounces to needs_rework) |
+| `release_claim` | `POST /agent/release` | give up your claim so another agent can take it |
+| `list_my_claims` | `GET /agent/claims` | the issues you hold, with lock age and run state |
+| `list_document_revisions` / `diff_document_revisions` | `GET /documents/{id}/revisions[/diff]` | a doc's versions; what changed between two |
 | `update_section_status` | `PATCH /agent/sections/{id}/status` | set a section's implementation status |
-| `get_section_locks` | `GET /agent/section-locks` | who holds which section lock |
 | `attach_artifact` | `POST .../{issues\|releases}/.../assets` → PUT → `/complete` | upload a file artifact (build/log/binary/archive) to an issue or release; optional public link |
 | `create_document` | `POST /documents` | create/upload a knowledge or spec document (text/markdown) |
 | `request_document_review` | `POST /documents/{id}/request-review` | route a doc into specific people's review queues (the handoff step) |
@@ -29,8 +30,19 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `list_document_reviewers` | `GET /documents/{id}/reviews` | who a doc is routed to + each reviewer's decision + rollup status |
 | `submit_document_review` | `POST /documents/{id}/reviews` | the calling reviewer records approved / changes_requested |
 
-> Note: this table lists the headline tools; the server currently defines ~78 tools in total
-> (work loop, context, graph substrate, specs/docs, governance, releases, runs). See `server.py`.
+> This table lists the headline tools. Every tool the server defines is listed below
+> (kept in sync with `server.py` by `apps/api/tests/test_mcp_readme_tools.py`).
+
+**Human-only actions** (approve a spec, waive an acceptance criterion, move a protected version
+label, supersede, ship a release, decide a proposal) are refused for agents **and for any
+request made with an API key** — even a key minted on a person's account. People do those in the
+Atlas web app.
+
+### All tools
+
+<!-- tools:start -->
+`add_comment`, `add_dependency`, `add_document_reference`, `advance_approval_run`, `answer_approval_question`, `ask_approval_question`, `assemble_context`, `attach_artifact`, `attach_issue_to_milestone`, `attach_issue_to_release`, `check_issue_transition`, `claim_issue`, `close_run`, `close_work`, `create_acceptance_criterion`, `create_document`, `create_folder`, `create_milestone`, `create_note`, `create_proposal`, `create_release`, `create_spec_section`, `create_task`, `decide_proposal`, `delete_acceptance_criterion`, `delete_spec_section`, `diff_document_revisions`, `discard_document_draft`, `extract_spec_sections_from_body`, `find_similar_issues`, `get_approval_run`, `get_document`, `get_document_at_label`, `get_document_template`, `get_issue`, `get_issue_context`, `get_issue_lifecycle`, `get_issue_links`, `get_milestone_rollup`, `get_note`, `get_prior_directions`, `get_skill`, `graph_ask`, `graph_conflict_resolve`, `graph_conflicts`, `graph_coverage`, `graph_dedup`, `graph_dedup_merge`, `graph_freshness`, `graph_hotspots`, `graph_impact`, `heartbeat_run`, `link_commit`, `link_document_to_issue`, `link_issues`, `link_pull_request`, `list_approval_runs`, `list_document_categories`, `list_document_references`, `list_document_reviewers`, `list_document_revisions`, `list_documents`, `list_folders`, `list_issue_comments`, `list_issue_documents`, `list_issues`, `list_my_claims`, `list_notes`, `list_proposals`, `list_ready_work`, `list_releases`, `list_repo_members`, `list_review_queue`, `list_skills`, `mark_dev_done`, `move_document`, `open_run`, `promote_direction`, `promote_note`, `publish_document_draft`, `query_project_data`, `reindex_code`, `reject_approval_run`, `release_claim`, `remove_document_reference`, `remove_version_label`, `report_blocker`, `request_document_review`, `resume_spec_editing`, `save_carryover`, `search_code`, `set_document_stage`, `set_parent`, `set_primary_spec`, `set_version_label`, `submit_document_review`, `submit_spec_for_review`, `unlink_document_from_issue`, `update_acceptance_criterion`, `update_acceptance_criterion_text`, `update_document`, `update_issue`, `update_section_status`, `update_spec_section`
+<!-- tools:end -->
 
 ## Setup
 
@@ -38,8 +50,10 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 pip install -r apps/mcp/requirements.txt
 ```
 
-Generate an agent API key (one-time): `POST /api/v1/repos/{owner}/{repo}/tasks/api-key`
-→ a `gpc_...` token.
+Give each agent its own key: in Atlas, **Workspace settings → Agents → (agent) → Mint key**
+(`POST /api/v1/workspaces/{slug}/agents/{key}/mint-key`) — a `gpc_...` token scoped to that
+agent's role and tools. A personal key (`POST /api/v1/auth/api-key`) also works for agent
+actions, but can never perform human-only ones.
 
 ## Configuration (env)
 
@@ -96,5 +110,7 @@ and response/error handling.
 ## Typical loop
 
 `list_ready_work` → `get_issue_context(n)` → `claim_issue(n)` → implement →
-`update_acceptance_criterion(...)` per AC (with evidence) → `pre_close_check` →
-`close_work`. If the spec is wrong: `report_blocker(n, reason)`.
+`update_acceptance_criterion(...)` per AC (with evidence) → `link_pull_request` →
+`mark_dev_done` (a human reviews and closes). Blocked: `report_blocker(n, reason)`. Stopping
+early: `release_claim(n, reason)`. If `get_issue_context` reports `spec_drift`, read your pinned
+version (`get_document(revision_number=…)`) and ask a human before using the newer one.

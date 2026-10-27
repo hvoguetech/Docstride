@@ -57,6 +57,7 @@ from ..models.document import (
 )
 from ..models.user import User
 from ..services import doc_enhancements as de
+from ..core.actors import acts_as_agent
 
 repo_router = APIRouter()
 ws_router = APIRouter()
@@ -200,7 +201,7 @@ def _require_author(eh: DocumentEnhancement, current_user: User, verb: str) -> N
 def _require_human(current_user: User) -> None:
     """Merging into the master copy is an accountability act. Agents propose; humans decide.
     Mirrors ``documents._require_human`` on the spec-approval gate."""
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accountability action: only a human can accept an enhancement into the master copy",

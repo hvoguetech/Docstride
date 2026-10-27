@@ -16,6 +16,7 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.workspace import Workspace
 from ..services import workflows
+from ..core.actors import acts_as_agent
 from .issues import get_repository_or_404
 
 router = APIRouter()
@@ -104,7 +105,7 @@ async def set_ws_active_workflow(
     current_user: User = Depends(get_current_user),
 ):
     """Set the workspace's active workflow. Human + workspace-owner only (a config surface)."""
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(status_code=403, detail="Only a human can set the workspace methodology")
     ws = _ws_or_404(slug, db)
     if ws.owner_id != current_user.id:

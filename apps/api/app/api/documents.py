@@ -83,6 +83,7 @@ from ..services import spec_scoring
 from ..schemas.spec_quality_score import SpecQualityScoreResponse, SpecQualityReport
 from ..schemas.spec_advisor import SpecAdvisorReport
 from ..rbac.enforcer import get_user_roles
+from ..core.actors import acts_as_agent
 from pydantic import BaseModel, Field
 
 router = APIRouter()
@@ -209,26 +210,44 @@ async def list_documents(
     category: Optional[str] = Query(None, description="Filter by category slug or name"),
     is_template: Optional[bool] = Query(None, description="Filter to (or exclude) template documents"),
     include_archived: bool = Query(False, description="Include superseded/deprecated documents"),
+    include_workspace: bool = Query(False, description="Also list the workspace's documents the caller can see"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """List documents in a repository, optionally filtered by folder, search, or context type.
 
     By default only active documents are returned — superseded and deprecated units are
-    excluded unless include_archived=true."""
+    excluded unless include_archived=true. ``include_workspace`` adds the repository's workspace
+    documents (``repository_id`` null) the caller may see — what the MCP ``list_documents`` uses."""
+    import uuid
+    from sqlalchemy import and_, or_, false as sa_false
     repository = _repo_only_or_404(owner, repo, db)
-
-    query = db.query(Document).filter(Document.repository_id == repository.id)
 
     # Access: members see all; a non-member is scoped to docs shared with them (#259). A
     # non-member with no shares gets 403 (unchanged behavior for true outsiders).
+    repo_clause = Document.repository_id == repository.id
     try:
         ensure_repo_access(repository, current_user, db)
     except HTTPException:
         shared_ids = doc_access.shared_doc_ids_in_repo(db, repository, current_user)
-        if not shared_ids:
+        if not shared_ids and not include_workspace:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
-        query = query.filter(Document.id.in_(shared_ids))
+        repo_clause = and_(repo_clause, Document.id.in_(shared_ids or []))
+
+    clause = repo_clause
+    if include_workspace and repository.workspace_id:
+        ws_clause = and_(Document.repository_id.is_(None), Document.workspace_id == repository.workspace_id)
+        visible = doc_access.visible_workspace_doc_ids(db, repository.workspace_id, current_user)
+        if visible is not None:
+            ids = []
+            for v in visible:
+                try:
+                    ids.append(uuid.UUID(str(v)))
+                except ValueError:
+                    pass
+            ws_clause = and_(ws_clause, Document.id.in_(ids)) if ids else and_(ws_clause, sa_false())
+        clause = or_(repo_clause, ws_clause)
+    query = db.query(Document).filter(clause)
 
     # Context taxonomy filter
     if type is not None:
@@ -954,17 +973,25 @@ async def get_document(
     owner: str,
     repo: str,
     doc_id: str,
+    revision_number: Optional[int] = Query(None, description="Return this published version's content instead of the live one"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
-    """Get a document with its current revision content."""
+    """Get a document with its current revision content (or, with ``revision_number``, that
+    published version's content in ``current_revision``)."""
     # Read allowed for repo members, reviewers, and viewer/editor share grantees (#259).
     repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
 
     resp = DocumentDetailResponse.model_validate(document)
 
+    if revision_number is not None:
+        from ..services import revision_diff
+        rev = revision_diff.published_revision(db, document, revision_number)
+        if rev is None:
+            raise HTTPException(status_code=404, detail=f"Version {revision_number} of this document not found")
+        resp.current_revision = DocumentRevisionResponse.model_validate(rev)
     # Attach current revision content
-    if document.current_revision_id:
+    elif document.current_revision_id:
         revision = db.query(DocumentRevision).filter(
             DocumentRevision.id == document.current_revision_id,
         ).first()
@@ -1030,10 +1057,14 @@ def _resolve_doc_for_read(owner: str, repo: str, doc_id: str, db: Session, curre
     or a viewer/editor share grantee (doc or ancestor folder). 403 otherwise, 404 if missing."""
     repository = _repo_only_or_404(owner, repo, db)
     document = db.query(Document).filter(
-        Document.id == doc_id, Document.repository_id == repository.id,
+        Document.id == doc_id, doc_access.doc_scope(repository),
     ).first()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    # A workspace document (reached through this repo) follows the workspace rules, not repo membership.
+    if document.repository_id is None:
+        doc_access.ensure_doc_read(db, repository, document, current_user)
+        return repository, document
     # member?
     try:
         ensure_repo_access(repository, current_user, db)
@@ -2028,7 +2059,7 @@ async def verify_document(
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    verifier_type = "agent" if getattr(current_user, "user_type", "human") == "agent" else "human"
+    verifier_type = "agent" if acts_as_agent(current_user) else "human"
     existing = db.query(DocumentVerification).filter(
         DocumentVerification.document_id == document.id,
         DocumentVerification.verifier_id == current_user.id,
@@ -2090,7 +2121,7 @@ async def revoke_document_verification(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
     target_id = verifier_id or str(current_user.id)
-    if str(target_id) != str(current_user.id) and getattr(current_user, "user_type", "human") == "agent":
+    if str(target_id) != str(current_user.id) and acts_as_agent(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agents can only revoke their own verification; they cannot override another verifier",
@@ -2253,7 +2284,7 @@ async def create_revision(
 
     document = db.query(Document).filter(
         Document.id == doc_id,
-        Document.repository_id == repository.id,
+        doc_access.doc_scope(repository),
     ).first()
 
     if not document:
@@ -2386,7 +2417,7 @@ class PublishDraftRequest(BaseModel):
 def _agent_may_edit(document, current_user) -> None:
     """Agents publish/discard drafts under the same rule as their other edits: only while the spec is
     unapproved (draft / needs_rework) and unlocked. Humans are unaffected."""
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         from .agent import _ensure_may_edit_structure
         _ensure_may_edit_structure(document, current_user)
 
@@ -2406,7 +2437,7 @@ async def publish_draft(
     published revision's summary (the "why", in Version history)."""
     repository = _repo_only_or_404(owner, repo, db)
     document = db.query(Document).filter(
-        Document.id == doc_id, Document.repository_id == repository.id).first()
+        Document.id == doc_id, doc_access.doc_scope(repository)).first()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
@@ -2463,7 +2494,7 @@ async def discard_draft(
     Idempotent — returns 204 even when there's no open draft."""
     repository = _repo_only_or_404(owner, repo, db)
     document = db.query(Document).filter(
-        Document.id == doc_id, Document.repository_id == repository.id).first()
+        Document.id == doc_id, doc_access.doc_scope(repository)).first()
     if not document:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
@@ -2608,12 +2639,7 @@ async def list_revisions(
     current_user: User = Depends(get_current_user_or_api_key),  # agents may read linked docs (repo-access still enforced)
 ):
     """List revision history for a document (newest first, without content)."""
-    repository = get_repository_or_404(owner, repo, db, current_user)
-
-    document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.repository_id == repository.id,
-    ).first()
+    repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
 
     if not document:
         raise HTTPException(
@@ -2635,6 +2661,33 @@ async def list_revisions(
     from ..services import document_lifecycle as _lifecycle
     _lifecycle.enrich_revisions(db, document, out)
     return out
+
+
+@router.get("/{doc_id}/revisions/diff")
+async def diff_revisions(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    from_revision: int = Query(..., ge=0),
+    to_revision: int = Query(..., ge=0),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Compare two published versions: a unified diff of the text (bounded — ``truncated`` says if
+    it was cut) plus a section-level summary of what was added / removed / modified. Declared before
+    ``/revisions/{revision_id}`` so 'diff' isn't captured as an id."""
+    from ..services import revision_diff
+    _repository, document = _resolve_doc_for_read(owner, repo, doc_id, db, current_user)
+    old = revision_diff.published_revision(db, document, from_revision)
+    new = revision_diff.published_revision(db, document, to_revision)
+    missing = [n for n, r in ((from_revision, old), (to_revision, new)) if r is None]
+    if missing:
+        raise HTTPException(status_code=404, detail=f"Version {missing[0]} of this document not found")
+    old_t, new_t = revision_diff.revision_text(old), revision_diff.revision_text(new)
+    diff, truncated = revision_diff.unified_diff(old_t, new_t, from_label=f"v{from_revision}",
+                                                 to_label=f"v{to_revision}")
+    return {"document_id": str(document.id), "from_revision": from_revision, "to_revision": to_revision,
+            "sections": revision_diff.section_summary(old_t, new_t), "diff": diff, "truncated": truncated}
 
 
 @router.get("/{doc_id}/revisions/{revision_id}", response_model=DocumentRevisionResponse)
@@ -4232,7 +4285,7 @@ async def set_acceptance_criterion_status(
         raise HTTPException(status_code=422, detail=f"Invalid status. Must be one of: {valid_statuses}")
 
     # Waived requires a human (non-agent user)
-    if data.status == "waived" and current_user.user_type == "agent":
+    if data.status == "waived" and acts_as_agent(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only humans can waive acceptance criteria")
 
     ac.status = data.status
@@ -4435,7 +4488,7 @@ def _require_human(current_user: User) -> None:
     """Accountability gate: agents and humans work hand in hand, but the sign-off
     that releases work downstream (approve / request changes) must be a human.
     Agents collaborate on the spec; they never own its accountability."""
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accountability action: only a human can approve or request changes on a spec",

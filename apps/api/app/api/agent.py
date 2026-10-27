@@ -31,6 +31,7 @@ from ..models.gate import TransitionGate
 from ..models.reference import issue_document_table
 from ..rbac.enforcer import check_permission, get_user_roles
 from ..services import issue_graph, activity_log
+from ..core.actors import acts_as_agent
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,28 @@ class UpdateSectionStatusRequest(BaseModel):
 
 
 class ReportBlockerRequest(BaseModel):
-    reason: str = Field(..., description="Why the spec is inadequate — bounced back to the PM")
+    reason: str = Field(..., description="What is blocking the work (a bad spec bounces back to the PM)")
+    release: bool = Field(False, description="Also give up the claim so someone else can pick it up")
+
+
+async def _emit_status_changed(issue, old_status, new_status, user, repository) -> None:
+    """Board-status change event (open → in_progress → blocked / dev_done …) so automations and
+    tracker sync see agent progress. Best-effort — never fails the request."""
+    if old_status == new_status:
+        return
+    try:
+        from ..services.event_bus import event_bus
+        await event_bus.emit("issue_status_changed", {
+            "issue": {"id": str(issue.id), "title": issue.title, "number": issue.number,
+                      "status": new_status,
+                      "priority": str(issue.priority.value) if getattr(issue, "priority", None) is not None else "normal"},
+            "old_status": old_status, "new_status": new_status,
+            "actor": {"id": str(user.id), "username": user.username,
+                      "user_type": getattr(user, "user_type", "human")},
+            "repository": {"id": str(repository.id), "name": repository.name},
+        })
+    except Exception:  # pragma: no cover - events are best-effort
+        logger.debug("issue_status_changed emit failed", exc_info=True)
 
 router = APIRouter()
 
@@ -205,6 +227,38 @@ async def get_agent_context(
                         "status": linked.status,
                         "type": linked.type,
                     })
+
+    # The linked specs at the version THIS issue was linked to (agent-safety hardening D). If the
+    # spec moved on since, say so — the agent must not silently build on a newer spec.
+    from ..services import revision_diff
+    pins = {r.document_id: r for r in doc_id_rows}
+    specs = []
+    for doc in docs:
+        pin_row = pins.get(doc.id)
+        live = revision_diff.live_revision(db, doc)
+        pinned = (db.query(DocumentRevision).filter(DocumentRevision.id == pin_row.linked_revision_id).first()
+                  if pin_row is not None and pin_row.linked_revision_id else None)
+        use = pinned or live
+        text = revision_diff.revision_text(use)
+        entry = {
+            "document_id": str(doc.id), "title": doc.title,
+            "is_primary": bool(pin_row.is_primary) if pin_row is not None else False,
+            "pinned_revision": pinned.revision_number if pinned else None,
+            "live_revision": live.revision_number if live else None,
+            "revision_shown": use.revision_number if use else None,
+            "content": text[:12000], "content_truncated": len(text) > 12000,
+            "spec_drift": None,
+        }
+        if pinned and live and pinned.id != live.id:
+            entry["spec_drift"] = {
+                "document_id": str(doc.id), "pinned": pinned.revision_number, "live": live.revision_number,
+                "summary_of_changes": revision_diff.section_summary(
+                    revision_diff.revision_text(pinned), revision_diff.revision_text(live)),
+                "instruction": (f"The spec changed after this issue was linked (v{pinned.revision_number} → "
+                                f"v{live.revision_number}). Work from v{pinned.revision_number}; ask a human "
+                                f"before building on v{live.revision_number}."),
+            }
+        specs.append(entry)
 
     # Budgeted, ranked context window (Phase 1 retrieval contract). The task itself is
     # pinned; the rest of the window is filled with the most relevant, current,
@@ -386,6 +440,9 @@ async def get_agent_context(
         # from any repo; bare #N works when committing to this project's own repo.
         "commit_reference": f"{owner}/{repo}#{issue.number}",
         "spec_sections": spec_sections,
+        # Linked specs at the issue's pinned version, with spec_drift when the spec moved on.
+        "linked_specs": specs,
+        "spec_drift": [s["spec_drift"] for s in specs if s["spec_drift"]],
         # Human-answered clarifying questions on the linked spec(s) (atlas #263). Authoritative
         # decisions/facts — advisory context, not part of the ranked context_window.
         "resolved_clarifications": resolved_clarifications,
@@ -633,6 +690,7 @@ async def claim_issue(
         )
     # Board status: an agent is now actively working this issue (also flips a 'blocked'
     # issue back into the queue). Guarded to avoid a redundant write on self re-claim.
+    claim_old_status = issue.status
     if issue.status != "in_progress":
         issue.status = "in_progress"
 
@@ -681,6 +739,7 @@ async def claim_issue(
     run_id = str(run.id)
 
     db.commit()
+    await _emit_status_changed(issue, claim_old_status, "in_progress", current_user, repository)
 
     # Surface the newly-claimed run on the live fleet view (nhi.12). Best-effort.
     from ..services import run_stream
@@ -776,11 +835,14 @@ async def report_blocker(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Agent reports the spec is inadequate (transition #6: in_progress -> needs_rework).
+    """Agent reports it is blocked. Sets the issue's board status to ``blocked`` and records the
+    reason. An EXECUTION action, so agent-allowed.
 
-    This is an EXECUTION action — the agent's voice flagging a bad spec — so it is
-    agent-allowed. It releases the issue claim-lock, unlocks the spec content for the
-    PM, reroutes each in-flight spec to needs_rework, and durably records the reason.
+    * If a linked spec is in flight, the blocker is the spec (transition #6: in_progress →
+      needs_rework): the spec is unlocked for the PM, rerouted to needs_rework, and the claim is
+      released (unchanged behaviour).
+    * Otherwise it's a general blocker (waiting on access, a dependency, a decision …): the caller
+      keeps the claim unless ``release`` is set. Someone else's claimed issue → 423.
     """
     repository = get_repository_or_404(owner, repo, db, current_user)
 
@@ -790,13 +852,23 @@ async def report_blocker(
     ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=423, detail=f"Issue #{issue.number} is claimed by {holder}")
 
+    old_status = issue.status
     rerouted_ids = reroute_specs_to_rework(db, issue, data.reason, current_user)
     if not rerouted_ids:
-        raise HTTPException(
-            status_code=409,
-            detail="Nothing to bounce: no linked spec is in_progress or agent_ready",
+        activity_log.record_event(
+            db, "blocker_reported", issue=issue, actor=current_user.username, actor_id=current_user.id,
+            old_value=old_status, new_value="blocked", comment=f"Blocked: {data.reason}",
         )
+        if data.release and issue.is_locked:
+            issue.is_locked = False
+            issue.locked_by_id = None
+            issue.locked_at = None
+            issue.lock_reason = None
+    issue.status = "blocked"
 
     # Pause any run bound to this issue so the reaper doesn't mark it 'stale' while it
     # waits for a human to act on the blocker; it resumes on the next heartbeat. (#221)
@@ -804,11 +876,13 @@ async def report_blocker(
     pause_runs_for_issue(db, issue.id, reason=data.reason)
 
     db.commit()
+    await _emit_status_changed(issue, old_status, "blocked", current_user, repository)
 
     return {
         "status": "blocked",
         "issue_number": issue.number,
         "specs_rerouted": rerouted_ids,
+        "claim_released": bool(rerouted_ids) or bool(data.release),
         "reason": data.reason,
     }
 
@@ -872,6 +946,7 @@ async def mark_dev_done(
             detail=(f"mark-dev-done did not take effect for issue #{issue_number} "
                     f"(status={issue.status}, is_locked={issue.is_locked})"),
         )
+    await _emit_status_changed(issue, prev_status, "dev_done", current_user, repository)
 
     # Surface the hand-off on the live fleet view. Best-effort.
     from ..services import run_stream
@@ -961,7 +1036,7 @@ _AGENT_EDITABLE_READINESS = {"draft", "needs_rework"}
 def _ensure_may_edit_structure(document: Document, current_user: User) -> None:
     if getattr(document, "is_locked", False):
         raise HTTPException(status_code=409, detail="Spec is locked; its structure is frozen.")
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         readiness = document.readiness.value if hasattr(document.readiness, "value") else str(document.readiness)
         if readiness not in _AGENT_EDITABLE_READINESS:
             raise HTTPException(
@@ -1165,13 +1240,15 @@ async def revise_spec_body(
     may revise only while the spec is unapproved (readiness draft/needs_rework) and unlocked.
     Creating the revision re-triggers AC/test-spec extraction, scoring, and structure/KB
     re-indexing for human review — exactly like a human edit."""
+    from ..core import doc_access
     repository = get_repository_or_404(owner, repo, db, current_user)
     document = db.query(Document).filter(
-        Document.id == doc_id,
-        Document.repository_id == repository.id,
+        Document.id == doc_id, doc_access.doc_scope(repository),
     ).first()
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
+    if document.repository_id is None:   # workspace doc: workspace rules decide who may edit
+        doc_access.ensure_doc_write(db, repository, document, current_user)
 
     _ensure_may_edit_structure(document, current_user)
 
@@ -1310,7 +1387,7 @@ async def update_ac_status_on_bead(
     if data.status in ("met", "waived") and not data.evidence:
         raise HTTPException(status_code=422, detail=f"Evidence is required when setting status to '{data.status}'")
 
-    if data.status == "waived" and getattr(current_user, "user_type", "human") == "agent":
+    if data.status == "waived" and acts_as_agent(current_user):
         raise HTTPException(status_code=403, detail="Only humans can waive acceptance criteria")
 
     from ..models.document import AcceptanceCriterion as ACModel
@@ -1375,3 +1452,86 @@ async def update_ac_status_on_bead(
                f"(The Dolt bead-metadata AC fallback was removed; ACs live on Postgres "
                f"spec sections.)",
     )
+
+
+# ── Claim hygiene (agent-safety hardening C) ─────────────────────────────────────
+
+
+class ReleaseClaimRequest(BaseModel):
+    issue_number: int
+    reason: Optional[str] = Field(None, description="Why the claim is being given up (logged on the issue)")
+
+
+@router.post("/release")
+async def release_claim(
+    owner: str,
+    repo: str,
+    data: ReleaseClaimRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Give up a claim: frees the issue's claim-lock and puts ``in_progress`` back to ``open`` (a
+    ``blocked`` issue stays blocked) so another agent can pick it up. The lock holder may release
+    their own claim; releasing someone else's is a workspace owner/admin action done by a person."""
+    from ..core.actors import require_human
+    from ..models.workspace import Workspace
+    repository = _verify_repo_access(owner, repo, db, current_user)
+    issue = (db.query(Issue)
+             .filter(Issue.repository_id == repository.id, Issue.number == data.issue_number)
+             .with_for_update().first())
+    if issue is None:
+        raise HTTPException(status_code=404, detail=f"Issue #{data.issue_number} not found")
+    if not issue.is_locked:
+        return {"issue_number": issue.number, "released": False, "status": issue.status}
+    if issue.locked_by_id != current_user.id:
+        ws = db.query(Workspace).filter(Workspace.id == repository.workspace_id).first()
+        roles = get_user_roles(current_user.username, ws.slug) if ws else []
+        if not any(r in ("owner", "admin") for r in roles) and repository.owner_id != current_user.id:
+            holder = issue.locked_by.username if issue.locked_by else "another user"
+            raise HTTPException(status_code=403,
+                                detail=f"Issue #{issue.number} is claimed by {holder}; only they or an owner/admin can release it")
+        require_human(current_user, "Releasing someone else's claim")
+    holder = issue.locked_by.username if issue.locked_by else None
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+    if issue.status == "in_progress":
+        issue.status = "open"
+    activity_log.record_event(db, "claim_released", issue=issue, actor=current_user.username,
+                              actor_id=current_user.id, old_value=holder,
+                              comment=(data.reason or "Claim released"))
+    db.commit()
+    return {"issue_number": issue.number, "released": True, "status": issue.status}
+
+
+@router.get("/claims")
+async def list_my_claims(
+    owner: str,
+    repo: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """The caller's claimed (locked) issues in this repository, with lock age and the state of the
+    agent run working on each — so an agent can resume or release its own work."""
+    from datetime import datetime, timezone
+    from ..models.agent_trace import AgentRun
+    repository = _verify_repo_access(owner, repo, db, current_user)
+    issues = (db.query(Issue)
+              .filter(Issue.repository_id == repository.id, Issue.is_locked.is_(True),
+                      Issue.locked_by_id == current_user.id)
+              .order_by(Issue.locked_at.asc()).all())
+    now = datetime.now(timezone.utc)
+    out = []
+    for i in issues:
+        run = (db.query(AgentRun)
+               .filter(AgentRun.issue_id == i.id, AgentRun.agent_user_id == current_user.id)
+               .order_by(AgentRun.started_at.desc()).first())
+        out.append({
+            "issue_number": i.number, "title": i.title, "status": i.status,
+            "locked_at": i.locked_at.isoformat() if i.locked_at else None,
+            "lock_age_minutes": int((now - i.locked_at).total_seconds() // 60) if i.locked_at else None,
+            "run_status": run.status if run else None,
+            "run_last_seen": run.last_seen.isoformat() if run and run.last_seen else None,
+        })
+    return {"claims": out}

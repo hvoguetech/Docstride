@@ -11,10 +11,12 @@ class EventBus:
         self._handlers: Dict[str, List[Callable]] = {}
 
     def on(self, event_type: str, handler: Callable):
-        """Register a handler for an event type."""
-        if event_type not in self._handlers:
-            self._handlers[event_type] = []
-        self._handlers[event_type].append(handler)
+        """Register a handler for an event type. Registering the same handler for the same event
+        again is a no-op — modules that both wire the automation engine must not make rules fire
+        twice."""
+        handlers = self._handlers.setdefault(event_type, [])
+        if handler not in handlers:
+            handlers.append(handler)
 
     def off(self, event_type: str, handler: Callable):
         """Unregister a handler for an event type."""

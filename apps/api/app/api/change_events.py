@@ -21,6 +21,7 @@ from ..models.change_event import ChangeEvent
 from ..models.document import Document
 from ..models.user import User
 from ..services import change_loop, dependencies, impact_analysis, readiness, signal_intake
+from ..core.actors import acts_as_agent
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -399,7 +400,7 @@ def update_open_question(
          .filter(SpecQuestion.id == qid, SpecQuestion.document_id == doc.id).first())
     if q is None:
         raise HTTPException(status_code=404, detail="question not found")
-    is_agent = getattr(current_user, "user_type", None) == "agent"
+    is_agent = acts_as_agent(current_user)
     if (body.answer is not None or body.status is not None) and is_agent:
         raise HTTPException(status_code=403,
                             detail="Answering or resolving a question is a human decision")
@@ -491,7 +492,7 @@ def apply_change(
     current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Apply the proposed addendum → new spec revision + recorded decision. Human-only (accountability)."""
-    if getattr(current_user, "user_type", None) == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(status_code=403, detail="Only a human can apply a change to the spec")
     ce = _change_or_404(db, ce_id, current_user)
     result = change_loop.apply(db, ce, current_user)

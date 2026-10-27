@@ -88,6 +88,13 @@ def _valid_issue_type(v: Optional[str]) -> Optional[str]:
     return v
 
 
+def _priority_alias(v):
+    """Accept "urgent" (a common name, and what older agent docs said) as "critical"."""
+    if isinstance(v, str) and v.strip().lower() == "urgent":
+        return IssuePriority.CRITICAL
+    return v
+
+
 class IssueCreate(IssueBase):
     """Schema for issue creation."""
     type: Optional[str] = None   # task | bug | feature | epic | chore | ticket (default task)
@@ -100,6 +107,7 @@ class IssueCreate(IssueBase):
     folder_ids: List[uuid.UUID] = []      # whole folders to attach at creation (atlas #255)
 
     _v_type = field_validator("type")(_valid_issue_type)
+    _v_priority = field_validator("priority", mode="before")(_priority_alias)
 
 
 class IssueUpdate(BaseModel):
@@ -122,6 +130,7 @@ class IssueUpdate(BaseModel):
     attachment_ids: Optional[List[uuid.UUID]] = None
 
     _v_type = field_validator("type")(_valid_issue_type)
+    _v_priority = field_validator("priority", mode="before")(_priority_alias)
 
 
 class AssigneeResponse(BaseModel):
@@ -195,6 +204,8 @@ class IssueListResponse(BaseModel):
     total: int
     skip: int
     limit: int
+    # Set when a filter named a group/release that doesn't exist: {"group": "<name>"}.
+    unknown_filter: Optional[dict] = None
 
 
 class CommentBase(BaseModel):

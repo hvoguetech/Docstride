@@ -16,6 +16,7 @@ from ..models.issue import Issue, IssueState, IssuePriority, Milestone, ISSUE_TY
 from ..models.release import Release
 from ..models.repository import Repository
 from ..services import issue_graph, activity_log
+from ..core.actors import acts_as_agent
 
 router = APIRouter()
 
@@ -130,7 +131,7 @@ def _gate_and_close_bead(
 
     # Close gate parity with PATCH /issues/{n}: an agent may only close an issue it holds the lock on.
     already_closed = getattr(pg_issue, "state", None) == IssueState.CLOSED
-    if (user is not None and getattr(user, "user_type", "human") == "agent" and not already_closed
+    if (user is not None and acts_as_agent(user) and not already_closed
             and not (pg_issue.is_locked and pg_issue.locked_by_id == user.id)):
         raise HTTPException(
             status_code=423,
@@ -505,6 +506,8 @@ async def get_agent_queue(
     release: Optional[str] = Query(None, description="Scope by release NAME (resolved to id if release_id omitted)"),
     priority: Optional[str] = Query(None, description="Filter by priority: critical|high|normal|low"),
     type: Optional[str] = Query(None, description="Filter by work type: task|bug|feature|epic|chore"),
+    include_claimed: bool = Query(False, description="Also list issues claimed by someone else"),
+    include_unready: bool = Query(False, description="Also list issues whose linked spec isn't approved + locked"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
@@ -515,8 +518,10 @@ async def get_agent_queue(
 
     Postgres is the single source of truth: real cross-issue dependencies decide
     readiness (an issue stays hidden until every issue that blocks it is closed).
-    Claimed/locked work is intentionally NOT excluded — claim contention is resolved
-    at claim time (HTTP 423), matching prior behaviour.
+    By default it lists only work the caller can actually claim: issues claimed by someone
+    else, and issues whose linked spec isn't approved (agent_ready) + locked, are left out —
+    claim would refuse them (423). The caller's own claims stay, flagged ``claimed_by_you``.
+    ``include_claimed`` / ``include_unready`` bring the rest back for orchestrators and planners.
     """
     repository = _get_repository_or_404(owner, repo, db, current_user)
 
@@ -539,6 +544,26 @@ async def get_agent_queue(
     if type:
         ready = [i for i in ready if _val(getattr(i, "type", None)) == type]
 
+    # Spec readiness per issue (same rule as the claim gate in api/agent.claim_issue).
+    from ..models.document import Document
+    from ..models.reference import issue_document_table
+    spec_ready: dict = {i.id: True for i in ready}
+    if ready:
+        rows = (db.query(issue_document_table.c.issue_id, Document.readiness, Document.is_locked)
+                .join(Document, Document.id == issue_document_table.c.document_id)
+                .filter(issue_document_table.c.issue_id.in_([i.id for i in ready])).all())
+        for iid, readiness, locked in rows:
+            if (readiness or "draft") != "agent_ready" or not locked:
+                spec_ready[iid] = False
+
+    def _claimed_by_other(i) -> bool:
+        return bool(i.is_locked and i.locked_by_id and i.locked_by_id != current_user.id)
+
+    if not include_claimed:
+        ready = [i for i in ready if not _claimed_by_other(i)]
+    if not include_unready:
+        ready = [i for i in ready if spec_ready.get(i.id, True)]
+
     tasks = [
         {
             "id": iss.external_ref or str(iss.id),
@@ -551,6 +576,9 @@ async def get_agent_queue(
             "priority": _val(iss.priority),
             "type": _val(getattr(iss, "type", None)),
             "position": i,
+            "claimed_by_you": bool(iss.is_locked and iss.locked_by_id == current_user.id),
+            "claimed_by_other": _claimed_by_other(iss),
+            "spec_ready": spec_ready.get(iss.id, True),
         }
         for i, iss in enumerate(ready)
     ]

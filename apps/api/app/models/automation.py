@@ -15,6 +15,7 @@ class TriggerEvent(str, enum.Enum):
     ISSUE_CREATED = "issue_created"
     ISSUE_CLOSED = "issue_closed"
     ISSUE_STATE_CHANGED = "issue_state_changed"
+    ISSUE_STATUS_CHANGED = "issue_status_changed"   # board status (in_progress / blocked / dev_done)
     ISSUE_LABELED = "issue_labeled"
     ISSUE_ASSIGNED = "issue_assigned"
     CARD_MOVED = "card_moved"

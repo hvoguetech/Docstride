@@ -55,12 +55,105 @@ def reap_stale_runs(db, *, timeout_secs: int = None) -> list[str]:
     return reaped
 
 
+CLAIM_LOCK_PREFIX = "Claimed by "   # lock_reason written by the agent claim (api/agent.py)
+
+
+def _release(db, issue, *, event: str, note: str) -> None:
+    from ..services.activity_log import record_event
+    holder = issue.locked_by_id
+    issue.is_locked = False
+    issue.locked_by_id = None
+    issue.locked_at = None
+    issue.lock_reason = None
+    if issue.status == "in_progress":        # back to claimable; a 'blocked' issue stays blocked
+        issue.status = "open"
+    try:
+        record_event(db, event, issue=issue, actor="platform", actor_id=None,
+                     old_value=str(holder) if holder else None, comment=note)
+    except Exception:  # pragma: no cover - audit is best-effort
+        logger.debug("lock release audit skipped", exc_info=True)
+
+
+def release_abandoned_locks(db, *, grace_secs: int = None, orphan_secs: int = None) -> list[str]:
+    """Free claim locks whose agent stopped reporting (agent-safety hardening C).
+
+    1. A stale run silent for ``grace_secs`` frees the locks on its issues — only locks held by that
+       run's agent, and only if the agent has no other live run on the issue.
+    2. A claim lock (``lock_reason`` "Claimed by …") older than ``orphan_secs`` with no live run by
+       its holder is freed too (agents that never opened a run).
+    Human manual locks are never touched. Returns the freed issue ids. Own commit."""
+    from ..models.issue import Issue
+    from ..models.agent_trace import RunBead
+    grace_secs = grace_secs if grace_secs is not None else settings.LOCK_RELEASE_GRACE_SECS
+    orphan_secs = orphan_secs if orphan_secs is not None else settings.ORPHAN_LOCK_SECS
+
+    def _issue_ids(run) -> set:
+        ids = {run.issue_id} if run.issue_id else set()
+        ids |= {r[0] for r in db.query(RunBead.issue_id).filter(RunBead.run_id == run.id).all() if r[0]}
+        return ids
+
+    def _live_run(user_id, issue_id) -> bool:
+        q = db.query(AgentRun.id).filter(AgentRun.agent_user_id == user_id, AgentRun.status == "running")
+        direct = q.filter(AgentRun.issue_id == issue_id).first()
+        via_bead = (q.join(RunBead, RunBead.run_id == AgentRun.id)
+                    .filter(RunBead.issue_id == issue_id).first())
+        return bool(direct or via_bead)
+
+    freed: list = []
+    cutoff = func.now() - timedelta(seconds=grace_secs)
+    silent = (db.query(AgentRun)
+              .filter(AgentRun.status == "stale", AgentRun.last_seen < cutoff,
+                      AgentRun.agent_user_id.isnot(None))
+              .all())
+    for run in silent:
+        for iid in _issue_ids(run):
+            issue = db.query(Issue).filter(Issue.id == iid).with_for_update().first()
+            if (issue is None or not issue.is_locked or issue.locked_by_id != run.agent_user_id
+                    or _live_run(run.agent_user_id, iid)):
+                continue
+            last = run.last_seen.isoformat() if run.last_seen else "unknown"
+            _release(db, issue, event="lock_released_stale",
+                     note=f"Released: the agent stopped reporting (last seen {last}).")
+            freed.append(issue)
+
+    ocutoff = func.now() - timedelta(seconds=orphan_secs)
+    orphans = (db.query(Issue)
+               .filter(Issue.is_locked.is_(True), Issue.locked_at < ocutoff,
+                       Issue.lock_reason.like(f"{CLAIM_LOCK_PREFIX}%"))
+               .with_for_update().all())
+    for issue in orphans:
+        if issue in freed or _live_run(issue.locked_by_id, issue.id):
+            continue
+        _release(db, issue, event="lock_released_orphan",
+                 note="Released: claimed but no agent has reported on it for a day.")
+        freed.append(issue)
+
+    if not freed:
+        return []
+    db.commit()
+    for issue in freed:
+        try:
+            run_stream.publish_fleet({"type": "lock_released", "issue_id": str(issue.id)},
+                                     repo_id=issue.repository_id)
+        except Exception:  # pragma: no cover - streaming is non-critical
+            pass
+    logger.info("run reaper: released %d abandoned lock(s)", len(freed))
+    return [str(i.id) for i in freed]
+
+
 @celery.task(name="runs.reap_stale")
 def reap_stale_runs_task() -> int:
     """Celery entrypoint for the beat schedule. Returns the count reaped."""
     db = SessionLocal()
     try:
-        return len(reap_stale_runs(db))
+        n = len(reap_stale_runs(db))
+        if settings.RUN_REAPER_RELEASES_LOCKS:
+            try:
+                release_abandoned_locks(db)
+            except Exception:  # never let lock clean-up break the reaper
+                logger.exception("run reaper: lock release failed")
+                db.rollback()
+        return n
     finally:
         db.close()
 

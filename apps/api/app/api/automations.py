@@ -26,7 +26,7 @@ router = APIRouter()
 
 
 # Register the automation engine as a handler for the event types emitted outside
-# of issues.py (issue_*/comment_added are registered in issues.py). This makes
+# of issues.py (issue_*/comment_added/milestone_closed are registered in issues.py). This makes
 # rules with these triggers actually fire. Registration is idempotent enough for
 # import-time, and EventBus.emit no-ops when no handler is registered.
 for _event in (
@@ -34,7 +34,6 @@ for _event in (
     "card_created",
     "file_uploaded",
     "release_shipped",
-    "milestone_closed",
     "document_revised",
 ):
     event_bus.on(_event, engine.process_event)
@@ -42,6 +41,11 @@ for _event in (
 
 # Available trigger metadata
 AVAILABLE_TRIGGERS = [
+    {
+        "event": "issue_status_changed",
+        "name": "Issue Status Changed (in progress / blocked / dev done)",
+        "fields": ["issue.title", "issue.number", "old_status", "new_status", "actor.username"],
+    },
     {
         "event": "issue_created",
         "name": "Issue Created",

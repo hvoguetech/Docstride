@@ -247,7 +247,7 @@ def _repo_doc(owner: str, repo: str, doc_id: str, db: Session, user: User, *, ed
     from ..core import doc_access
     from .documents import get_repository_or_404
     repository = get_repository_or_404(owner, repo, db, user)
-    doc = db.query(Document).filter(Document.id == doc_id, Document.repository_id == repository.id).first()
+    doc = db.query(Document).filter(Document.id == doc_id, doc_access.doc_scope(repository)).first()
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
     (doc_access.ensure_doc_write if edit else doc_access.ensure_doc_read)(db, repository, doc, user)

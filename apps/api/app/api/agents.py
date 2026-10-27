@@ -30,6 +30,7 @@ from ..services import agent_registry
 from ..schemas.agent_definition import (
     AgentResponse, AgentCreate, AgentUpdate, EffectiveConfigResponse,
 )
+from ..core.actors import acts_as_agent
 
 agents_ws_router = APIRouter()     # catalog + manage, workspace-scoped
 agents_repo_router = APIRouter()   # effective config, repo-scoped
@@ -41,7 +42,7 @@ def _slugify(name: str) -> str:
 
 
 def _require_human(u: User) -> None:
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can manage agents")
 

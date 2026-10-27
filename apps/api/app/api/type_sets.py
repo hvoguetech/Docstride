@@ -23,6 +23,7 @@ from ..models.document_category import BUILTIN_CATEGORIES, DocumentCategory
 from ..models.document_template import DocumentTemplate
 from ..services import type_sets as svc
 from ..services import workflows as wf
+from ..core.actors import acts_as_agent
 
 type_sets_ws_router = APIRouter()
 
@@ -41,7 +42,7 @@ def _ws_or_404(slug: str, db: Session) -> Workspace:
 def _require_manage(ws: Workspace, u: User) -> None:
     """Human + manage-templates permission (owner bypasses; else the roles/permissions matrix grant
     on resource ``document_templates``) — a set's contents are a document-templates config surface."""
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can manage type sets")
     if ws.owner_id == u.id:

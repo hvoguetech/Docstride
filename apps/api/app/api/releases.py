@@ -31,6 +31,7 @@ from ..schemas.release import (
     ReleaseScopeIssue,
     ReleaseEventResponse,
 )
+from ..core.actors import acts_as_agent
 
 router = APIRouter()
 
@@ -38,7 +39,7 @@ router = APIRouter()
 def _require_human(user: User) -> None:
     """Accountability: locking/opening scope and (re)assigning the owner assign or gate
     responsibility, so only a human may do them. Agents get 403."""
-    if getattr(user, "user_type", "human") == "agent":
+    if acts_as_agent(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accountability action: only a human can manage release scope/ownership",

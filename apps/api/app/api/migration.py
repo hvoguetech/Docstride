@@ -28,6 +28,7 @@ from ..services import migration_provision  # noqa: F401 — registers Migration
 from ..services import migration_transfer  # noqa: F401 — registers MigrationTransferEngine on the port
 from ..services import migration_codemod  # noqa: F401 — registers MigrationCodemodEngine on the port
 from ..services import migration_deploy  # noqa: F401 — registers MigrationDeployEngine on the port
+from ..core.actors import acts_as_agent
 from .documents import get_repository_or_404
 
 router = APIRouter()
@@ -92,7 +93,7 @@ def _migration_dict(m: Migration) -> dict:
 def _require_human(user: User) -> None:
     """Gate releases (Confirm access / Cutover / Go-live) are human-only — an agent may execute
     stages but a human takes accountability for releasing a gate (platform accountability model)."""
-    if getattr(user, "user_type", None) == "agent":
+    if acts_as_agent(user):
         raise HTTPException(status_code=403, detail="This action requires a human, not an agent.")
 
 

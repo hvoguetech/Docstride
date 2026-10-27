@@ -27,6 +27,7 @@ from ..models.approval_workflow import (
     ApprovalWorkflow, ApprovalStage, ApprovalRun, ApprovalStageResult, WORKFLOW_DRIVERS,
 )
 from ..services import approval_engine, agent_authz
+from ..core.actors import acts_as_agent
 
 approvals_router = APIRouter()   # mounted at /workspaces/{slug}/approvals
 
@@ -63,7 +64,7 @@ def _require_agent_or_member(ws: Workspace, user: User, db: Session) -> None:
 
 
 def _require_human(user: User) -> None:
-    if getattr(user, "user_type", None) == "agent":
+    if acts_as_agent(user):
         raise HTTPException(status_code=403, detail="Only a human can do the final approval")
 
 

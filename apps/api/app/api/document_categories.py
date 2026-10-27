@@ -27,13 +27,14 @@ from ..services import document_categories as svc
 from ..schemas.document_category import (
     DocumentCategoryResponse, DocumentCategoryCreate, DocumentCategoryUpdate,
 )
+from ..core.actors import acts_as_agent
 
 categories_repo_router = APIRouter()
 categories_ws_router = APIRouter()
 
 
 def _require_human(current_user: User) -> None:
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Accountability action: only a human can manage document categories",

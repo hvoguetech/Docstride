@@ -344,6 +344,12 @@ class Settings(BaseSettings):
     # and telemetry events bump last_seen; the reaper flips timed-out running runs to stale.
     RUN_HEARTBEAT_TIMEOUT_SECS: int = 300        # 5 min with no ping/event ⇒ stale
     RUN_REAPER_INTERVAL_SECS: int = 60           # how often the celery-beat reaper sweeps
+    # Abandoned claim locks (agent-safety hardening C): once a run has been silent this long, the
+    # reaper frees the issue lock it held so another agent can claim it. Claim locks with no live run
+    # at all are freed after ORPHAN_LOCK_SECS. Human manual locks are never touched.
+    RUN_REAPER_RELEASES_LOCKS: bool = True
+    LOCK_RELEASE_GRACE_SECS: int = 900           # heartbeat timeout + 10 min
+    ORPHAN_LOCK_SECS: int = 86400                # 24h
     # How often the reconcile sweep resumes LangGraph runs whose coding delegation finished but
     # whose completion callback was missed (atlas #259 M5).
     GRAPH_RECONCILE_INTERVAL_SECS: int = 60

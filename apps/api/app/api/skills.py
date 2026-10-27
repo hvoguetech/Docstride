@@ -35,6 +35,7 @@ from ..services.object_store import make_s3_blob_store
 from ..schemas.skill import (
     SkillSummary, SkillResponse, SkillCreate, SkillUpdate, SkillBundleResponse,
 )
+from ..core.actors import acts_as_agent
 
 skills_repo_router = APIRouter()   # read-only, repo-scoped (MCP/agents)
 skills_ws_router = APIRouter()     # manage + bundle, workspace-scoped
@@ -46,7 +47,7 @@ def _slugify(name: str) -> str:
 
 
 def _require_human(u: User) -> None:
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can manage skills")
 

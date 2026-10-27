@@ -360,11 +360,12 @@ async def add_document_reference(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A document cannot reference itself",
         )
-    # Both documents must exist within this repository.
+    # Both documents must be addressable from this repository (its own docs or its workspace's).
+    from ..core.doc_access import doc_scope
     for did, label in ((doc_id, "Document"), (referenced_doc_id, "Referenced document")):
         exists = db.query(Document).filter(
             Document.id == did,
-            Document.repository_id == repository.id,
+            doc_scope(repository),
         ).first()
         if not exists:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{label} not found")

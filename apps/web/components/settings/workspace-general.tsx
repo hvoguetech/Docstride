@@ -527,6 +527,7 @@ export function WorkspaceGeneral() {
             A personal API key for agents and the MCP server. Send it as the{' '}
             <code className="text-xs bg-muted px-1 py-0.5 rounded">X-API-Key</code> header, or set it as{' '}
             <code className="text-xs bg-muted px-1 py-0.5 rounded">GPM_API_KEY</code> for the MCP server.
+            {' '}For agents and scripts only: approvals, waivers and other sign-offs need you signed in to Atlas.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

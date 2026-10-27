@@ -334,6 +334,11 @@ class Document(Base):
         return bool(self.scaffold_key)
 
     @property
+    def scope(self) -> str:
+        """'repo' for a repository's document, 'workspace' for a workspace-level one."""
+        return "repo" if self.repository_id else "workspace"
+
+    @property
     def parse_status(self):
         """Async-parse state for an uploaded doc (atlas #650): parsing|ready|failed, or None if authored
         (not from an upload). Surfaced on DocumentResponse so the library can badge in-flight/failed docs."""

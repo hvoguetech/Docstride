@@ -45,6 +45,7 @@ from ..schemas.issue import (
     CommentResponse
 )
 from ..schemas.gate import CheckTransitionRequest, CheckTransitionResponse
+from ..core.actors import acts_as_agent
 
 router = APIRouter()
 
@@ -56,6 +57,7 @@ event_bus.on("issue_labeled", engine.process_event)
 event_bus.on("issue_assigned", engine.process_event)
 event_bus.on("comment_added", engine.process_event)
 event_bus.on("milestone_closed", engine.process_event)
+event_bus.on("issue_status_changed", engine.process_event)   # board status: in_progress / blocked / dev_done
 
 # Register notification handlers for Slack integration
 event_bus.on("issue_assigned", notify_assignment)
@@ -183,29 +185,35 @@ async def list_issues(
     if status_filter:
         query = query.filter(Issue.status == status_filter)
 
-    # Filter by labels
+    # Filter by labels / assignee — EXISTS, not a join, so an issue matching several labels is
+    # counted once.
     if labels:
-        query = query.join(Issue.labels).filter(Label.name.in_(labels))
+        query = query.filter(Issue.labels.any(Label.name.in_(labels)))
 
-    # Filter by assignee
     if assignee:
-        query = query.join(Issue.assignees).filter(User.username == assignee)
+        query = query.filter(Issue.assignees.any(User.username == assignee))
 
     # Filter by milestone
     if milestone:
         query = query.join(Issue.milestone).filter(Milestone.title == milestone)
 
-    # Filter by group (includes descendants)
+    def _unknown(kind: str, value: str) -> IssueListResponse:
+        # A filter naming something that doesn't exist matches nothing (it used to silently
+        # return every issue, which misleads agents and people alike).
+        return IssueListResponse(issues=[], total=0, skip=skip, limit=limit, unknown_filter={kind: value})
+
+    # Filter by group — the group and every group nested under it (ltree subtree).
     if group:
         group_obj = db.query(Group).filter(
             Group.repository_id == repository.id,
             Group.name == group
         ).first()
-        if group_obj:
-            # Filter by this group (includes descendants via parent chain)
-            query = query.join(Issue.groups).filter(
-                Group.id == group_obj.id
-            )
+        if group_obj is None:
+            return _unknown("group", group)
+        from sqlalchemy import cast
+        from ..models.ltree_type import LTREE
+        query = query.filter(Issue.groups.any(
+            Group.path.op("<@")(cast(str(group_obj.path), LTREE))))
 
     # Filter by release
     if release:
@@ -213,8 +221,9 @@ async def list_issues(
             Release.repository_id == repository.id,
             Release.name == release
         ).first()
-        if release_obj:
-            query = query.filter(Issue.release_id == release_obj.id)
+        if release_obj is None:
+            return _unknown("release", release)
+        query = query.filter(Issue.release_id == release_obj.id)
 
     # Search in title and body
     if search:
@@ -1027,7 +1036,7 @@ async def update_issue(
         ns = update_dict['state']
         ns = ns.value if hasattr(ns, 'value') else str(ns)
         closing = ns == 'closed' and old_state != 'closed'
-    if closing and getattr(current_user, "user_type", "human") == "agent":
+    if closing and acts_as_agent(current_user):
         if not (issue.is_locked and issue.locked_by_id == current_user.id):
             raise HTTPException(
                 status_code=status.HTTP_423_LOCKED,

@@ -187,6 +187,8 @@ class DocumentResponse(BaseModel):
     id: uuid.UUID
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
+    # "repo" (belongs to a repository) | "workspace" (workspace-level document).
+    scope: Optional[str] = None
     folder_id: Optional[uuid.UUID] = None
     title: str
     author_id: uuid.UUID

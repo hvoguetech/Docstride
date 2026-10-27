@@ -130,6 +130,7 @@ from ..rbac.enforcer import (
     get_workspace_role_matrix,
     set_workspace_role_permissions,
 )
+from ..core.actors import acts_as_agent
 
 
 class RolePermissionsUpdate(BaseModel):
@@ -1900,7 +1901,7 @@ async def workspace_document_participants(
         role = "viewer"
     caps = sorted(capabilities.capabilities_from(
         role=role,
-        is_human=getattr(current_user, "user_type", "human") != "agent",
+        is_human=not acts_as_agent(current_user),
         readiness=capabilities.readiness_str(document),
         locked=bool(getattr(document, "is_locked", False)),
         can_govern=is_manager,
@@ -1982,7 +1983,7 @@ async def import_connector_item(
     from ..services import connector_engine
 
     workspace, is_member, is_manager = _ws_access(slug, db, current_user)
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Only a person can import a connector item here")
     if not (is_member or is_manager):
@@ -3255,7 +3256,7 @@ async def accept_workspace_suggestion(
     Human-gated. Refuses if the anchored text no longer appears (would corrupt the doc)."""
     from .documents import _locate_block, _suggestion_dict
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can accept a suggestion")
     if getattr(document, "is_locked", False):
@@ -3327,7 +3328,7 @@ async def reject_workspace_suggestion(
     """Reject a suggestion (no doc change). Human-gated, like request-changes on a spec."""
     from .documents import _suggestion_dict
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
-    if getattr(current_user, "user_type", "human") == "agent":
+    if acts_as_agent(current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
                             detail="Accountability action: only a human can reject a suggestion")
     s = db.query(DocumentSuggestion).filter(

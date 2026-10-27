@@ -19,13 +19,14 @@ from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.agent_trace import AgentRun
 from ..models.document import Document
 from ..models.user import User
+from ..core.actors import acts_as_agent
 from .documents import get_repository_or_404
 
 router = APIRouter()
 
 
 def _require_human(u: User) -> None:
-    if getattr(u, "user_type", "human") == "agent":
+    if acts_as_agent(u):
         raise HTTPException(status_code=403, detail="Accountability action: only a human can promote a preview")
 
 

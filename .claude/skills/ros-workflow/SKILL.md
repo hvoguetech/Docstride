@@ -43,10 +43,11 @@ the issue — only your explicit `mark_dev_done` does. So the tail of the loop i
 `is_locked == false`. If not, the hand-off didn't land — say so and retry. (Same guardrail
 shape as close-then-verify, below.)
 
-When a **human** closes (after review), prefer **`update_issue(issue_number, state="closed")`**
-(flips `state` + releases the lock), **not** `close_work`: `close_work` silently no-oped on
-Postgres-native issues here (atlas #145). The AC-at-close gate still fires on that transition
-(see `ros-specs-and-acceptance-criteria`).
+When a **human** closes (after review), use **`update_issue(issue_number, state="closed")`**
+or `close_work` — both run the AC-at-close gate (see `ros-specs-and-acceptance-criteria`) and
+release the lock. Either way, **verify after closing**: `get_issue` must show
+`state == "closed"` AND `is_locked == false`. (`close_work` once no-oped silently — atlas #145,
+since fixed: it now 404s on an unknown issue — but verify-after-close stays the guardrail.)
 
 ## Claim before you push
 

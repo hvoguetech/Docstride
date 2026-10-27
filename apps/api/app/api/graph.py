@@ -29,6 +29,7 @@ from ..middleware.auth import get_current_user_or_api_key
 from ..models.repository import Repository
 from ..models.user import User
 from ..services import semantica_ingest
+from ..core.actors import acts_as_agent
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ def _ns(repository: Repository) -> str:
 def _require_human(user: User) -> None:
     """Accountability gate (F13): only a human may reassign/retire work. Un-merging a confirmed dedup is
     such an action (it re-splits a term a person vouched for), so agents are refused."""
-    if getattr(user, "user_type", "human") == "agent":
+    if acts_as_agent(user):
         raise HTTPException(status_code=403, detail="human-only action")
 
 
@@ -767,7 +768,7 @@ async def ws_term_define(
         raise HTTPException(status_code=422, detail="label and definition are required")
     from ..models.term_definition import TermDefinition
     tid = body.term_id or semantica_ingest.term_id_for(str(workspace.id), body.label)
-    is_human = getattr(current_user, "user_type", "human") != "agent"
+    is_human = not acts_as_agent(current_user)
     status = "verified" if is_human else "suggested"
     d = (db.query(TermDefinition)
          .filter(TermDefinition.workspace_id == workspace.id, TermDefinition.term_id == tid).first())

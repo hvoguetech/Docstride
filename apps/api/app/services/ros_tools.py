@@ -29,6 +29,9 @@ def normalize(path: str) -> str:
 # apps/mcp/server.py; normalized at load time below. Covers READS + WRITES.
 _RAW: dict[tuple[str, str], str] = {
     # ── reads (incl. POST-reads) ──────────────────────────────────────────────
+    ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions"):                   "list_document_revisions",
+    ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions/diff"):              "diff_document_revisions",
+    ("GET",    "/api/v1/repos/{owner}/{repo}/agent/claims"):                                   "list_my_claims",
     ("GET",  "/api/v1/repos/{owner}/{repo}/documents/{doc_id}"):        "get_document",
     ("GET",  "/api/v1/repos/{owner}/{repo}/issues/{n}"):               "get_issue",
     ("GET",  "/api/v1/repos/{owner}/{repo}/agent/context"):            "get_issue_context",
@@ -45,6 +48,7 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/repos/{owner}/{repo}/issues/{n}/check-transition"): "check_issue_transition",  # POST read
     # ── writes ────────────────────────────────────────────────────────────────
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/claim-issue"):                              "claim_issue",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/release"):                                  "release_claim",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/carryover"):                           "save_carryover",
     ("POST",   "/api/v1/repos/{owner}/{repo}/tasks/create"):                                   "create_task",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues"):                                          "create_task",
