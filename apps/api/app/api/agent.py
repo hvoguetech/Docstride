@@ -387,14 +387,17 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context lessons skipped: %s", e)
 
-    # Working-memory plan (atlas #259): the issue's current task plan (todo|doing|done steps) so a
-    # fresh session resumes the plan instead of re-deriving it. Informational, like carryover.
+    # The issue's plan (agent work journal; supersedes the atlas #259 working-memory plan) so a fresh
+    # session resumes it instead of re-deriving it. Informational, like carryover.
     plan_steps: list = []
+    plan_info: Optional[dict] = None
     try:
-        from ..models.run_plan import RunPlan
-        _plan = db.query(RunPlan).filter(RunPlan.issue_id == issue.id).first()
-        if _plan and _plan.steps:
-            plan_steps = _plan.steps
+        from ..services import agent_journal as _journal
+        _pv = _journal.plan_view(db, issue)
+        if _pv["steps"]:
+            plan_steps = [{"position": s["position"], "id": s["id"], "title": s["title"], "text": s["title"],
+                           "status": s["status"]} for s in _pv["steps"]]
+            plan_info = {"version": _pv["version"], "rollup": _pv["rollup"]}
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context plan skipped: %s", e)
 
@@ -467,6 +470,7 @@ async def get_agent_context(
         "lessons": lessons,
         # The issue's current working-memory plan (atlas #259). Resume it; keep it updated via PUT plan.
         "plan": plan_steps,
+        "plan_info": plan_info,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",

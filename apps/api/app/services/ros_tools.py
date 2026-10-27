@@ -29,6 +29,8 @@ def normalize(path: str) -> str:
 # apps/mcp/server.py; normalized at load time below. Covers READS + WRITES.
 _RAW: dict[tuple[str, str], str] = {
     # ── reads (incl. POST-reads) ──────────────────────────────────────────────
+    ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/plan"):                                 "get_plan",
+    ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback"):                             "get_feedback",
     ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions"):                   "list_document_revisions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions/diff"):              "diff_document_revisions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/agent/claims"):                                   "list_my_claims",
@@ -56,6 +58,13 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/parent"):                               "set_parent",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/links"):                                "link_issues",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/comments"):                             "add_comment",
+    # agent work journal
+    ("PUT",    "/api/v1/repos/{owner}/{repo}/issues/{n}/plan"):                                 "set_plan",
+    ("PATCH",  "/api/v1/repos/{owner}/{repo}/issues/{n}/plan/steps/{step}"):                    "update_plan_step",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/progress"):                             "post_progress",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback/{c}/addressed"):               "mark_feedback_addressed",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/questions"):                            "ask_question",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/subtasks"):                             "create_subtasks",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/prs"):                                  "link_pull_request",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/commits"):                              "link_commit",
     ("PATCH",  "/api/v1/repos/{owner}/{repo}/issues/{n}"):                                      "update_issue",

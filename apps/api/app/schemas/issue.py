@@ -105,6 +105,8 @@ class IssueCreate(IssueBase):
     group_ids: List[uuid.UUID] = []
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
     folder_ids: List[uuid.UUID] = []      # whole folders to attach at creation (atlas #255)
+    # Idempotency for agents: if an issue with this key exists in the repo, it's returned instead.
+    creation_key: Optional[str] = Field(None, max_length=80)
 
     _v_type = field_validator("type")(_valid_issue_type)
     _v_priority = field_validator("priority", mode="before")(_priority_alias)
@@ -194,6 +196,11 @@ class IssueResponse(IssueBase):
     parent: Optional[IssueRef] = None
     children: List[IssueRef] = []
 
+    # Agent work journal (single-issue GET only): {total, done, open}; {version, rollup}; latest progress.
+    subtasks: Optional[dict] = None
+    plan: Optional[dict] = None
+    agent_activity: Optional[dict] = None
+
     class Config:
         from_attributes = True
 
@@ -216,6 +223,9 @@ class CommentBase(BaseModel):
 class CommentCreate(CommentBase):
     """Schema for comment creation."""
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
+    # Comment on a plan step (agent work journal): shows under the step and reaches the agent via
+    # get_feedback.
+    step_id: Optional[uuid.UUID] = None
 
 
 class CommentUpdate(BaseModel):
@@ -231,6 +241,12 @@ class CommentResponse(CommentBase):
     created_at: datetime
     updated_at: datetime
     attachments: List[dict] = []  # files attached to this comment (populated by the handler)
+    # Agent work journal: comment | progress | question | answer, plus its metadata and whether an
+    # agent marked it addressed.
+    kind: str = "comment"
+    meta: Optional[dict] = None
+    addressed_at: Optional[datetime] = None
+    addressed_by_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True

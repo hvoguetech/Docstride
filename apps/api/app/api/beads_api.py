@@ -261,6 +261,7 @@ class CreateBeadRequest(BaseModel):
     parent_bead_id: Optional[str] = None  # discovered-from / child-of
     external_ref: Optional[str] = None  # link to our spec section or issue
     spec_id: Optional[str] = None
+    creation_key: Optional[str] = None  # idempotency: an existing issue with this key is returned
 
 
 class AddDependencyRequest(BaseModel):
@@ -717,6 +718,12 @@ async def create_bead(
     Postgres. A parent_bead_id records an inert 'parent' edge (mirrors decompose).
     An X-API-Key request is recorded as agent-created (created_via='agent')."""
     repository = _get_repository_or_404(owner, repo, db, current_user)
+    key = (data.creation_key or "").strip()[:80] or None
+    if key:
+        hit = db.query(Issue).filter(Issue.repository_id == repository.id, Issue.creation_key == key).first()
+        if hit is not None:
+            return {"bead_id": hit.external_ref or str(hit.id), "issue_id": str(hit.id),
+                    "issue_number": hit.number, "title": hit.title, "type": hit.type, "existing": True}
     from ..services.issue_numbering import allocate_issue_number
     next_number = allocate_issue_number(db, repository.id)
 
@@ -732,6 +739,7 @@ async def create_bead(
         author_id=current_user.id,
         external_ref=data.external_ref,
         created_via="agent" if x_api_key else "human",
+        creation_key=key,
     )
     db.add(issue)
     db.flush()

@@ -33,10 +33,13 @@ export function IssueLinksSection({
   owner,
   repo,
   issueNumber,
+  subtasks,
 }: {
   owner: string;
   repo: string;
   issueNumber: number;
+  /** Subtask rollup from the issue (done = closed or dev done). */
+  subtasks?: { total: number; done: number; open: number } | null;
 }) {
   const [links, setLinks] = useState<Links | null>(null);
   const [adding, setAdding] = useState(false);
@@ -189,7 +192,17 @@ export function IssueLinksSection({
         <div className="space-y-2">
           {buckets.filter((b) => b.items.length > 0).map((b) => (
             <div key={b.key}>
-              <div className="mb-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">{b.label}</div>
+              <div className="mb-0.5 flex items-center gap-2 text-[10px] uppercase tracking-wide text-muted-foreground">
+                <span>{b.key === 'children' ? 'Subtasks' : b.label}</span>
+                {b.key === 'children' && subtasks && subtasks.total > 0 && (
+                  <>
+                    <span className="normal-case tracking-normal">{subtasks.done}/{subtasks.total}</span>
+                    <span className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+                      <span className="block h-full rounded-full bg-emerald-500" style={{ width: `${Math.round((subtasks.done / subtasks.total) * 100)}%` }} />
+                    </span>
+                  </>
+                )}
+              </div>
               <div className="space-y-0.5">
                 {b.items.map((it) => (
                   <div key={it.number} className="flex items-center gap-2 group">

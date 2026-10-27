@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 import { toast } from 'sonner';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/markdown';
@@ -21,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
+import { AgentActivityStrip, PlanCard, ProgressGroup, QuestionCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import {
@@ -102,6 +103,11 @@ interface TimelineEvent {
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
   runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
   attachments?: any[];  // comment: files attached to this comment
+  // Agent work journal: comment | progress | question | answer, its metadata, and addressed marks.
+  kind?: string;
+  meta?: Record<string, any> | null;
+  addressedAt?: string | null;
+  addressedById?: string | null;
   createdAt: string;
 }
 
@@ -269,6 +275,8 @@ export default function IssuePage() {
           createdAt: data.created_at,
         });
         setBodyAttachments(data.attachments || []);
+        setAgentActivity(data.agent_activity || null);
+        setSubtaskRollup(data.subtasks || null);
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
         setReleaseId(data.release_id || null);
@@ -325,6 +333,10 @@ export default function IssuePage() {
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   // Description attachments: those already on the issue body, plus new ones picked while editing.
   const [bodyAttachments, setBodyAttachments] = useState<any[]>([]);
+  // Agent work journal: latest agent progress, subtask rollup, and a tick to refetch the journal.
+  const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
+  const [subtaskRollup, setSubtaskRollup] = useState<{ total: number; done: number; open: number } | null>(null);
+  const [journalTick, setJournalTick] = useState(0);
   const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
   // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
@@ -476,6 +488,10 @@ export default function IssuePage() {
         user: { username: usernameForId(c.author_id), avatarUrl: null },
         body: c.body,
         attachments: c.attachments,
+        kind: c.kind || 'comment',
+        meta: c.meta || null,
+        addressedAt: c.addressed_at || null,
+        addressedById: c.addressed_by_id || null,
         createdAt: c.created_at,
       }));
       const LABELS: Record<string, string> = {
@@ -534,7 +550,42 @@ export default function IssuePage() {
       cancelled = true;
     };
     // usernameForId depends on apiIssue; re-run when it loads so authors resolve.
-  }, [owner, repo, issueNumber, apiIssue]);
+  }, [owner, repo, issueNumber, apiIssue, journalTick]);
+
+  // Journal view of the timeline: plan-step comments go under their step (PlanCard), answers render
+  // inside their question, and consecutive progress updates by one author fold into one entry.
+  const { timelineView, stepComments, answersByQuestion } = useMemo(() => {
+    const toJ = (e: TimelineEvent): JournalComment => ({
+      id: e.id, kind: e.kind, body: e.body, meta: e.meta, addressed_at: e.addressedAt,
+      addressed_by_id: e.addressedById, user: e.user, createdAt: e.createdAt,
+    });
+    const steps: Record<string, JournalComment[]> = {};
+    const answers: Record<string, JournalComment> = {};
+    for (const e of timeline) {
+      if (e.type !== 'comment') continue;
+      if (e.meta?.step_id) (steps[e.meta.step_id] ??= []).push(toJ(e));
+      if (e.kind === 'answer' && e.meta?.question_id) answers[e.meta.question_id] = toJ(e);
+    }
+    const view: { key: string; event?: TimelineEvent; group?: JournalComment[]; question?: JournalComment }[] = [];
+    for (const e of timeline) {
+      if (e.type === 'comment' && (e.meta?.step_id || e.kind === 'answer')) continue;
+      if (e.type === 'comment' && e.kind === 'progress') {
+        const last = view[view.length - 1];
+        if (last?.group && last.group[0].user.username === e.user.username) { last.group.push(toJ(e)); continue; }
+        view.push({ key: `p-${e.id}`, group: [toJ(e)] });
+        continue;
+      }
+      if (e.type === 'comment' && e.kind === 'question') { view.push({ key: `q-${e.id}`, question: toJ(e) }); continue; }
+      view.push({ key: e.id, event: e });
+    }
+    return { timelineView: view, stepComments: steps, answersByQuestion: answers };
+  }, [timeline]);
+  const refreshJournal = () => {
+    setJournalTick((t) => t + 1);
+    apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`)
+      .then((d) => { setAgentActivity(d.agent_activity || null); setSubtaskRollup(d.subtasks || null); })
+      .catch(() => {});
+  };
 
   const commentCount = timeline.filter((e) => e.type === 'comment').length;
 
@@ -965,6 +1016,11 @@ export default function IssuePage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
           {/* Main content */}
           <div className="space-y-4 min-w-0">
+            {/* Agent work journal: who's working on it right now, and the plan. */}
+            <AgentActivityStrip activity={agentActivity} />
+            <PlanCard key={`plan-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+              stepComments={stepComments} onCommented={refreshJournal} />
+
             {/* Issue body */}
             <div className="relative">
               {/* Connector line */}
@@ -1046,7 +1102,17 @@ export default function IssuePage() {
 
             {/* Timeline */}
             <div className="space-y-0">
-              {timeline.map((event) => (
+              {timelineView.map((item) => item.group ? (
+                <div key={item.key} className="relative">
+                  <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
+                  <ProgressGroup items={item.group} />
+                </div>
+              ) : item.question ? (
+                <div key={item.key} className="relative">
+                  <QuestionCard owner={owner} repo={repo} issueNumber={issueNumber} q={item.question}
+                    answer={answersByQuestion[item.question.id]} onAnswered={refreshJournal} />
+                </div>
+              ) : ((event: TimelineEvent) => (
                 <div key={event.id} className="relative">
                   {/* Connector line */}
                   <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
@@ -1065,6 +1131,7 @@ export default function IssuePage() {
                             <span className="text-muted-foreground">
                               commented {relativeTime(event.createdAt)}
                             </span>
+                            {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
                           </div>
                         </div>
                       </CardHeader>
@@ -1159,7 +1226,7 @@ export default function IssuePage() {
                     </div>
                   )}
                 </div>
-              ))}
+              ))(item.event!))}
             </div>
 
             {/* Add comment */}
@@ -1555,7 +1622,7 @@ export default function IssuePage() {
             <LifecycleSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Linked issues (blocks / blocked-by / parent / children / related) */}
-            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} />
+            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
 
             {/* Attached folders (whole-folder links, resolve recursively) */}
             <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />

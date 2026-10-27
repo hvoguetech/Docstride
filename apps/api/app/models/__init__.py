@@ -5,6 +5,8 @@ from .workspace import Workspace
 from .repository import Repository, RepositoryMember
 from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
+from .issue_plan import IssuePlanStep, PLAN_STEP_STATUSES
+from .progress_sink import ProgressSink, SINK_KINDS, SINK_EVENTS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
 from .issue_view import IssueView
@@ -159,6 +161,8 @@ __all__ = [
     "SCAN_STATUSES",
     "INDEX_STATUSES",
     "Issue",
+    "IssuePlanStep",
+    "ProgressSink",
     "IssueDependency",
     "IssueEvent",
     "IssueView",

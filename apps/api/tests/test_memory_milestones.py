@@ -18,7 +18,8 @@ def test_plan_put_get_roundtrip(client, owner, repo, make_issue):
     assert r.status_code == 200, r.text
     r = client.get(base)
     steps = r.json()["steps"]
-    assert [s["status"] for s in steps] == ["done", "doing", "todo"]
+    # The working-memory plan is now the issue's journal plan: "todo" is stored as "pending".
+    assert [s["status"] for s in steps] == ["done", "doing", "pending"]
     assert steps[1]["text"] == "write the endpoint"
 
 

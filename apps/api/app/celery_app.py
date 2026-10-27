@@ -15,7 +15,8 @@ celery = Celery(
     backend=settings.CELERY_RESULT_BACKEND or settings.REDIS_URL,
     include=["app.tasks.support_tasks", "app.tasks.onyx_tasks", "app.tasks.run_reaper",
              "app.tasks.agent_tasks", "app.tasks.semantica_tasks", "app.tasks.doc_parse_tasks",
-             "app.tasks.sync_tasks", "app.tasks.github_doc_mirror_tasks"],
+             "app.tasks.sync_tasks", "app.tasks.github_doc_mirror_tasks",
+             "app.tasks.progress_sink_tasks"],
 )
 
 celery.conf.update(
