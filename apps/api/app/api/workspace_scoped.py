@@ -609,10 +609,16 @@ async def list_workspace_documents_enriched(
                 _waiting_doc_ids.add(did)
     waiting_on_me = len(_waiting_doc_ids)
 
+    # Stages: one workspace stage list, resolved per doc (no per-row query).
+    from ..services import document_lifecycle as _lifecycle
+    _stages = _lifecycle.list_stages(db, workspace.id)
+    db.commit()   # persist the default stages if this was the workspace's first look
+
     rows = []
     for d in docs:
         owner_username, owner_avatar = owners.get(d.author_id, (None, None))
         rows.append(DocumentListingRow(
+            stage=_lifecycle.effective_stage(db, d, _stages),
             id=d.id,
             title=d.title,
             updated_at=d.updated_at,

@@ -121,13 +121,10 @@ def test_custom_stage_within_phase_and_cross_phase_refused(client, owner, ws_rep
     assert ok.status_code == 200 and ok.json()["name"] == "Legal Review"
     assert client.get(base).json()["stage"]["key"] == "legal-review"
 
-    cross = client.put(f"{base}/stage", json={"stage_key": "ready-for-code"})
-    assert cross.status_code == 409 and "approve" in cross.json()["detail"]
-
-    # A phase change made elsewhere (approval) lands on that phase's first stage.
-    doc.readiness = "agent_ready"
+    # A phase change made elsewhere lands on that phase's first stage.
+    doc.readiness = "needs_rework"
     db.flush()
-    assert client.get(base).json()["stage"]["phase"] == "approved"
+    assert client.get(base).json()["stage"]["phase"] == "rework"
 
 
 def test_each_phase_keeps_a_stage(client, support_ws):
@@ -179,3 +176,57 @@ def test_live_version_change_is_queued_after_commit(db, ws_repo, make_spec_doc, 
     assert str(rev.id) in db.info.get(github_doc_mirror._PENDING, set())
     github_doc_mirror._after_commit(db)        # what SQLAlchemy runs on COMMIT
     assert str(rev.id) in queued
+
+
+def test_listing_shows_each_documents_stage(client, db, support_ws, owner):
+    from app.models.document import Document, DocumentRevision
+    doc = Document(workspace_id=support_ws.id, title="Listed", author_id=owner.id, readiness="in_review")
+    db.add(doc); db.flush()
+    rev = DocumentRevision(document_id=doc.id, revision_number=1, editor_id=owner.id, title="Listed",
+                           content_json={"type": "doc", "content": []}, content_html="", content_text="x")
+    db.add(rev); db.flush()
+    doc.current_revision_id = rev.id; db.flush()
+    rows = client.get(f"/api/v1/workspaces/{support_ws.slug}/documents/listing").json()["documents"]
+    row = next(r for r in rows if r["id"] == str(doc.id))
+    assert row["stage"]["key"] == "in_review" and row["stage"]["phase"] == "review"
+
+
+
+# ── moving across phases runs the lifecycle step ────────────────────────────────
+
+def test_move_to_review_submits(client, owner, ws_repo, make_spec_doc, db):
+    doc = make_spec_doc()                                   # draft, no sections → no AC bar
+    r = client.put(f"{_docs(owner, ws_repo)}/{doc.id}/stage", json={"stage_key": "in_review"})
+    assert r.status_code == 200, r.text
+    db.refresh(doc)
+    assert doc.readiness == "in_review" and doc.review_status == "pending"
+
+
+def test_person_with_review_rights_approves_by_moving(client, owner, ws_repo, make_spec_doc, db):
+    doc = make_spec_doc(readiness="in_review")
+    r = client.put(f"{_docs(owner, ws_repo)}/{doc.id}/stage", json={"stage_key": "approved"})
+    assert r.status_code == 200, r.text
+    db.refresh(doc)
+    assert doc.readiness == "agent_ready" and doc.is_locked is True
+
+
+def test_agent_cannot_approve_by_moving(client, owner, ws_repo, agent_user, make_spec_doc, db):
+    doc = make_spec_doc(readiness="in_review")
+    client.set_user(agent_user)
+    r = client.put(f"{_docs(owner, ws_repo)}/{doc.id}/stage", json={"stage_key": "approved"})
+    assert r.status_code == 403
+    db.refresh(doc)
+    assert doc.readiness == "in_review"
+
+
+def test_cannot_skip_steps(client, owner, ws_repo, make_spec_doc):
+    doc = make_spec_doc()                                   # draft
+    r = client.put(f"{_docs(owner, ws_repo)}/{doc.id}/stage", json={"stage_key": "approved"})
+    assert r.status_code == 409 and "submit" in r.json()["detail"]
+
+
+def test_spec_with_sections_keeps_ac_bar(client, owner, ws_repo, make_spec_doc, make_section):
+    doc = make_spec_doc()
+    make_section(doc, title="Payments")                     # requirement section without ACs
+    r = client.put(f"{_docs(owner, ws_repo)}/{doc.id}/stage", json={"stage_key": "in_review"})
+    assert r.status_code == 422 and "acceptance criteria" in r.json()["detail"]

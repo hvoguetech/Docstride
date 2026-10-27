@@ -21,7 +21,7 @@ import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { ScrollText, Plus, Upload, Loader2, Table, LayoutGrid, FolderTree, BookOpen, FolderPlus } from 'lucide-react';
+import { ScrollText, Plus, Upload, Loader2, Table, LayoutGrid, FolderTree, BookOpen, FolderPlus, SquareKanban } from 'lucide-react';
 import { WorkspaceDocsSidebar } from './workspace-docs-sidebar';
 import { DocumentsListing } from './documents-listing';
 import { DocPreviewPane } from './doc-preview-pane';
@@ -39,13 +39,13 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const qc = useQueryClient();
   const { prompt, node: dialogNode } = useDialogs();
   const [selectedId, setSelectedId] = useState<string | null>(initialDocId);
-  // Browse mode (the design's table / cards / tree). A deep-linked doc starts in tree (master-detail).
-  const [view, setView] = useState<'table' | 'cards' | 'tree'>(initialDocId ? 'tree' : 'table');
+  // Browse mode (table / cards / board-by-stage / tree). A deep-linked doc starts in tree (master-detail).
+  const [view, setView] = useState<'table' | 'cards' | 'board' | 'tree'>(initialDocId ? 'tree' : 'table');
   useEffect(() => {
     if (initialDocId) return;
-    try { const v = localStorage.getItem('settings.docsView'); if (v === 'table' || v === 'cards' || v === 'tree') setView(v); } catch { /* ignore */ }
+    try { const v = localStorage.getItem('settings.docsView'); if (v === 'table' || v === 'cards' || v === 'board' || v === 'tree') setView(v); } catch { /* ignore */ }
   }, [initialDocId]);
-  const changeView = (v: 'table' | 'cards' | 'tree') => {
+  const changeView = (v: 'table' | 'cards' | 'board' | 'tree') => {
     setView(v);
     try { localStorage.setItem('settings.docsView', v); } catch { /* ignore */ }
   };
@@ -183,7 +183,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
         )}
         <div className="ml-auto flex items-center gap-2">
           <div className="flex items-center gap-0.5 rounded-[9px] bg-muted/60 p-0.5">
-            {([['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['tree', FolderTree, 'Folders']] as const).map(([v, Icon, t]) => (
+            {([['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by stage'], ['tree', FolderTree, 'Folders']] as const).map(([v, Icon, t]) => (
               <button key={v} title={t} onClick={() => changeView(v)}
                 className={cn('flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors', view === v ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
                 <Icon className="h-3.5 w-3.5" />

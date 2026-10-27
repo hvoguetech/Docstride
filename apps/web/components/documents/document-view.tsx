@@ -1705,13 +1705,13 @@ function LabelChips({ labels, className }: { labels?: VersionLabelChip[]; classN
 }
 
 const PHASE_HOW: Record<string, string> = {
-  review: 'Reached by submitting for review', approved: 'Reached by approval (human)',
-  rework: 'Reached when a reviewer requests changes', editing: 'Reached by reopening for editing',
-  building: 'Reached when an agent claims the work', done: 'Reached when the work is closed',
+  review: 'Submits it for review', approved: 'Approves it (owner, admin or assigned reviewer)',
+  rework: 'Requests changes (owner, admin or assigned reviewer)', editing: 'Reopens it for editing',
+  building: 'Marks it in progress', done: 'Marks it done',
 };
 
-/** The document's stage pill — pick another stage of the current phase; other phases are reached by
- *  the lifecycle actions (submit / approve / request changes), which enforce the gates. */
+/** The document's stage pill — pick any stage. Within the current phase it just moves; into another
+ *  phase the server runs that lifecycle step (submit / approve / request changes …) with its gates. */
 function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: string; stage: DocStage; onChanged: () => void }) {
   const { data: stages } = useApi<DocStage[]>(`/workspaces/${slug}/document-stages`);
   const choose = async (key: string) => {
@@ -1734,7 +1734,7 @@ function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: 
         {(stages ?? []).map((st) => {
           const samePhase = st.phase === stage.phase;
           return (
-            <DropdownMenuItem key={st.key} disabled={!samePhase} onClick={() => samePhase && st.key !== stage.key && void choose(st.key)}
+            <DropdownMenuItem key={st.key} onClick={() => st.key !== stage.key && void choose(st.key)}
               title={samePhase ? undefined : PHASE_HOW[st.phase]} className="flex items-center gap-2">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: st.color }} />
               <span className="flex-1 truncate">{st.name}</span>
@@ -1743,7 +1743,7 @@ function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: 
           );
         })}
         <DropdownMenuSeparator />
-        <div className="px-2 py-1 text-[10.5px] leading-snug text-muted-foreground">Other phases are reached by the lifecycle actions (submit, approve, request changes).</div>
+        <div className="px-2 py-1 text-[10.5px] leading-snug text-muted-foreground">Moving to another phase runs that step — submit, approve, request changes — with its checks. Approving needs an owner, admin or assigned reviewer.</div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

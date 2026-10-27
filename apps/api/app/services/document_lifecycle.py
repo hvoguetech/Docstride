@@ -178,24 +178,119 @@ def effective_stage(db: Session, doc: Document, stages: Optional[list] = None) -
     return stage_dict(chosen or in_phase[0])
 
 
+# Phase changes a stage move may make, and what each one does (mirrors the spec lifecycle endpoints in
+# api/documents.py: submit-for-review / approve / request-changes / resume-editing, plus the
+# build/done moves normally driven by claim + close).
+_PHASE_STEP = {
+    ("draft", "in_review"): "submit",
+    ("in_review", "agent_ready"): "approve",
+    ("in_review", "needs_rework"): "request_changes",
+    ("needs_rework", "draft"): "resume",
+    ("agent_ready", "in_progress"): "start",
+    ("in_progress", "done"): "finish",
+    ("in_progress", "needs_rework"): "rework",
+    ("done", "in_progress"): "reopen",
+}
+# Steps that release or reassign work downstream — a person must do them (accountability rule).
+_HUMAN_STEPS = {"approve", "request_changes", "start", "finish", "rework", "reopen"}
+_PATH_HINT = {
+    "draft": "Draft → In Review (submit)",
+    "in_review": "In Review → Approved (approve) or → Needs Rework (request changes)",
+    "needs_rework": "Needs Rework → Draft (reopen)",
+    "agent_ready": "Approved → In Progress",
+    "in_progress": "In Progress → Done, or → Needs Rework",
+    "done": "Done → In Progress (reopen)",
+}
+
+
+def _may_review(db: Session, doc: Document, user) -> bool:
+    """Approve / request changes: the workspace owner or an admin, the repo owner (repo docs), or a
+    reviewer this document is waiting on."""
+    from ..models.document import DocumentReview, ReviewStatus
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+    ws_id = doc_workspace_id(db, doc)
+    ws = db.query(Workspace).filter(Workspace.id == ws_id).first() if ws_id else None
+    if ws is not None and (ws.owner_id == user.id or "admin" in (get_user_roles(user.username, ws.slug) or [])):
+        return True
+    if doc.repository_id:
+        from ..models.repository import Repository
+        repo = db.query(Repository).filter(Repository.id == doc.repository_id).first()
+        if repo is not None and repo.owner_id == user.id:
+            return True
+    return db.query(DocumentReview).filter(
+        DocumentReview.document_id == doc.id, DocumentReview.reviewer_id == user.id,
+        DocumentReview.status == ReviewStatus.PENDING).first() is not None
+
+
+def _ac_bar(db: Session, doc: Document) -> None:
+    """A structured spec (one with sections) needs acceptance criteria on every requirement section
+    before review/approval — the same bar as the spec endpoints. Plain documents have no sections and
+    aren't held to it."""
+    from ..api.documents import _sections_missing_ac
+    missing = _sections_missing_ac(doc, db)
+    if missing:
+        raise HTTPException(status_code=422,
+                            detail=f"{len(missing)} section(s) missing acceptance criteria: {', '.join(missing[:3])}")
+
+
+def _change_phase(db: Session, doc: Document, target_readiness: str, user, *,
+                  from_name: str = "", to_name: str = "") -> None:
+    """Run the lifecycle step from the document's readiness to ``target_readiness`` with its gates."""
+    from sqlalchemy import func
+    from ..core.actors import require_human
+    from ..models.document import DocumentComment, DocumentLockLog, DocumentReview, ReviewStatus
+    cur = _readiness(doc)
+    step = _PHASE_STEP.get((cur, target_readiness))
+    if step is None:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Can't move straight from {from_name or cur} to {to_name or target_readiness} — "
+                                   f"next step from here: {_PATH_HINT.get(cur, 'none')}.")
+    if step in _HUMAN_STEPS:
+        require_human(user, "This stage change")
+    if step in ("approve", "request_changes") and not _may_review(db, doc, user):
+        raise HTTPException(status_code=403, detail="Only a workspace owner/admin or an assigned reviewer can do this")
+    if step in ("submit", "approve"):
+        _ac_bar(db, doc)
+    if step == "approve":
+        open_comments = db.query(DocumentComment).filter(
+            DocumentComment.document_id == doc.id, DocumentComment.resolved.is_(False)).count()
+        if open_comments:
+            raise HTTPException(status_code=409,
+                                detail=f"{open_comments} unresolved comment(s) must be resolved before approval")
+
+    doc.readiness = target_readiness
+    if step in ("submit", "resume"):
+        doc.review_status = "pending"
+    elif step == "approve":
+        doc.review_status = "approved"
+        doc.is_locked, doc.locked_by_id, doc.locked_at = True, user.id, func.now()
+        doc.lock_reason = "Approved agent-ready (spec gate)"
+        db.add(DocumentReview(document_id=doc.id, reviewer_id=user.id, requested_by_id=user.id,
+                              status=ReviewStatus.APPROVED, body="Approved (moved to an approved stage)"))
+        db.add(DocumentLockLog(document_id=doc.id, action="lock", user_id=user.id, reason="spec gate: agent_ready"))
+    elif step in ("request_changes", "rework"):
+        doc.review_status = "changes_requested"
+        doc.is_locked, doc.locked_by_id, doc.locked_at, doc.lock_reason = False, None, None, None
+        db.add(DocumentReview(document_id=doc.id, reviewer_id=user.id, requested_by_id=user.id,
+                              status=ReviewStatus.CHANGES_REQUESTED, body="Changes requested (moved to a rework stage)"))
+
+
 def set_stage(db: Session, doc: Document, key: str, user) -> dict:
-    """Move the document to another stage of its CURRENT phase. Changing phase (e.g. into review or
-    approved) still goes through the existing actions, which enforce the gates."""
+    """Move the document to a stage. Within its current phase the move is free. Into another phase it
+    runs that lifecycle step with the same gates as the spec actions (submit / approve / request
+    changes / reopen; start / finish / reopen for built work): approval and other release steps need a
+    person with review rights, steps can't be skipped, and structured specs keep their AC bar."""
     stages = list_stages(db, doc_workspace_id(db, doc))
     target = next((s for s in stages if s.key == key), None)
     if target is None:
         raise HTTPException(status_code=404, detail=f"No stage '{key}' in this workspace")
+    before = effective_stage(db, doc, stages)
     phase = READINESS_PHASE.get(_readiness(doc))
     if target.phase != phase:
-        how = {"review": "submit it for review", "approved": "approve it (human)",
-               "rework": "request changes", "editing": "reopen it for editing"}.get(target.phase, "use its lifecycle action")
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=(f"'{target.name}' is in the {target.phase} phase but this document is in the {phase} phase — "
-                    f"to move phases, {how}."),
-        )
-    if doc.stage_key != target.key:
-        before = effective_stage(db, doc, stages)
+        _change_phase(db, doc, PHASE_READINESS[target.phase], user,
+                      from_name=(before or {}).get("name", ""), to_name=target.name)
+    if doc.stage_key != target.key or target.phase != phase:
         doc.stage_key = target.key
         activity_log.record_event(
             db, "document_stage_changed", repository_id=doc.repository_id,

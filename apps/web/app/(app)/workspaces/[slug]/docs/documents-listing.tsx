@@ -19,6 +19,7 @@ import { relativeTime } from '@/lib/relative-time';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';
+import { toast } from 'sonner';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Loader2, FileText, BookOpen, Compass, Search, ChevronDown, ArrowUpDown,
@@ -26,6 +27,8 @@ import {
 } from 'lucide-react';
 
 interface Reviewer { username: string; status: string }
+/** A workspace-defined document stage; `phase` is the built-in phase it belongs to. */
+interface Stage { key: string; name: string; color: string; phase: string }
 interface DocRow {
   id: string;
   title: string;
@@ -38,6 +41,7 @@ interface DocRow {
   comment_count: number;
   reviewers: Reviewer[];
   parse_status?: string | null;   // set = uploaded knowledge; null = authored spec (atlas #654)
+  stage?: Stage | null;           // lifecycle stage (custom, per workspace)
 }
 interface ListingResponse { documents: DocRow[]; total: number; waiting_on_me: number }
 interface Member { username: string; email?: string | null; role?: string }
@@ -49,6 +53,30 @@ const STATUS_META: Record<string, { label: string; dot: string; badge: string }>
   indexed:   { label: 'Indexed',   dot: 'bg-info',             badge: 'pill-info' },
 };
 const statusMeta = (s: string) => STATUS_META[s] ?? STATUS_META.draft;
+
+const PHASE_LABEL: Record<string, string> = {
+  editing: 'Editing', review: 'Review', rework: 'Rework', approved: 'Approved for build',
+  building: 'Building', done: 'Done',
+};
+
+/** The document's stage as a coloured dot + name; falls back to the derived status. */
+function StageCell({ d }: { d: DocRow }) {
+  if (d.stage) {
+    return (
+      <span className="flex min-w-0 items-center gap-2" title={`${d.stage.name} · ${PHASE_LABEL[d.stage.phase] ?? d.stage.phase} phase`}>
+        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: d.stage.color }} />
+        <span className="truncate text-[12.5px] text-foreground/75">{d.stage.name}</span>
+      </span>
+    );
+  }
+  const st = statusMeta(d.status);
+  return (
+    <span className="flex items-center gap-2">
+      <span className={cn('h-1.5 w-1.5 rounded-full', st.dot)} />
+      <span className="text-[12.5px] text-foreground/70">{st.label}</span>
+    </span>
+  );
+}
 
 // Deterministic avatar tint from a username (design gives each owner a distinct chip color).
 const AVATAR_COLORS = ['#4F46E5', '#0F766E', '#7C3AED', '#B45309', '#BE123C', '#2563EB', '#047857'];
@@ -185,11 +213,13 @@ export function DocumentsListing({
   slug, view, onOpen, onMeta,
 }: {
   slug: string;
-  view: 'table' | 'cards';
+  view: 'table' | 'cards' | 'board';
   onOpen: (id: string) => void;
   onMeta?: (m: { total: number }) => void;
 }) {
-  const { data, loading } = useApi<ListingResponse>(`/workspaces/${slug}/documents/listing`);
+  const { data, loading, refetch } = useApi<ListingResponse>(`/workspaces/${slug}/documents/listing`);
+  const { data: stagesData } = useApi<Stage[]>(`/workspaces/${slug}/document-stages`);
+  const stages = useMemo(() => stagesData ?? [], [stagesData]);
   const { user } = useCurrentUser();
   const me = user?.username ?? null;
 
@@ -198,6 +228,7 @@ export function DocumentsListing({
   // Filters
   const [q, setQ] = useState('');
   const [reviewer, setReviewer] = useState<string>('');            // '' = any reviewer
+  const [stageFilter, setStageFilter] = useState<string>('');      // '' = any stage
   const [sort, setSort] = useState<SortKey>('updated');
 
   const preview = useDocPreview(slug);
@@ -224,6 +255,7 @@ export function DocumentsListing({
         if (!hay.includes(needle)) return false;
       }
       if (reviewer && !d.reviewers.some((r) => r.username === reviewer)) return false;
+      if (stageFilter && d.stage?.key !== stageFilter) return false;
       return true;
     });
     rows = [...rows].sort((a, b) => {
@@ -231,10 +263,29 @@ export function DocumentsListing({
       return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
     });
     return rows;
-  }, [docs, q, reviewer, sort]);
+  }, [docs, q, reviewer, stageFilter, sort]);
 
-  const anyFilter = !!(q || reviewer);
-  const clearFilters = () => { setQ(''); setReviewer(''); };
+  const anyFilter = !!(q || reviewer || stageFilter);
+  const clearFilters = () => { setQ(''); setReviewer(''); setStageFilter(''); };
+
+  // Board: drop a card on another stage. Same-phase moves are free; a move into another phase runs
+  // that lifecycle step (submit / approve / request changes …) on the server with its gates — the
+  // API refuses skipped steps and agent/key approvals and says why.
+  const [moving, setMoving] = useState<string | null>(null);
+  const moveTo = async (docId: string, stage: Stage) => {
+    const doc = docs.find((d) => d.id === docId);
+    if (!doc || doc.stage?.key === stage.key) return;
+    setMoving(docId);
+    try {
+      await apiFetch(`/workspaces/${slug}/documents/${docId}/stage`, { method: 'PUT', body: JSON.stringify({ stage_key: stage.key }) });
+      toast.success(`Moved to ${stage.name}`);
+      refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not move the document');
+    } finally {
+      setMoving(null);
+    }
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
@@ -252,6 +303,23 @@ export function DocumentsListing({
 
         {/* Reviewer filter (searchable) */}
         <ReviewerFilter members={members} me={me} value={reviewer} onChange={setReviewer} />
+
+        {/* Stage filter */}
+        {stages.length > 0 && (
+          <div className="relative">
+            <select
+              value={stageFilter}
+              onChange={(e) => setStageFilter(e.target.value)}
+              aria-label="Filter by stage"
+              className={cn('h-8 appearance-none rounded-md border bg-background pl-3 pr-7 text-[13px]',
+                stageFilter ? 'text-foreground' : 'text-muted-foreground')}
+            >
+              <option value="">Any stage</option>
+              {stages.map((st) => <option key={st.key} value={st.key}>{st.name}</option>)}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          </div>
+        )}
 
         {anyFilter && (
           <button onClick={clearFilters} className="inline-flex h-8 items-center gap-1 px-2 text-[12.5px] text-muted-foreground hover:text-foreground">
@@ -291,14 +359,13 @@ export function DocumentsListing({
             <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground/80">
               <span className="w-[17px] shrink-0" />
               <span className="flex-1">Name</span>
-              <span className="w-[118px] shrink-0">Status</span>
+              <span className="w-[140px] shrink-0">Stage</span>
               <span className="w-[72px] shrink-0">Owner</span>
               <span className="w-[86px] shrink-0 text-right">Updated</span>
             </div>
             <div className="overflow-hidden rounded-xl border border-border">
               {filtered.map((d, i) => {
                 const Icon = categoryIcon(d.category_slug);
-                const st = statusMeta(d.status);
                 const t = relativeTime(d.updated_at);
                 const sub = [d.category_name, d.comment_count ? `${d.comment_count} comment${d.comment_count === 1 ? '' : 's'}` : null]
                   .filter(Boolean).join(' · ');
@@ -318,10 +385,7 @@ export function DocumentsListing({
                       <span className="block truncate text-[14px] font-medium text-foreground">{d.title || 'Untitled'}</span>
                       {sub && <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">{sub}</span>}
                     </span>
-                    <span className="flex w-[118px] shrink-0 items-center gap-2">
-                      <span className={cn('h-1.5 w-1.5 rounded-full', st.dot)} />
-                      <span className="text-[12.5px] text-foreground/70">{st.label}</span>
-                    </span>
+                    <span className="w-[140px] shrink-0"><StageCell d={d} /></span>
                     <span className="w-[72px] shrink-0"><OwnerAvatar username={d.owner_username} /></span>
                     <span className="w-[86px] shrink-0 text-right text-[12.5px] text-muted-foreground" title={t.abs}>{t.rel}</span>
                   </button>
@@ -330,6 +394,8 @@ export function DocumentsListing({
             </div>
           </div>
         </div>
+      ) : view === 'board' ? (
+        <StageBoard stages={stages} docs={filtered} moving={moving} onOpen={onOpen} onMove={moveTo} />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto bg-card px-8 py-6">
           <div className="mx-auto grid max-w-[1180px] gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(276px,1fr))]">
@@ -348,7 +414,9 @@ export function DocumentsListing({
                   <div className="flex items-center gap-2">
                     <Icon className="h-[15px] w-[15px] shrink-0 text-primary" />
                     <span className="flex-1 truncate text-[14px] font-semibold">{d.title || 'Untitled'}</span>
-                    <span className={cn('pill', st.badge)}><span className="dot" />{st.label}</span>
+                    {d.stage
+                      ? <span className="pill pill-muted"><span className="dot" style={{ background: d.stage.color }} />{d.stage.name}</span>
+                      : <span className={cn('pill', st.badge)}><span className="dot" />{st.label}</span>}
                   </div>
                   {d.category_name && <div className="text-[12px] text-muted-foreground">{d.category_name}</div>}
                   <div className="mt-1 flex items-center gap-2 border-t border-border/60 pt-2.5">
@@ -455,5 +523,97 @@ function FilterOption({ label, sub, active, onClick }: { label: string; sub?: st
       </span>
       {active && <Check className="h-3.5 w-3.5 text-primary" />}
     </button>
+  );
+}
+
+
+// ── Board view: one column per stage (like an issue board) ─────────────────────────
+
+function StageBoard({
+  stages, docs, moving, onOpen, onMove,
+}: {
+  stages: Stage[];
+  docs: DocRow[];
+  moving: string | null;
+  onOpen: (id: string) => void;
+  onMove: (docId: string, stage: Stage) => void;
+}) {
+  const [over, setOver] = useState<string | null>(null);
+  const byStage = useMemo(() => {
+    const m: Record<string, DocRow[]> = {};
+    for (const st of stages) m[st.key] = [];
+    for (const d of docs) if (d.stage && m[d.stage.key]) m[d.stage.key].push(d);
+    return m;
+  }, [stages, docs]);
+
+  if (!stages.length) {
+    return <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">No stages defined for this workspace.</div>;
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden bg-muted/20 px-5 py-4">
+      <div className="flex h-full gap-3">
+        {stages.map((st, i) => {
+          const items = byStage[st.key] ?? [];
+          const phaseStart = i === 0 || stages[i - 1].phase !== st.phase;
+          return (
+            <div key={st.key} className="flex h-full w-[264px] shrink-0 flex-col">
+              <div className="h-4 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70">
+                {phaseStart ? (PHASE_LABEL[st.phase] ?? st.phase) : ''}
+              </div>
+              <div
+                onDragOver={(e) => { e.preventDefault(); setOver(st.key); }}
+                onDragLeave={() => setOver((o) => (o === st.key ? null : o))}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const id = e.dataTransfer.getData('text/plain');
+                  setOver(null);
+                  if (id) onMove(id, st);
+                }}
+                className={cn('flex min-h-0 flex-1 flex-col rounded-xl border bg-card transition-colors',
+                  over === st.key && 'border-primary/60 bg-primary/[0.03]')}
+              >
+                <div className="flex items-center gap-2 border-b border-border/70 px-3 py-2">
+                  <span className="h-2 w-2 rounded-full" style={{ background: st.color }} />
+                  <span className="flex-1 truncate text-[13px] font-semibold">{st.name}</span>
+                  <span className="text-[11.5px] text-muted-foreground">{items.length}</span>
+                </div>
+                <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
+                  {items.map((d) => {
+                    const Icon = categoryIcon(d.category_slug);
+                    const t = relativeTime(d.updated_at);
+                    return (
+                      <button
+                        key={d.id}
+                        draggable
+                        onDragStart={(e) => { e.dataTransfer.setData('text/plain', d.id); }}
+                        onDragEnd={() => setOver(null)}
+                        onClick={() => onOpen(d.id)}
+                        className={cn('block w-full rounded-lg border border-border bg-background p-2.5 text-left transition-shadow hover:shadow-sm',
+                          moving === d.id && 'opacity-60')}
+                      >
+                        <div className="flex items-start gap-2">
+                          <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary/70" />
+                          <span className="line-clamp-2 text-[13px] font-medium">{d.title || 'Untitled'}</span>
+                        </div>
+                        <div className="mt-2 flex items-center gap-2">
+                          <OwnerAvatar username={d.owner_username} size={18} />
+                          <span className="text-[11px] text-muted-foreground" title={t.abs}>{t.rel}</span>
+                          {d.comment_count > 0 && (
+                            <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+                              <MessageSquare className="h-3 w-3" />{d.comment_count}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {!items.length && <div className="px-1 py-3 text-center text-[11.5px] text-muted-foreground/70">Nothing here</div>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }

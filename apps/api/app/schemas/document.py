@@ -338,6 +338,8 @@ class DocumentListingRow(BaseModel):
     updated_at: datetime
     # Derived display status: draft | in_review | approved | indexed
     status: str
+    # The document's lifecycle stage {key, name, color, phase, readiness} (workspace-defined stages).
+    stage: Optional[dict] = None
     category_name: Optional[str] = None
     category_slug: Optional[str] = None
     owner_username: Optional[str] = None
