@@ -96,23 +96,23 @@ export function NewFileDialog({
         </DialogHeader>
         <div className="space-y-4 py-1">
           <div className="space-y-1.5">
-            <Label>Type</Label>
+            <Label htmlFor="new-file-type">Type</Label>
             <Select value={kind} onValueChange={(v) => setKind(v as NewFileKind)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger id="new-file-type"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {types.map((t) => <SelectItem key={t.kind} value={t.kind}>{t.label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
           <div className="space-y-1.5">
-            <Label>Location</Label>
+            <Label htmlFor="new-file-location">Location</Label>
             <Select value={folderId} onValueChange={setFolderId}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger id="new-file-location"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {[{ id: ROOT, path: '' }, ...folders].map((f) => (
                   <SelectItem key={f.id} value={f.id}>
                     <span className="inline-flex items-center gap-2">
-                      <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <Folder aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
                       /{f.path ? ` ${f.path}` : ''}
                     </span>
                   </SelectItem>
@@ -133,9 +133,12 @@ export function NewFileDialog({
                 onKeyDown={(e) => { if (e.key === 'Enter') create(); }}
                 placeholder="document"
                 autoComplete="off"
+                aria-describedby="new-file-ext"
                 className="h-full min-w-0 flex-1 bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground"
               />
-              <span className="shrink-0 select-none pr-3 font-mono text-sm text-muted-foreground">{type.ext}</span>
+              <span id="new-file-ext" className="shrink-0 select-none pr-3 font-mono text-sm text-muted-foreground">
+                <span className="sr-only">File extension: </span>{type.ext}
+              </span>
             </div>
           </div>
         </div>

@@ -9,8 +9,8 @@ import { getCurrentUser } from "@/lib/auth";
 const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: "Ramanaos",
-  description: "Ramanaos — spec-driven project management for humans and agents",
+  title: "Docstride",
+  description: "Docstride — spec-driven project management for humans and agents",
 };
 
 export default async function RootLayout({

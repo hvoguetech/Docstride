@@ -17,11 +17,12 @@ import {
 } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { HeroPlayer } from '@/components/hero/hero-player';
+import { APP_NAME, DocstrideMark } from '@/components/brand/docstride-logo';
 
 export const metadata: Metadata = {
-  title: 'Ramanaos — spec-driven development, run by agents',
+  title: 'Docstride — spec-driven development, run by agents',
   description:
-    'Ramanaos turns specs into software with AI coding agents you can trust: every run traced, loops and token-burn detected, and a human accountable on every close.',
+    'Docstride turns specs into software with AI coding agents you can trust: every run traced, loops and token-burn detected, and a human accountable on every close.',
 };
 
 // Public marketing landing page at `/`. Server-rendered (SEO + auth-aware nav); the
@@ -153,7 +154,7 @@ export default async function LandingPage() {
         </h2>
         <p className="mt-3 max-w-2xl text-white/60">
           Coding agents are fast, but unsupervised they hallucinate, loop, and quietly burn
-          budget. Ramanaos puts a spec, a trace, and a human between the agent and your codebase.
+          budget. Docstride puts a spec, a trace, and a human between the agent and your codebase.
         </p>
         <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {PROBLEMS.map((p) => (
@@ -226,7 +227,7 @@ export default async function LandingPage() {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-primary/15 via-transparent to-primary/15" />
         <div className="relative mx-auto max-w-4xl px-6 py-24 text-center">
           <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 py-1 text-xs font-medium text-primary">
-            <ShieldCheck className="h-3.5 w-3.5" /> The Ramanaos difference
+            <ShieldCheck className="h-3.5 w-3.5" /> The Docstride difference
           </span>
           <h2 className="mt-6 text-3xl font-bold tracking-tight sm:text-5xl">
             Agents execute.{' '}
@@ -273,10 +274,8 @@ export default async function LandingPage() {
       <footer className="border-t border-white/10">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 py-10 text-sm text-white/50 sm:flex-row">
           <div className="flex items-center gap-2">
-            <div className="flex h-6 w-6 items-center justify-center rounded bg-gradient-to-br from-primary to-primary/70 text-xs font-bold text-white">
-              R
-            </div>
-            <span>Ramanaos — spec-driven development, run by agents.</span>
+            <DocstrideMark size={24} />
+            <span>{APP_NAME} — spec-driven development, run by agents.</span>
           </div>
           <div className="flex items-center gap-6">
             <a href="/user-guide.html" className="transition-colors hover:text-white">Docs</a>

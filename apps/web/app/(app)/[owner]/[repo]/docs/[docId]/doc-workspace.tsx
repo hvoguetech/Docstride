@@ -364,7 +364,8 @@ export function DocWorkspace({
                     'flex shrink-0 items-center gap-1',
                     // Smaller icon buttons (References / Share / More, and a visual item's Lock /
                     // History / Save) without threading a size prop through each of them.
-                    compactHeader && '[&_button]:h-7 [&_button]:w-7 [&_button_svg]:h-3.5 [&_button_svg]:w-3.5',
+                    // (Labelled buttons opt out with data-wide.)
+                    compactHeader && '[&_button:not([data-wide])]:h-7 [&_button:not([data-wide])]:w-7 [&_button_svg]:h-3.5 [&_button_svg]:w-3.5',
                   )}
                 >
                   {hideTitle && (artifactKind || directEdit) && <div ref={setArtifactActionsSlot} className="flex items-center" />}

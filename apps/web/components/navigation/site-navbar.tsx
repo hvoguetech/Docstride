@@ -7,6 +7,7 @@ import { ArrowRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { NotificationBell } from '@/components/navigation/notification-bell';
 import { UserMenu } from '@/components/navigation/user-menu';
+import { APP_NAME, DocstrideMark } from '@/components/brand/docstride-logo';
 
 export interface SiteNavbarUser {
   username: string;
@@ -39,18 +40,23 @@ export function SiteNavbar({ user }: { user: SiteNavbarUser | null }) {
   return (
     <header
       className={cn(
-        'sticky top-0 z-50 w-full border-b bg-background/95 text-foreground backdrop-blur supports-[backdrop-filter]:bg-background/60',
-        // `.dark` scopes the dark theme tokens to the bar so it matches the dark landing page.
-        isLanding && 'dark',
+        'sticky top-0 z-50 w-full border-b',
+        isLanding
+          // `.dark` scopes the dark theme tokens to the bar so it matches the dark landing page.
+          ? 'dark bg-background/95 text-foreground backdrop-blur supports-[backdrop-filter]:bg-background/60'
+          // In the app: the navy chrome bar (same in light and dark), joined to the navy side rail.
+          : 'chrome-scope',
       )}
     >
       <div className="flex h-12 items-center gap-4 px-4">
         {/* Logo */}
-        <Link href={user ? '/dashboard' : '/'} className="flex items-center space-x-2">
-          <div className="h-6 w-6 rounded bg-primary flex items-center justify-center">
-            <span className="text-primary-foreground font-bold text-xs">R</span>
-          </div>
-          <span className="hidden text-sm font-semibold sm:inline-block">Ramanaos</span>
+        <Link
+          href={user ? '/dashboard' : '/'}
+          aria-label={`${APP_NAME} home`}
+          className="flex items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <DocstrideMark size={30} />
+          <span className="hidden text-[15px] font-bold tracking-tight sm:inline-block">{APP_NAME}</span>
         </Link>
 
         {isLanding && (

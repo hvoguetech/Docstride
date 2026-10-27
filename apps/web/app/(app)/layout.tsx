@@ -15,7 +15,7 @@ export default async function AppLayout({
   // Fill the viewport under the 3rem top bar (not 100vh, which added a top bar's worth of empty
   // scroll and let full-height pages slide under the bar).
   return (
-    <div className="min-h-[calc(100vh-3rem)] bg-background">
+    <div className="min-h-[calc(100vh-3rem)] bg-canvas">
       {/* Body: vertical section rail (left) + page content. Flex row so the rail's width
           pushes the content column rather than overlaying it. */}
       <div className="flex">

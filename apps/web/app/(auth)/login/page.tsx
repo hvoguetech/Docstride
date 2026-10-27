@@ -5,6 +5,7 @@ import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { HeroCanvas } from '@/components/hero/hero-canvas';
 import { LoginForm } from './login-form';
+import { APP_NAME, DocstrideMark } from '@/components/brand/docstride-logo';
 
 export default async function LoginPage() {
   // If user is already logged in, redirect to dashboard
@@ -23,10 +24,8 @@ export default async function LoginPage() {
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#05050b] via-[#05050b]/50 to-transparent" />
         <div className="relative flex h-full flex-col justify-between p-12">
           <Link href="/" className="flex w-fit items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70 text-sm font-bold">
-              R
-            </div>
-            <span className="font-semibold tracking-tight">Ramanaos</span>
+            <DocstrideMark size={32} />
+            <span className="font-semibold tracking-tight">{APP_NAME}</span>
           </Link>
           <div>
             <h1 className="max-w-md bg-gradient-to-br from-white to-primary/80 bg-clip-text text-4xl font-bold leading-tight tracking-tight text-transparent">
@@ -62,10 +61,8 @@ export default async function LoginPage() {
 
           {/* Mobile logo */}
           <div className="flex items-center gap-2 lg:hidden">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/70 text-sm font-bold">
-              R
-            </div>
-            <span className="font-semibold tracking-tight">Ramanaos</span>
+            <DocstrideMark size={32} />
+            <span className="font-semibold tracking-tight">{APP_NAME}</span>
           </div>
 
           <div>

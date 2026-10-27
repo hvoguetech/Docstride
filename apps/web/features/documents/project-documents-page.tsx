@@ -36,7 +36,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { KindIcon } from '@/components/artifacts/kind-icon';
 import { FileExplorer, ExplorerIconButton, type ExplorerNode } from '@/components/explorer/file-explorer';
-import { EditorTabs } from '@/components/explorer/editor-tabs';
+import { EditorTabs, editorTabDomId } from '@/components/explorer/editor-tabs';
 import { FilePreview } from '@/app/(app)/[owner]/[repo]/docs/documents-tree-view';
 import { DocWorkspace } from '@/app/(app)/[owner]/[repo]/docs/[docId]/doc-workspace';
 import { uploadFileToFolder } from '@/features/specs/specs-page';
@@ -51,7 +51,7 @@ import { DOCUMENTS_LAST_PROJECT_KEY, documentsTabsKey as tabsKey } from './keys'
 interface ApiDoc { id: string; title: string; folder_id: string | null; artifact_kind?: string | null }
 interface ApiFolder { id: string; name: string; parent_id: string | null }
 interface ApiFile { id: string; name: string; folder_id?: string | null; mime_type?: string | null }
-interface Repo { name: string; owner?: { username: string } | null }
+interface Repo { name: string; visibility?: string; owner?: { username: string } | null }
 
 type ItemKind = 'spec' | 'visual' | 'file';
 interface Item { id: string; name: string; kind: ItemKind; folderId: string | null; artifactKind?: string | null; mimeType?: string }
@@ -86,6 +86,11 @@ export function ProjectDocumentsPage() {
   const filesQ = useApiQuery<ApiFile[]>(queryKeys.folders.files(owner, repo), `/repos/${owner}/${repo}/folders/files`);
   const reposQ = useApiQuery<{ repositories: Repo[] }>(['repos'], '/repos', { staleTime: 60_000 });
   const loading = docsQ.isLoading || foldersQ.isLoading || filesQ.isLoading;
+  // The search box's shortcut label (⌘K on Apple devices, Ctrl K elsewhere); set after mount (SSR-safe).
+  const [modKey, setModKey] = useState('Ctrl K');
+  useEffect(() => {
+    if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) setModKey('⌘K');
+  }, []);
   const refreshing = docsQ.isFetching || foldersQ.isFetching || filesQ.isFetching;
 
   const items = useMemo<Item[]>(() => [
@@ -102,6 +107,18 @@ export function ProjectDocumentsPage() {
 
   // ── Explorer: search (dialog), filter, expanded folders ────────────────────────────────────
   const [searchOpen, setSearchOpen] = useState(false);
+  // ⌘K / Ctrl+K opens the file search from anywhere on the page (a modifier shortcut, so it can't
+  // fire while typing — WCAG 2.1.4).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [kinds, setKinds] = useState<Set<ItemKind>>(new Set(['spec', 'visual', 'file']));
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const filtering = kinds.size < 3;
@@ -377,12 +394,18 @@ export function ProjectDocumentsPage() {
 
   // ── Render ─────────────────────────────────────────────────────────────────────────────────
   const repos = (reposQ.data?.repositories ?? []).filter((r) => r.owner?.username);
+  const currentRepo = repos.find((r) => r.owner?.username === owner && r.name === repo);
+  const specCount = items.filter((i) => i.kind !== 'file').length;
   const projectTitle = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" className="flex min-w-0 max-w-full items-center gap-1 rounded hover:text-primary" title="Switch project">
+        <button
+          type="button"
+          className="-mx-1 flex min-w-0 max-w-full items-center gap-1 rounded px-1 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={`Project: ${repo}. Switch project`}
+        >
           <span className="truncate">{repo}</span>
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <ChevronDown aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64" onCloseAutoFocus={(e) => e.preventDefault()}>
@@ -430,9 +453,6 @@ export function ProjectDocumentsPage() {
       </DropdownMenu>
       <ExplorerIconButton label="Refresh" onClick={refresh}>
         <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-      </ExplorerIconButton>
-      <ExplorerIconButton label="Search" active={searchOpen} onClick={() => setSearchOpen(true)}>
-        <Search className="h-3.5 w-3.5" />
       </ExplorerIconButton>
       <DropdownMenu>
         <IconTooltip label="Filter">
@@ -510,13 +530,13 @@ export function ProjectDocumentsPage() {
     const chain = folderChain(item.folderId);
     const fullPath = [...chain, item.name].join(' / ');
     return (
-      <div className="flex h-7 items-center px-4">
-        <nav aria-label="Path" className="flex min-w-0 flex-1 items-center gap-1.5 text-xs" title={fullPath}>
+      <div className="flex h-9 items-center px-4">
+        <nav aria-label="Path" className="flex min-w-0 flex-1 items-center gap-1.5 text-[12.5px]" title={fullPath}>
           {chain.length > 0 && (
             <>
-              <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <Folder aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               <span className="min-w-0 truncate text-muted-foreground">{chain.join(' / ')}</span>
-              <span className="shrink-0 text-muted-foreground/60">/</span>
+              <span aria-hidden className="shrink-0 text-muted-foreground">/</span>
             </>
           )}
           <span className="flex min-w-0 shrink-0 items-center gap-1.5" style={{ maxWidth: chain.length ? '70%' : '100%' }}>
@@ -533,8 +553,8 @@ export function ProjectDocumentsPage() {
               <button
                 type="button"
                 onClick={() => setPathRenaming(item.id)}
-                className="truncate rounded px-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                aria-current="page"
+                className="truncate rounded px-1 py-0.5 text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                aria-label={`${item.name} (rename)`}
                 title="Rename"
               >
                 {item.name}
@@ -550,13 +570,27 @@ export function ProjectDocumentsPage() {
   const activeTab = tabs.find((t) => t.id === activeId);
 
   return (
-    <div className="flex h-[calc(100vh-3rem)] overflow-hidden bg-background">
+    <div className="flex h-[calc(100vh-3rem)] gap-2.5 overflow-hidden bg-canvas p-2.5">
       <input ref={fileInputRef} type="file" multiple className="hidden" onChange={upload} />
+      <h1 className="sr-only">Documents — {repo}</h1>
 
-      <aside className="w-56 shrink-0 border-r">
+      <aside aria-label="Explorer" className="w-64 shrink-0 overflow-hidden rounded-[14px] border bg-card shadow-sm">
         <FileExplorer
           title={projectTitle}
+          subtitle={[owner, currentRepo?.visibility && (currentRepo.visibility === 'public' ? 'Public' : 'Private'), !loading && `${specCount} ${specCount === 1 ? 'spec' : 'specs'}`].filter(Boolean).join(' · ')}
           actions={explorerActions}
+          toolbar={
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-keyshortcuts="Control+K Meta+K"
+              className="flex h-8 w-full items-center gap-2 rounded-lg border border-foreground/45 bg-card px-2.5 text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring dark:border-foreground/40"
+            >
+              <Search aria-hidden className="h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1 text-left">Find a file</span>
+              <kbd className="rounded border border-b-2 px-1 font-sans text-[10.5px]">{modKey}</kbd>
+            </button>
+          }
           nodes={tree}
           expanded={shownExpanded}
           onToggle={toggleFolder}
@@ -569,7 +603,7 @@ export function ProjectDocumentsPage() {
         />
       </aside>
 
-      <section className="flex min-w-0 flex-1 flex-col">
+      <section className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[14px] border bg-card shadow-sm">
         {tabs.length > 0 && (
           <EditorTabs
             tabs={tabs.flatMap((t) => {
@@ -581,22 +615,27 @@ export function ProjectDocumentsPage() {
             onSelect={setActiveId}
             onClose={closeTab}
             onNew={newTab}
+            panelId="documents-editor-panel"
             actions={
-              <IconTooltip label={agentOpen ? 'Hide assistant' : 'Ask the agent'}>
-                <Button
-                  variant={agentOpen ? 'secondary' : 'ghost'}
-                  size="sm"
-                  className="h-7 w-7 p-0"
-                  onClick={() => setAgentOpen((v) => !v)}
-                  aria-label={agentOpen ? 'Hide assistant' : 'Ask the agent'}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                </Button>
-              </IconTooltip>
+              <Button
+                variant="outline"
+                size="sm"
+                className={cn('h-[30px] gap-1.5 rounded-lg bg-card px-2.5 text-xs font-semibold', agentOpen && 'border-primary text-accent-foreground bg-accent')}
+                onClick={() => setAgentOpen((v) => !v)}
+                aria-pressed={agentOpen}
+              >
+                <Sparkles aria-hidden className="h-3.5 w-3.5" />
+                {agentOpen ? 'Hide agent' : 'Ask agent'}
+              </Button>
             }
           />
         )}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          id="documents-editor-panel"
+          role={activeId ? 'tabpanel' : undefined}
+          aria-labelledby={activeId ? editorTabDomId(activeId) : undefined}
+          className="flex min-h-0 flex-1 overflow-hidden"
+        >
           {active && activeTab?.kind === 'doc' ? (
             <DocWorkspace
               key={active.id}
@@ -633,7 +672,7 @@ export function ProjectDocumentsPage() {
       </section>
 
       {agentOpen && (
-        <aside className="flex w-[380px] shrink-0 flex-col border-l">
+        <aside aria-label="Assistant" className="flex w-[380px] shrink-0 flex-col overflow-hidden rounded-[14px] border bg-card shadow-sm">
           <AssistantPane
             owner={owner}
             repo={repo}

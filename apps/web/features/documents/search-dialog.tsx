@@ -101,8 +101,9 @@ export function SearchDialog({
         <DialogTitle className="sr-only">Search files</DialogTitle>
         <DialogDescription className="sr-only">Find a spec, diagram or file in this project and open it.</DialogDescription>
 
-        <div className="flex items-center gap-2 border-b px-4">
-          <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+        {/* The row shows focus (an accent underline) since the input itself has no outline. */}
+        <div className="flex items-center gap-2 border-b px-4 focus-within:shadow-[inset_0_-2px_0_hsl(var(--ring))]">
+          <Search aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
           <input
             autoFocus
             value={query}
@@ -122,9 +123,9 @@ export function SearchDialog({
               type="button"
               onClick={() => setQuery('')}
               aria-label="Clear search"
-              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="grid h-6 w-6 place-items-center rounded text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <X className="h-3.5 w-3.5" />
+              <X aria-hidden className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
@@ -148,19 +149,19 @@ export function SearchDialog({
                 onClick={() => choose(r.id)}
                 className={cn(
                   'flex w-full items-center gap-3 rounded-md px-3 py-2 text-left text-sm',
-                  i === index ? 'bg-accent text-foreground' : 'text-foreground/90',
+                  i === index ? 'bg-accent text-foreground' : 'text-foreground',
                 )}
               >
                 {r.icon}
                 <span className="min-w-0 flex-1 truncate"><Highlight text={r.name} query={q} /></span>
-                {r.path && <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">{r.path}</span>}
+                {r.path && <span className={cn('max-w-[40%] shrink-0 truncate text-xs', i === index ? 'text-foreground/70' : 'text-muted-foreground')}>{r.path}</span>}
               </button>
             ))
           )}
         </div>
 
         <div className="flex items-center gap-3 border-t px-4 py-2 text-[11px] text-muted-foreground">
-          <span>{results.length} {results.length === 1 ? 'result' : 'results'}</span>
+          <span aria-live="polite">{results.length} {results.length === 1 ? 'result' : 'results'}</span>
           <span className="ml-auto">↑ ↓ to move · Enter to open · Esc to close</span>
         </div>
       </DialogContent>

@@ -42,14 +42,15 @@ const STYLES: Record<Variant, {
   label: string;
   footer: string;
 }> = {
+  // The app rail is the navy chrome (see .chrome-scope in globals.css): muted = hover, accent = active.
   app: {
-    width: { open: 'w-56', collapsed: 'w-14' },
-    body: 'flex flex-1 flex-col overflow-y-auto py-2',
-    section: (i) => cn('flex flex-col gap-1', i > 0 && 'mt-4 border-t pt-3'),
-    heading: () => 'mx-3 mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/60',
+    width: { open: 'w-56', collapsed: 'w-16' },
+    body: 'flex flex-1 flex-col overflow-y-auto py-2 [scrollbar-width:thin]',
+    section: (i) => cn('flex flex-col gap-1', i > 0 && 'mt-3 border-t pt-3'),
+    heading: () => 'mx-4 mb-1 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground',
     divider: '',
-    row: 'mx-2 flex items-center gap-3 rounded-md px-[0.625rem] py-2 text-sm font-medium transition-colors hover:bg-muted',
-    rowActive: 'bg-muted text-primary',
+    row: 'mx-2 flex items-center gap-3 rounded-lg px-[0.875rem] py-2 text-sm font-medium outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+    rowActive: 'bg-accent text-accent-foreground hover:bg-accent',
     rowIdle: 'text-muted-foreground hover:text-foreground',
     icon: 'h-5 w-5',
     iconActive: '',
@@ -247,7 +248,8 @@ export function SideMenu({
     <nav
       aria-label={ariaLabel}
       className={cn(
-        'sticky top-12 flex h-[calc(100vh-3rem)] shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200 ease-out',
+        'sticky top-12 flex h-[calc(100vh-3rem)] shrink-0 flex-col overflow-hidden border-r transition-[width] duration-200 ease-out motion-reduce:transition-none',
+        variant === 'app' ? 'chrome-scope' : 'bg-background',
         collapsed ? s.width.collapsed : s.width.open,
       )}
     >

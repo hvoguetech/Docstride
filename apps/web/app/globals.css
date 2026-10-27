@@ -3,42 +3,54 @@
 @tailwind utilities;
 
 @layer base {
+  /* "Ink & Teal" — the Docstride theme. Neutrals are cool greys around the logo's navy; the
+     accent is the logo's teal. Pages sit on a tinted CANVAS with white panels/cards on it, and the
+     top bar + side rail use the navy CHROME tokens in both modes. Every text pair meets WCAG AA. */
   :root {
     --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    --foreground: 201 43% 10%;
+    /* App canvas behind panels and cards. */
+    --canvas: 192 17% 94%;
 
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 201 43% 10%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
+    --popover-foreground: 201 43% 10%;
 
-    /* Default accent = Copper, app-wide (was slate). The "Slate" palette below
-       restores the original neutral accent for anyone who prefers it. */
-    --primary: 18 62% 42%;
-    --primary-foreground: 28 60% 98%;
+    /* Default accent = Teal (the logo). Copper and the others are opt-in palettes below. */
+    --primary: 185 81% 29%;
+    --primary-foreground: 0 0% 100%;
 
-    --secondary: 210 40% 96%;
-    --secondary-foreground: 222.2 84% 4.9%;
+    --secondary: 192 22% 95%;
+    --secondary-foreground: 201 43% 10%;
 
-    --muted: 210 40% 96%;
-    --muted-foreground: 215.4 16.3% 46.9%;
+    --muted: 192 22% 95%;
+    --muted-foreground: 202 14% 36%;
 
-    --accent: 24 60% 95%;
-    --accent-foreground: 18 45% 22%;
+    --accent: 185 48% 91%;
+    --accent-foreground: 186 81% 21%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
 
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 18 62% 46%;
+    --border: 196 17% 88%;
+    --input: 198 17% 81%;
+    --ring: 185 81% 29%;
 
-    --radius: 0.5rem;
+    /* Navy chrome: the top bar and side rail (same in light and dark). */
+    --chrome: 201 45% 11%;
+    --chrome-foreground: 196 28% 92%;
+    --chrome-muted: 198 19% 72%;
+    --chrome-active: 197 41% 19%;
+    --chrome-active-foreground: 185 61% 71%;
+    --chrome-border: 198 35% 19%;
+
+    --radius: 0.625rem;
 
     /* Builder decorative accents. They alias the ACTIVE palette's tokens (lazy var()
        resolution), so the Builder — and any accent chrome using them — follows whatever
-       theme is selected instead of being hardwired to copper. */
+       theme is selected. */
     --copper: var(--primary);
     --terracotta: var(--primary);
     --copper-soft: var(--accent);
@@ -46,36 +58,57 @@
   }
 
   .dark {
-    /* "Spec Ledger" dark — matches the marketing home page: near-black (#05050b) canvas,
-       glassy lifted surfaces, subtle white-ish borders, copper accent. */
-    --background: 240 38% 3%;
-    --foreground: 0 0% 98%;
+    --background: 199 39% 10%;
+    --foreground: 196 28% 92%;
+    --canvas: 201 44% 6%;
 
-    --card: 240 30% 6%;
-    --card-foreground: 0 0% 98%;
+    --card: 199 39% 10%;
+    --card-foreground: 196 28% 92%;
 
-    --popover: 240 34% 5%;
-    --popover-foreground: 0 0% 98%;
+    --popover: 199 39% 10%;
+    --popover-foreground: 196 28% 92%;
 
-    /* Default accent = Copper (dark). */
-    --primary: 20 72% 55%;
-    --primary-foreground: 20 40% 10%;
+    --primary: 185 55% 60%;
+    --primary-foreground: 186 80% 10%;
 
-    --secondary: 240 20% 12%;
-    --secondary-foreground: 0 0% 98%;
+    --secondary: 198 38% 12%;
+    --secondary-foreground: 196 28% 92%;
 
-    --muted: 240 22% 11%;
-    --muted-foreground: 240 8% 64%;
+    --muted: 198 38% 12%;
+    --muted-foreground: 199 16% 65%;
 
-    --accent: 20 35% 16%;
-    --accent-foreground: 26 60% 90%;
+    --accent: 188 56% 16%;
+    --accent-foreground: 185 65% 79%;
 
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
+    --destructive: 0 62.8% 40%;
+    --destructive-foreground: 0 0% 100%;
 
-    --border: 240 14% 14%;
-    --input: 240 14% 14%;
-    --ring: 20 72% 55%;
+    --border: 198 31% 19%;
+    --input: 198 30% 25%;
+    --ring: 185 55% 60%;
+
+    --chrome: 198 48% 5%;
+    --chrome-foreground: 196 28% 92%;
+    --chrome-muted: 197 16% 62%;
+    --chrome-active: 194 53% 15%;
+    --chrome-active-foreground: 185 61% 71%;
+    --chrome-border: 198 34% 13%;
+  }
+
+  /* Inside the navy chrome (top bar, side rail) the regular tokens are remapped, so buttons,
+     menus' triggers and icons placed there pick up the right colours without special props. */
+  .chrome-scope {
+    --background: var(--chrome);
+    --foreground: var(--chrome-foreground);
+    --muted: var(--chrome-active);
+    --muted-foreground: var(--chrome-muted);
+    --accent: var(--chrome-active);
+    --accent-foreground: var(--chrome-active-foreground);
+    --border: var(--chrome-border);
+    --input: var(--chrome-border);
+    --ring: var(--chrome-active-foreground);
+    background-color: hsl(var(--chrome));
+    color: hsl(var(--chrome-foreground));
   }
 }
 
@@ -93,10 +126,20 @@
    the chosen palette is set as `data-theme="<id>"` on <html> (see PaletteProvider).
    Each palette only re-tints the ACCENT tokens (primary / ring / accent) — neutrals
    (background/muted/border) stay the base, so every palette reads cleanly in both
-   modes. The DEFAULT (Copper) is the base `:root`/`.dark` and sets no data-theme;
+   modes. The DEFAULT (Teal) is the base `:root`/`.dark` and sets no data-theme;
    the Builder follows it via the --copper* aliases, so the whole app matches.
    `[data-theme].dark` (specificity 0,2,0) beats plain `.dark`, so dark overrides win. */
 @layer base {
+  /* Copper — the previous default accent, kept as an opt-in palette. */
+  [data-theme='copper'] {
+    --primary: 18 62% 42%; --primary-foreground: 28 60% 98%;
+    --accent: 24 60% 95%; --accent-foreground: 18 45% 22%; --ring: 18 62% 46%;
+  }
+  [data-theme='copper'].dark {
+    --primary: 20 72% 55%; --primary-foreground: 20 40% 10%;
+    --accent: 20 35% 16%; --accent-foreground: 26 60% 90%; --ring: 20 72% 55%;
+  }
+
   /* Slate — the original neutral accent, kept as an opt-in palette. */
   [data-theme='slate'] {
     --primary: 222.2 47.4% 11.2%; --primary-foreground: 210 40% 98%;
@@ -151,29 +194,52 @@
   }
 }
 
-/* Rich-text editor content (RichTextEditor contentClassName="rte-doc") — headings, lists, quotes and
-   code styled like the spec reader. Needed because the `prose` classes have no typography plugin. */
-.rte-doc h1 { font-size: 1.5rem; line-height: 2rem; font-weight: 700; margin: 1.5rem 0 0.75rem; }
-.rte-doc h2 { font-size: 1.25rem; line-height: 1.75rem; font-weight: 600; margin: 1.5rem 0 0.5rem; }
-.rte-doc h3 { font-size: 1.125rem; line-height: 1.75rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
-.rte-doc p { margin: 0.5rem 0; }
+/* Document content (the Markdown preview, and RichTextEditor contentClassName="rte-doc") — a
+   GitHub / VS Code style reading surface. Needed because the `prose` classes have no typography
+   plugin. Colours come from the theme tokens, so every palette keeps WCAG AA contrast. */
+.rte-doc { color: hsl(var(--foreground)); overflow-wrap: anywhere; }
 .rte-doc > :first-child { margin-top: 0; }
-.rte-doc ul { list-style: disc; padding-left: 1.5rem; margin: 0.5rem 0; }
-.rte-doc ol { list-style: decimal; padding-left: 1.5rem; margin: 0.5rem 0; }
-.rte-doc li > p { margin: 0.125rem 0; }
-.rte-doc blockquote { border-left: 3px solid hsl(var(--border)); padding-left: 1rem; color: hsl(var(--muted-foreground)); margin: 0.75rem 0; }
-.rte-doc code { background: hsl(var(--muted)); border-radius: 0.25rem; padding: 0.1rem 0.35rem; font-size: 0.875em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.rte-doc pre { background: hsl(var(--muted)); border-radius: 0.375rem; padding: 1rem; margin: 1rem 0; overflow-x: auto; font-size: 0.875rem; }
-.rte-doc pre code { background: none; padding: 0; font-size: inherit; }
-.rte-doc a { color: hsl(var(--primary)); text-decoration: underline; }
-.rte-doc hr { border: 0; border-top: 1px solid hsl(var(--border)); margin: 1.5rem 0; }
-/* Tables, task lists and images (the Markdown preview, GitHub-flavoured). */
-.rte-doc table { width: 100%; border-collapse: collapse; margin: 1rem 0; display: block; overflow-x: auto; }
-.rte-doc th, .rte-doc td { border: 1px solid hsl(var(--border)); padding: 0.4rem 0.75rem; text-align: left; vertical-align: top; }
-.rte-doc th { font-weight: 600; background: hsl(var(--muted) / 0.5); }
-.rte-doc strong { font-weight: 600; }
-.rte-doc img { max-width: 100%; border-radius: 0.375rem; }
-.rte-doc li.task-list-item { list-style: none; margin-left: -1.25rem; }
-.rte-doc li.task-list-item input { margin-right: 0.4rem; vertical-align: middle; }
+.rte-doc > :last-child { margin-bottom: 0; }
+.rte-doc h1, .rte-doc h2, .rte-doc h3, .rte-doc h4 { font-weight: 600; letter-spacing: -0.01em; scroll-margin-top: 1rem; }
+.rte-doc h1 { font-size: 1.75rem; line-height: 2.25rem; font-weight: 700; letter-spacing: -0.02em; margin: 1.75rem 0 1rem; }
+.rte-doc h2 { font-size: 1.3rem; line-height: 1.85rem; margin: 2rem 0 0.75rem; }
+.rte-doc h3 { font-size: 1.1rem; line-height: 1.6rem; margin: 1.5rem 0 0.5rem; }
+.rte-doc h4 { font-size: 1rem; line-height: 1.5rem; margin: 1.25rem 0 0.5rem; }
 /* Headings 1–2 underlined, as in VS Code's / GitHub's Markdown preview. */
-.rte-doc h1, .rte-doc h2 { padding-bottom: 0.3em; border-bottom: 1px solid hsl(var(--border)); }
+.rte-doc h1, .rte-doc h2 { padding-bottom: 0.35em; border-bottom: 1px solid hsl(var(--border)); }
+.rte-doc p { margin: 0.75rem 0; }
+.rte-doc strong { font-weight: 600; }
+.rte-doc ul { list-style: disc; padding-left: 1.5rem; margin: 0.75rem 0; }
+.rte-doc ol { list-style: decimal; padding-left: 1.5rem; margin: 0.75rem 0; }
+.rte-doc li { margin: 0.25rem 0; }
+.rte-doc li::marker { color: hsl(var(--muted-foreground)); }
+.rte-doc li > p { margin: 0.125rem 0; }
+.rte-doc blockquote {
+  margin: 1rem 0; padding: 0.5rem 1rem; border-left: 3px solid hsl(var(--primary) / 0.55);
+  border-radius: 0 0.375rem 0.375rem 0; background: hsl(var(--muted) / 0.4); color: hsl(var(--muted-foreground));
+}
+.rte-doc blockquote > :first-child { margin-top: 0; }
+.rte-doc blockquote > :last-child { margin-bottom: 0; }
+.rte-doc code {
+  background: hsl(var(--muted)); border: 1px solid hsl(var(--border)); border-radius: 0.3rem;
+  padding: 0.1em 0.35em; font-size: 0.85em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.rte-doc pre {
+  background: hsl(var(--muted) / 0.6); border: 1px solid hsl(var(--border)); border-radius: 0.5rem;
+  padding: 0.9rem 1.1rem; margin: 1rem 0; overflow-x: auto; font-size: 0.8125rem; line-height: 1.6;
+}
+.rte-doc pre code { background: none; border: 0; padding: 0; font-size: inherit; }
+.rte-doc a {
+  color: hsl(var(--primary)); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px;
+}
+.rte-doc a:hover { text-decoration-thickness: 2px; }
+.rte-doc a:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; border-radius: 2px; }
+.rte-doc hr { border: 0; border-top: 1px solid hsl(var(--border)); margin: 2rem 0; }
+/* Tables, task lists and images (GitHub-flavoured). */
+.rte-doc table { width: max-content; max-width: 100%; border-collapse: collapse; margin: 1rem 0; display: block; overflow-x: auto; font-size: 0.875em; }
+.rte-doc th, .rte-doc td { border: 1px solid hsl(var(--border)); padding: 0.45rem 0.8rem; text-align: left; vertical-align: top; }
+.rte-doc th { font-weight: 600; background: hsl(var(--muted) / 0.6); }
+.rte-doc tbody tr:nth-child(even) td { background: hsl(var(--muted) / 0.25); }
+.rte-doc img { max-width: 100%; border-radius: 0.5rem; }
+.rte-doc li.task-list-item { list-style: none; margin-left: -1.25rem; }
+.rte-doc li.task-list-item input { margin-right: 0.45rem; vertical-align: middle; accent-color: hsl(var(--primary)); }

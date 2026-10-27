@@ -40,7 +40,7 @@ export function ProjectActionsMenu({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
-          aria-label="Project actions"
+          aria-label={`Actions for ${owner}/${repo}`}
           // Isolate from any click-to-navigate parent (e.g. the Projects card).
           onClick={(e) => e.stopPropagation()}
           className={cn(

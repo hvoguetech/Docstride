@@ -2363,23 +2363,27 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
           )}
           {isDirty && <span className="px-1 text-xs text-muted-foreground">Unsaved changes</span>}
           {/* Source / Split / Preview, like VS Code's editor and "Open Preview to the Side" */}
-          <div role="group" aria-label="View" className="mr-1 flex items-center rounded-md border p-0.5">
+          <div role="group" aria-label="View" className="mr-1 flex items-center gap-0.5 rounded-lg border bg-muted p-0.5">
             {([
-              { v: 'source', label: 'Source', icon: <Code2 className="h-4 w-4" /> },
-              { v: 'split', label: 'Source and preview side by side', icon: <Columns className="h-4 w-4" /> },
-              { v: 'preview', label: 'Preview', icon: <Eye className="h-4 w-4" /> },
+              { v: 'source', label: 'Source', tip: 'Markdown source only', icon: <Code2 aria-hidden className="h-3.5 w-3.5" /> },
+              { v: 'split', label: 'Split', tip: 'Source and preview side by side', icon: <Columns aria-hidden className="h-3.5 w-3.5" /> },
+              { v: 'preview', label: 'Preview', tip: 'Preview only', icon: <Eye aria-hidden className="h-3.5 w-3.5" /> },
             ] as const).map((o) => (
-              <IconTooltip key={o.v} label={o.label}>
-                <Button
-                  variant="ghost" size="sm"
-                  // The chosen view gets the accent border, like the active tab.
-                  className={cn('h-8 w-8 border border-transparent p-0', mdView === o.v && 'border-primary bg-muted text-foreground')}
+              <IconTooltip key={o.v} label={o.tip}>
+                <button
+                  type="button"
+                  data-wide
+                  // The chosen view: a raised chip with the accent border.
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none',
+                    mdView === o.v ? 'border-primary bg-card text-foreground shadow-sm' : 'border-transparent text-muted-foreground hover:text-foreground',
+                  )}
                   onClick={() => chooseMdView(o.v)}
-                  aria-label={o.label}
                   aria-pressed={mdView === o.v}
                 >
                   {o.icon}
-                </Button>
+                  {o.label}
+                </button>
               </IconTooltip>
             ))}
           </div>
@@ -2403,13 +2407,14 @@ export function DocumentEditor({ document, owner, repo, user, fullWidth, compact
           <IconTooltip label={isLocked ? 'Locked — read only' : isDirty ? 'Save (⌘/Ctrl+S)' : 'No changes to save'}>
             <span className="inline-flex">
               <Button
-                variant="ghost" size="sm"
-                className={cn('h-8 w-8 p-0', isDirty && !isLocked && 'text-primary hover:text-primary')}
+                size="sm"
+                data-wide
+                className="ml-1 h-[30px] gap-1.5 rounded-lg px-3 text-xs font-semibold"
                 onClick={() => quickSaveRef.current()}
                 disabled={!isDirty || isSaving || isLocked}
-                aria-label="Save"
               >
-                {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                {isSaving ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : <Save aria-hidden className="h-3.5 w-3.5" />}
+                Save
               </Button>
             </span>
           </IconTooltip>

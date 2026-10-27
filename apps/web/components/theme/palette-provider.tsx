@@ -15,9 +15,10 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 export const PALETTE_STORAGE_KEY = 'ui-palette';
 
 // `color` is a representative swatch (roughly the palette's primary) for the picker dots.
-// 'default' is now Copper (the app-wide base in globals.css); Slate is an opt-in palette.
+// 'default' is Teal — the Docstride "Ink & Teal" base in globals.css; the rest are opt-in palettes.
 export const PALETTES = [
-  { id: 'default', label: 'Copper', color: '#b1542f' },
+  { id: 'default', label: 'Teal', color: '#0e7c86' },
+  { id: 'copper', label: 'Copper', color: '#b1542f' },
   { id: 'slate', label: 'Slate', color: '#334155' },
   { id: 'ocean', label: 'Ocean', color: '#1a75d1' },
   { id: 'forest', label: 'Forest', color: '#268052' },

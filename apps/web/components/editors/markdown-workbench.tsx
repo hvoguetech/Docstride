@@ -12,7 +12,7 @@
  * Fills the height left below it in the window, so the editor and preview scroll on their own.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { cn } from '@/lib/utils';
@@ -64,7 +64,7 @@ const previewComponents = {
 /** The rendered Markdown (also used on its own for a read-only file). */
 export function MarkdownPreview({ source, className }: { source: string; className?: string }) {
   return (
-    <div className={cn('rte-doc text-sm leading-6', className)}>
+    <div className={cn('rte-doc text-sm leading-relaxed', className)}>
       {source.trim() ? (
         <ReactMarkdown remarkPlugins={[remarkGfm, remarkLineBreaks]} components={previewComponents}>
           {ARTIFACT_EDITORS_ENABLED ? fenceBareVisuals(source) : source}
@@ -79,7 +79,7 @@ export function MarkdownPreview({ source, className }: { source: string; classNa
 // ── Markdown syntax colours for the source (a light, line-based tokenizer, like VS Code's) ─────
 const TONE = {
   heading: 'font-semibold text-sky-700 dark:text-sky-400',
-  marker: 'text-sky-700/70 dark:text-sky-400/70',
+  marker: 'text-sky-700 dark:text-sky-400',
   bold: 'font-semibold text-foreground',
   italic: 'italic',
   code: 'text-amber-700 dark:text-amber-300',
@@ -167,6 +167,12 @@ function SourceEditor({
   const lines = useMemo(() => value.split('\n'), [value]);
   const coloured = useMemo(() => highlightLines(lines), [lines]);
   const [heights, setHeights] = useState<number[]>([]);
+  // The caret's line (its number is drawn brighter, like an editor's current line).
+  const [caretLine, setCaretLine] = useState(-1);
+  const trackCaret = (el: HTMLTextAreaElement) => setCaretLine(el.value.slice(0, el.selectionStart).split('\n').length - 1);
+  // Tab indents inside the editor; Esc then Tab leaves it (so the keyboard is never trapped — WCAG 2.1.2).
+  const tabLeaves = useRef(false);
+  const hintId = useId();
 
   // Measure how many rows each line wraps to, from a hidden copy laid out at the editor's width.
   const measure = useCallback(() => {
@@ -195,6 +201,9 @@ function SourceEditor({
 
   // Tab indents (two spaces) instead of leaving the editor; execCommand keeps undo working.
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Escape') { tabLeaves.current = true; return; }
+    if (e.key === 'Tab' && tabLeaves.current) { tabLeaves.current = false; return; }
+    tabLeaves.current = false;
     if (e.key === 'Tab' && !e.shiftKey && !readOnly) {
       e.preventDefault();
       if (!document.execCommand('insertText', false, '  ')) {
@@ -208,14 +217,15 @@ function SourceEditor({
 
   const text = 'font-mono text-[13px] leading-5';
   return (
-    <div className="relative flex h-full min-h-0 overflow-hidden">
+    // A 1px ring in the focus colour marks the editor while it has focus (WCAG 2.4.7).
+    <div className="relative flex h-full min-h-0 overflow-hidden focus-within:shadow-[inset_0_0_0_1px_hsl(var(--ring))]">
       <div
         ref={gutter}
         aria-hidden
-        className={cn('w-12 shrink-0 select-none overflow-hidden py-3 pr-3 text-right text-muted-foreground/70', text)}
+        className={cn('w-12 shrink-0 select-none overflow-hidden py-3 pr-3 text-right text-muted-foreground', text)}
       >
         {lines.map((_, i) => (
-          <div key={i} style={{ height: heights[i] || 20 }}>{i + 1}</div>
+          <div key={i} style={{ height: heights[i] || 20 }} className={i === caretLine ? 'text-foreground' : undefined}>{i + 1}</div>
         ))}
         <div className="h-[50vh]" />
       </div>
@@ -234,14 +244,21 @@ function SourceEditor({
         onChange={(e) => onChange(e.target.value)}
         onScroll={onScroll}
         onKeyDown={onKeyDown}
+        onSelect={(e) => trackCaret(e.currentTarget)}
+        onFocus={(e) => trackCaret(e.currentTarget)}
+        onBlur={() => setCaretLine(-1)}
         readOnly={readOnly}
         spellCheck={false}
         aria-label="Markdown source"
+        aria-describedby={hintId}
         className={cn(
           'relative h-full min-h-0 flex-1 resize-none overflow-auto whitespace-pre-wrap break-words bg-transparent py-3 pl-1 pr-4 text-transparent caret-[hsl(var(--foreground))] outline-none selection:bg-primary/25 [tab-size:2]',
           text,
         )}
       />
+      <p id={hintId} className="sr-only">
+        {readOnly ? 'Read-only.' : 'Tab inserts two spaces. Press Escape, then Tab, to move out of the editor.'}
+      </p>
     </div>
   );
 }
@@ -291,12 +308,19 @@ export function MarkdownWorkbench({
   return (
     <div ref={root} className={cn('flex min-h-0', className)} style={height ? { height } : undefined}>
       {view !== 'preview' && (
-        <div className={cn('min-w-0', view === 'split' ? 'w-1/2 border-r' : 'flex-1')}>
+        <div className={cn('min-w-0 bg-muted/60', view === 'split' ? 'w-1/2 border-r' : 'flex-1')}>
           <SourceEditor value={value} onChange={onChange} readOnly={readOnly} onScrollRatio={view === 'split' ? followScroll : undefined} />
         </div>
       )}
       {view !== 'source' && (
-        <div ref={preview} className={cn('min-w-0 overflow-y-auto px-8 py-5', view === 'split' ? 'w-1/2' : 'flex-1')}>
+        <div
+          ref={preview}
+          role="region"
+          aria-label="Preview"
+          // Focusable so keyboard users can scroll it (it holds no controls of its own).
+          tabIndex={0}
+          className={cn('min-w-0 overflow-y-auto px-8 py-6 outline-none focus-visible:shadow-[inset_0_0_0_1px_hsl(var(--ring))]', view === 'split' ? 'w-1/2' : 'flex-1')}
+        >
           {/* Full width in every view, like the source. */}
           <MarkdownPreview source={value} />
         </div>
