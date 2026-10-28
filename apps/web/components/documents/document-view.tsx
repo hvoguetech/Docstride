@@ -604,8 +604,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const isUploadedKnowledge = !!doc.parse_status;
   const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);   // shared gate (mirrors `approved` above)
 
-  // Status pills (readiness + lock). Rendered in the fixed edit toolbar while editing, and inline in
-  // the document body while reading — identical markup either place.
+  // Status pills (stage + progress, lock, knowledge). Always in the fixed toolbar under the tab bar —
+  // while editing and while reading (approved / locked / in progress) alike.
   const statusPills = (
     <>
       {doc.stage
@@ -809,17 +809,19 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       <div {...tabPanel} className="flex min-h-0 flex-1">
         {/* Document side — a fixed edit toolbar pinned above the scrolling document canvas. */}
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Fixed edit toolbar — stays put while the doc scrolls (it's a sibling ABOVE the scroll
-              container, not inside it); edit mode only. Save status (Saving… / Saved) at its left end;
-              History and the stage (Draft …) at its right end. The Assistant / Comments toggles live in
-              the side bar on the right. */}
-          {editing && (
+          {/* Fixed toolbar — stays put while the doc scrolls (it's a sibling ABOVE the scroll
+              container, not inside it). Editing: save status (Saving… / Saved) at its left end, History
+              and the stage at its right end. Reading (approved, locked, in progress …): the same row with
+              the stage and its progress dots + Locked, so the status sits in one place in every state
+              (History is in the header's group then). The Assistant / Comments toggles live in the side
+              bar on the right. */}
+          {(editing || !!doc.stage || !!readiness || !!doc.is_locked || isUploadedKnowledge) && (
             // bg-card: the same colour as the open tab above, so the tab flows into this bar (Chrome-style).
             <div className="shrink-0 border-b border-border bg-card px-4 py-1">
               <div className="flex min-h-7 items-center gap-3">
-                {saveIndicator}
+                {editing && saveIndicator}
                 <div className="ml-auto flex min-w-0 items-center gap-2">
-                  {historyControl('toolbar')}
+                  {editing && historyControl('toolbar')}
                   {statusPills}
                 </div>
               </div>
@@ -828,7 +830,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
           {/* Document body — a card on the canvas, with comments rendered on the document itself. The card
               takes the full width of the canvas (up to 1440px) and at least its full height, so the page
               isn't a narrow column floating in empty space. */}
-          <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto px-4 py-4">
+          {/* Less space above when the slim "All approvals in" bar leads the page. */}
+          <div ref={scrollRef} className={cn('min-w-0 flex-1 overflow-y-auto px-4 pb-4', approved && !isPreviewing ? 'pt-2.5' : 'pt-4')}>
           <div className="mx-auto flex min-h-full max-w-[1440px] gap-3">
             {/* Section + citations mini-map (hidden on narrow viewports), vertically centred in the viewport. */}
             <div className="hidden shrink-0 sm:block" style={{ width: 52 }}>
@@ -856,21 +859,16 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               </div>
             )}
             {approved && (
-              <div className="mb-4 flex items-center gap-3 rounded-[13px] border border-success/30 bg-success/10 px-4 py-3">
-                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-success text-white"><CheckCircle2 className="h-3.5 w-3.5" /></span>
-                <span className="min-w-0 flex-1 text-[13px] leading-[19px] text-success">
+              <div className="mb-2.5 flex items-center gap-2.5 rounded-[11px] border border-success/30 bg-success/10 px-3.5 py-1.5">
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-success text-white"><CheckCircle2 className="h-3 w-3" /></span>
+                <span className="min-w-0 flex-1 text-[12.5px] leading-[18px] text-green-800 dark:text-success">
                   <span className="font-semibold">All approvals in{revNum != null ? ` — v${revNum} is locked.` : '.'}</span>{' '}
                   Comments are archived; the readiness report tracks what happens next.
                 </span>
-                <button onClick={() => showRailTab('readiness')} className="flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-success hover:underline">
+                <button onClick={() => showRailTab('readiness')} className="flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-green-800 hover:underline dark:text-success">
                   Next steps <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
-            )}
-            {/* Status pills inline in the body while reading; when editing they move up into the
-                fixed toolbar (alongside the rail toggle), so they don't render here. */}
-            {!editing && (readiness || doc.is_locked) && (
-              <div className="mb-4 flex flex-wrap items-center gap-2">{statusPills}</div>
             )}
             <div className="flex-1 rounded-[16px] border border-border bg-card px-10 py-9 shadow-panel">
               <EditableTitle title={doc.title || 'Untitled'} editBasePath={editBasePath()}
@@ -1128,7 +1126,7 @@ function DocPeopleBar({
                   <span key={n} className="relative" style={{ marginLeft: i === 0 ? 0 : -7, zIndex: shown.length - i }}>
                     {/* Theme colours, like the nav rail's avatar: you in the primary colour, others in its tint. */}
                     <span className={cn('flex items-center justify-center rounded-full border-2 border-card text-[10px] font-semibold', avatarSize,
-                      n === meName ? 'bg-primary text-primary-foreground' : 'bg-accent text-accent-foreground')}>
+                      n === meName ? 'bg-primary text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary' : 'bg-accent text-accent-foreground')}>
                       {initials(n)}
                     </span>
                     {st === 'approved' ? (
@@ -1160,7 +1158,7 @@ function DocPeopleBar({
               const st = latest.get(n); const cc = commentCount(n);
               return (
                 <div key={n} className="flex items-center gap-2 rounded-md px-1.5 py-1.5">
-                  <span className={cn('flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-semibold', n === meName ? 'bg-primary text-primary-foreground' : 'bg-accent text-accent-foreground')}>{initials(n)}</span>
+                  <span className={cn('flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-semibold', n === meName ? 'bg-primary text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary' : 'bg-accent text-accent-foreground')}>{initials(n)}</span>
                   <span className="min-w-0 flex-1 truncate text-[12.5px]">{n === meName ? 'You' : n}</span>
                   {cc > 0 && (
                     <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground" title={`${cc} comment${cc === 1 ? '' : 's'}`}>

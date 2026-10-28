@@ -80,13 +80,6 @@ function StageCell({ d }: { d: DocRow }) {
   );
 }
 
-// Deterministic avatar tint from a username (design gives each owner a distinct chip color).
-const AVATAR_COLORS = ['#4F46E5', '#0F766E', '#7C3AED', '#B45309', '#BE123C', '#2563EB', '#047857'];
-function avatarColor(name: string) {
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
-  return AVATAR_COLORS[h % AVATAR_COLORS.length];
-}
 function initials(name?: string | null) {
   if (!name) return '?';
   const parts = name.replace(/[^a-zA-Z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
@@ -100,13 +93,18 @@ function categoryIcon(slug?: string | null) {
   return FileText;
 }
 
-function OwnerAvatar({ username, size = 24 }: { username?: string | null; size?: number }) {
+// Owner avatars use the theme palette (they follow the accent picker): you in the primary colour,
+// everyone else in its light tint — the same as the avatars in the document header.
+function OwnerAvatar({ username, me, size = 24 }: { username?: string | null; me?: string | null; size?: number }) {
   const label = initials(username);
   return (
     <span
       title={username || undefined}
-      style={{ width: size, height: size, background: username ? avatarColor(username) : 'var(--muted)' }}
-      className="inline-flex shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold text-white"
+      style={{ width: size, height: size }}
+      className={cn('inline-flex shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold',
+        !username ? 'bg-muted text-muted-foreground'
+          // Dark mode: the tint + a primary ring (solid primary can't hold 4.5:1 for tiny initials in every palette).
+          : username === me ? 'bg-primary text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary' : 'bg-accent text-accent-foreground')}
     >
       {label}
     </span>
@@ -357,7 +355,7 @@ export function DocumentsListing({
         // takes all the extra space — Stage / Owner / Updated keep fixed widths.
         <div className="min-h-0 flex-1 overflow-y-auto bg-card px-4 py-4">
           <div className="w-full">
-            <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground/80">
+            <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
               <span className="w-[17px] shrink-0" />
               <span className="flex-1">Name</span>
               <span className="w-[140px] shrink-0">Stage</span>
@@ -387,7 +385,7 @@ export function DocumentsListing({
                       {sub && <span className="mt-0.5 block truncate text-[12px] text-muted-foreground">{sub}</span>}
                     </span>
                     <span className="w-[140px] shrink-0"><StageCell d={d} /></span>
-                    <span className="w-[72px] shrink-0"><OwnerAvatar username={d.owner_username} /></span>
+                    <span className="w-[72px] shrink-0"><OwnerAvatar username={d.owner_username} me={me} /></span>
                     <span className="w-[86px] shrink-0 text-right text-[12.5px] text-muted-foreground" title={t.abs}>{t.rel}</span>
                   </button>
                 );
@@ -396,7 +394,7 @@ export function DocumentsListing({
           </div>
         </div>
       ) : view === 'board' ? (
-        <StageBoard stages={stages} docs={filtered} moving={moving} onOpen={onOpen} onMove={moveTo} />
+        <StageBoard stages={stages} docs={filtered} moving={moving} onOpen={onOpen} onMove={moveTo} me={me} />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto bg-card px-4 py-4">
           <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(276px,1fr))]">
@@ -421,7 +419,7 @@ export function DocumentsListing({
                   </div>
                   {d.category_name && <div className="text-[12px] text-muted-foreground">{d.category_name}</div>}
                   <div className="mt-1 flex items-center gap-2 border-t border-border/60 pt-2.5">
-                    <OwnerAvatar username={d.owner_username} size={22} />
+                    <OwnerAvatar username={d.owner_username} me={me} size={22} />
                     <span className="text-[11.5px] text-muted-foreground" title={t.abs}>{t.rel}</span>
                     {d.comment_count > 0 && (
                       <span className="ml-auto flex items-center gap-1 text-[11.5px] text-muted-foreground">
@@ -570,8 +568,9 @@ function FilterOption({ label, sub, dot, active, onClick }: { label: string; sub
 // ── Board view: one column per stage (like an issue board) ─────────────────────────
 
 function StageBoard({
-  stages, docs, moving, onOpen, onMove,
+  stages, docs, moving, onOpen, onMove, me,
 }: {
+  me?: string | null;
   stages: Stage[];
   docs: DocRow[];
   moving: string | null;
@@ -597,7 +596,7 @@ function StageBoard({
           const phaseStart = i === 0 || stages[i - 1].phase !== st.phase;
           return (
             <div key={st.key} className="flex h-full w-[264px] shrink-0 flex-col">
-              <div className="h-4 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground/70">
+              <div className="h-4 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
                 {phaseStart ? (PHASE_LABEL[st.phase] ?? st.phase) : ''}
               </div>
               <div
@@ -636,8 +635,8 @@ function StageBoard({
                           <span className="line-clamp-2 text-[13px] font-medium">{d.title || 'Untitled'}</span>
                         </div>
                         <div className="mt-2 flex items-center gap-2">
-                          <OwnerAvatar username={d.owner_username} size={18} />
-                          <span className="text-[11px] text-muted-foreground" title={t.abs}>{t.rel}</span>
+                          <OwnerAvatar username={d.owner_username} me={me} size={18} />
+                          <span className="text-[11px] text-foreground/70" title={t.abs}>{t.rel}</span>
                           {d.comment_count > 0 && (
                             <span className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
                               <MessageSquare className="h-3 w-3" />{d.comment_count}

@@ -32,6 +32,7 @@ import { DocumentTabsBar, useActiveDocumentTabKind, useDocumentTabPanelProps, us
 import { DocumentsWelcome } from './documents-welcome';
 import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
 import { openAsk } from '@/lib/ask-events';
+import { useApiQuery } from '@/lib/api-query';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 interface Workspace { id: string; slug: string; name?: string }
@@ -59,7 +60,26 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   };
   // Tree mode is master-detail: a click SELECTS (right pane previews it, URL unchanged). The
   // table/cards modes stay browse-and-go — a click there opens the canonical DocumentView.
-  const selectDoc = (id: string) => setSelectedId(id || null);
+  // The selection is remembered per workspace, so coming back to the list (e.g. after "Open in
+  // Editor", or from the Documents tab) shows the same document instead of an empty preview.
+  const selectionKey = `documents-tree-selection:ws:${slug}`;
+  const selectDoc = (id: string | null) => {
+    setSelectedId(id || null);
+    try { if (id) localStorage.setItem(selectionKey, id); else localStorage.removeItem(selectionKey); } catch { /* ignore */ }
+  };
+  // Restore it once the workspace's document list is in (the same cached query the tree uses), and
+  // only if that document still exists — a deleted one is forgotten instead of failing to load.
+  const { data: wsDocs } = useApiQuery<{ documents: { id: string }[] }>(['ws-docs', slug], `/workspaces/${slug}/documents`);
+  const restoredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (initialDocId || !wsDocs || restoredFor.current === slug) return;
+    restoredFor.current = slug;
+    let saved: string | null = null;
+    try { saved = localStorage.getItem(selectionKey); } catch { /* ignore */ }
+    if (!saved) return;
+    if ((wsDocs.documents ?? []).some((d) => d.id === saved)) setSelectedId(saved);
+    else { try { localStorage.removeItem(selectionKey); } catch { /* ignore */ } }
+  }, [initialDocId, wsDocs, slug, selectionKey]);
   const openDoc = (id: string) => router.push(`/workspaces/${slug}/docs/${id}`);
   const [wsList, setWsList] = useState<Workspace[]>([]);
   const [isManager, setIsManager] = useState(false);
@@ -255,7 +275,7 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
                 slug={slug}
                 activeDocId={selectedId}
                 onSelectDoc={selectDoc}
-                onSelectRoot={() => setSelectedId(null)}
+                onSelectRoot={() => selectDoc(null)}
                 canManage={canManage}
                 canShare={isManager}
               />

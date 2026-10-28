@@ -29,8 +29,11 @@ interface PreviewDoc {
 const READINESS_LABEL: Record<string, string> = {
   agent_ready: 'Approved', in_review: 'In review', draft: 'Draft',
 };
+// Text one step darker than the shared .pill-* colours, so the small label keeps 4.5:1 in the header.
 const readinessPill = (r?: string | null) =>
-  r === 'agent_ready' ? 'pill-ok' : r === 'in_review' ? 'pill-warn' : 'pill-muted';
+  r === 'agent_ready' ? 'bg-success/10 text-green-800 dark:text-success [&>.dot]:bg-success'
+  : r === 'in_review' ? 'bg-warning/10 text-amber-800 dark:text-warning [&>.dot]:bg-warning'
+  : 'bg-muted text-foreground/70 [&>.dot]:bg-muted-foreground';
 
 export function DocPreviewPane({ slug, docId }: { slug: string; docId: string }) {
   const { data: doc, isLoading, error } = useApiQuery<PreviewDoc>(
@@ -58,16 +61,25 @@ export function DocPreviewPane({ slug, docId }: { slug: string; docId: string })
   const md = doc.current_revision?.content_text?.trim();
   const html = doc.current_revision?.content_html?.trim();
   const body = md ? renderMarkdown(md) : (html || '');
-  const readiness = doc.readiness ? (READINESS_LABEL[doc.readiness] ?? doc.readiness) : null;
+  const readiness = doc.readiness
+    ? (READINESS_LABEL[doc.readiness] ?? doc.readiness.charAt(0).toUpperCase() + doc.readiness.slice(1).replace(/_/g, ' '))
+    : null;
   const revNum = doc.current_revision?.revision_number;
 
   return (
     <div className="flex min-w-0 flex-1 flex-col bg-background">
-      {/* Preview header — says plainly that this is a read-only view, and how to leave it. */}
+      {/* Preview header — the document's name, that this is a read-only view, its stage and lock, and
+          how to leave it (version + Open in Editor on the right). */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-card px-4">
         <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-[12.5px] font-medium">{doc.title || 'Untitled'}</span>
         <span className="shrink-0 text-[11.5px] text-muted-foreground">· Preview (read-only)</span>
+        {readiness && <span className={`pill ${readinessPill(doc.readiness)} ml-1 shrink-0`}><span aria-hidden className="dot" />{readiness}</span>}
+        {doc.is_locked && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
+            <Lock aria-hidden className="h-3 w-3" /> Locked
+          </span>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {revNum != null && (
             <span className="font-mono text-[11.5px] text-muted-foreground">v{revNum}</span>
@@ -80,19 +92,11 @@ export function DocPreviewPane({ slug, docId }: { slug: string; docId: string })
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
-        <div className="mx-auto max-w-[820px]">
-          {(readiness || doc.is_locked) && (
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              {readiness && <span className={`pill ${readinessPill(doc.readiness)}`}><span className="dot" />{readiness}</span>}
-              {doc.is_locked && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-                  <Lock className="h-3 w-3" /> Locked
-                </span>
-              )}
-            </div>
-          )}
-          <div className="rounded-[16px] border border-border bg-card p-10 shadow-panel">
+      {/* The document fills the pane: full width (up to 1,440 px, like the editor) and at least the
+          pane's height. */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+        <div className="mx-auto flex min-h-full max-w-[1440px] flex-col">
+          <div className="flex-1 rounded-[16px] border border-border bg-card px-10 py-9 shadow-panel">
             <h1 className="mb-5 text-[28px] font-semibold leading-tight tracking-tight">{doc.title || 'Untitled'}</h1>
             {body ? (
               <article className="prose prose-sm max-w-none dark:prose-invert"
