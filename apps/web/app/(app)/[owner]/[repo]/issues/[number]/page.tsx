@@ -21,7 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
-import { AgentActivityStrip, PlanCard, ProgressGroup, QuestionCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
+import { WorkCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import {
@@ -552,33 +552,25 @@ export default function IssuePage() {
     // usernameForId depends on apiIssue; re-run when it loads so authors resolve.
   }, [owner, repo, issueNumber, apiIssue, journalTick]);
 
-  // Journal view of the timeline: plan-step comments go under their step (PlanCard), answers render
-  // inside their question, and consecutive progress updates by one author fold into one entry.
-  const { timelineView, stepComments, answersByQuestion } = useMemo(() => {
+  // Journal view of the timeline: plan-step comments, questions (with answers/follow-ups) and progress
+  // updates live in the Work card, so the timeline stays the conversation + audit trail.
+  const { timelineView, stepComments, progressItems } = useMemo(() => {
     const toJ = (e: TimelineEvent): JournalComment => ({
       id: e.id, kind: e.kind, body: e.body, meta: e.meta, addressed_at: e.addressedAt,
       addressed_by_id: e.addressedById, user: e.user, createdAt: e.createdAt,
     });
     const steps: Record<string, JournalComment[]> = {};
-    const answers: Record<string, JournalComment> = {};
+    const progress: JournalComment[] = [];
+    const view: { key: string; event: TimelineEvent }[] = [];
     for (const e of timeline) {
-      if (e.type !== 'comment') continue;
-      if (e.meta?.step_id) (steps[e.meta.step_id] ??= []).push(toJ(e));
-      if (e.kind === 'answer' && e.meta?.question_id) answers[e.meta.question_id] = toJ(e);
-    }
-    const view: { key: string; event?: TimelineEvent; group?: JournalComment[]; question?: JournalComment }[] = [];
-    for (const e of timeline) {
-      if (e.type === 'comment' && (e.meta?.step_id || e.kind === 'answer')) continue;
-      if (e.type === 'comment' && e.kind === 'progress') {
-        const last = view[view.length - 1];
-        if (last?.group && last.group[0].user.username === e.user.username) { last.group.push(toJ(e)); continue; }
-        view.push({ key: `p-${e.id}`, group: [toJ(e)] });
-        continue;
+      if (e.type === 'comment') {
+        if (e.kind === 'progress') { progress.push(toJ(e)); continue; }
+        if (e.meta?.step_id) { (steps[e.meta.step_id] ??= []).push(toJ(e)); continue; }
+        if (e.kind === 'answer' || e.kind === 'question' || e.kind === 'followup') continue;
       }
-      if (e.type === 'comment' && e.kind === 'question') { view.push({ key: `q-${e.id}`, question: toJ(e) }); continue; }
       view.push({ key: e.id, event: e });
     }
-    return { timelineView: view, stepComments: steps, answersByQuestion: answers };
+    return { timelineView: view, stepComments: steps, progressItems: progress };
   }, [timeline]);
   const refreshJournal = () => {
     setJournalTick((t) => t + 1);
@@ -1016,10 +1008,9 @@ export default function IssuePage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
           {/* Main content */}
           <div className="space-y-4 min-w-0">
-            {/* Agent work journal: who's working on it right now, and the plan. */}
-            <AgentActivityStrip activity={agentActivity} />
-            <PlanCard key={`plan-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
-              stepComments={stepComments} onCommented={refreshJournal} />
+            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card. */}
+            <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+              activity={agentActivity} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal} />
 
             {/* Issue body */}
             <div className="relative">
@@ -1102,17 +1093,7 @@ export default function IssuePage() {
 
             {/* Timeline */}
             <div className="space-y-0">
-              {timelineView.map((item) => item.group ? (
-                <div key={item.key} className="relative">
-                  <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
-                  <ProgressGroup items={item.group} />
-                </div>
-              ) : item.question ? (
-                <div key={item.key} className="relative">
-                  <QuestionCard owner={owner} repo={repo} issueNumber={issueNumber} q={item.question}
-                    answer={answersByQuestion[item.question.id]} onAnswered={refreshJournal} />
-                </div>
-              ) : ((event: TimelineEvent) => (
+              {timelineView.map((item) => ((event: TimelineEvent) => (
                 <div key={event.id} className="relative">
                   {/* Connector line */}
                   <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
@@ -1226,7 +1207,7 @@ export default function IssuePage() {
                     </div>
                   )}
                 </div>
-              ))(item.event!))}
+              ))(item.event))}
             </div>
 
             {/* Add comment */}

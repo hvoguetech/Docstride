@@ -47,7 +47,7 @@ BUILTIN_ROLES: dict[str, dict] = {
         "description": "Advisory quality + structure + tech-readiness review over the spec and linked code.",
         "pipeline": True,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "search_code", "assemble_context",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "search_code", "assemble_context",
             "get_prior_directions", "add_document_reference", "add_comment",
         ],
     },
@@ -56,7 +56,7 @@ BUILTIN_ROLES: dict[str, dict] = {
         "description": "Code-grounded plan proposal; decomposes a spec into tasks with dependencies.",
         "pipeline": True,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "get_issue_links", "list_issues",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "get_issue_links", "list_issues",
             "find_similar_issues", "search_code", "assemble_context", "get_prior_directions",
             "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
             "link_document_to_issue",
@@ -67,7 +67,7 @@ BUILTIN_ROLES: dict[str, dict] = {
         "description": "Proposes test-case specs bound to acceptance criteria.",
         "pipeline": True,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue_context", "get_plan", "get_feedback", "search_code", "assemble_context",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue_context", "get_plan", "get_feedback", "list_questions", "search_code", "assemble_context",
             "get_prior_directions", "create_acceptance_criterion", "update_acceptance_criterion",
         ],
     },
@@ -76,10 +76,11 @@ BUILTIN_ROLES: dict[str, dict] = {
         "description": "Implements issues: claims work, reads context, records progress + AC evidence, links commits/PRs, marks dev done. Cannot close issues — that is a human/PM action.",
         "pipeline": False,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "get_issue_links", "list_issues",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "get_issue_links", "list_issues",
             "list_ready_work", "find_similar_issues", "search_code", "assemble_context",
             "get_prior_directions", "claim_issue", "release_claim", "list_my_claims", "update_section_status",
             "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "ask_question",
+            "answer_question",
             "create_subtasks",
             "update_acceptance_criterion", "link_commit", "link_pull_request", "add_comment",
             "save_carryover", "report_blocker", "mark_dev_done",
@@ -91,11 +92,12 @@ BUILTIN_ROLES: dict[str, dict] = {
         "description": "Plans and coordinates: creates/links issues + releases, proposes plans, updates fields, comments. Still cannot close/approve — humans release.",
         "pipeline": False,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "get_issue_links", "list_issues",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "get_issue_links", "list_issues",
             "list_ready_work", "find_similar_issues", "assemble_context", "get_prior_directions",
             "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
             "attach_issue_to_release", "update_issue", "add_comment", "report_blocker", "release_claim",
             "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "ask_question",
+            "answer_question",
             "create_subtasks",
             "create_proposal", "promote_direction", "save_carryover",
             "create_milestone", "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
@@ -111,7 +113,7 @@ BUILTIN_ROLES: dict[str, dict] = {
                        "approve a spec or waive criteria — humans release.",
         "pipeline": False,
         "capabilities": [
-            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_issues", "search_code",
+            "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "list_issues", "search_code",
             "assemble_context", "get_prior_directions", "query_project_data", "graph_ask",
             "create_document", "update_document", "move_document", "create_folder",
             "add_document_reference", "remove_document_reference",
@@ -121,7 +123,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "publish_document_draft", "discard_document_draft", "submit_spec_for_review", "resume_spec_editing",
             "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
             "add_comment", "create_note", "set_version_label", "set_document_stage",
-            "post_progress", "ask_question",
+            "post_progress", "ask_question", "answer_question",
         ],
     },
     CUSTOM_ROLE_KEY: {

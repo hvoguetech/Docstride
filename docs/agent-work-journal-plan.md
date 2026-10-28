@@ -287,6 +287,100 @@ default. Linear/Jira tracker sync is **not** used for progress (decision 3).
 - AC-F4: The sink's token is never returned by the API. Only owners/admins can manage sinks.
 - AC-F5: The test endpoint reports the remote error message when the call fails.
 
+## G. Questions in both directions, answered and resolved one by one
+
+People also ask the **agent** questions, often several at once. Each answer must land against its
+question, and a person decides when a question is settled.
+
+**Model.** One question object for both directions: a `kind=question` comment whose `meta` holds:
+- `direction`: `to_person` (an agent asks a person — part C) or `to_agent` (a person asks the agent);
+- `status`: `open → answered → resolved`, or `needs_more` after a follow-up;
+- `accepted_answer_id`, `resolved_by`, `resolved_at`.
+
+Answers are `kind=answer` comments with `meta.question_id`; follow-ups are `kind=followup` comments
+with `meta.question_id`. A question can have several answers and follow-ups, threaded in order. No
+migration is needed: these are JSONB and VARCHAR values.
+
+**Rules.**
+
+| Step | `to_agent` (person asks) | `to_person` (agent asks) |
+|---|---|---|
+| Ask | a person; one question or many (one per line) | an agent (`ask_question`); the issue goes to `waiting` |
+| Answer | the agent working the issue (or anyone with access) → `answered` | **people only** → `resolved` |
+| Accept | **a person**: the asker, or a workspace owner/admin → `resolved` | — (answering resolves it) |
+| Follow up | a person → `needs_more`; it goes back to the agent | — |
+
+**Hand-off gate.** `mark_dev_done` is refused (409) while any `to_agent` question is `open` or
+`needs_more`. Questions that are `answered` but not yet accepted don't block; the response lists
+them under `warnings`.
+
+**API.**
+- `POST /issues/{n}/questions`: `{question}` or `{questions: [...]}`, optional `to: person|agent`.
+  The direction defaults to `to_person` for an agent caller and `to_agent` for a person.
+- `GET /issues/{n}/questions?status=&direction=` returns questions with threaded answers and
+  follow-ups, plus counts (`open`, `answered`, `needs_more`, `resolved`, `total`).
+- `POST …/questions/{id}/answer` (existing; rules above).
+- `POST …/questions/{id}/resolve {answer_id?}` and `POST …/questions/{id}/follow-up {text}`, both
+  for people.
+
+**Agents.**
+- `get_feedback` includes new questions and follow-ups addressed to agents, and always returns
+  `questions_for_you`: the `to_agent` questions that are `open` or `needs_more`.
+- `get_issue_context` carries the same list.
+- MCP: `list_questions(issue_number, status="", direction="")` and
+  `answer_question(issue_number, question_id, answer)`.
+
+**UI.** A **Questions** panel on the issue page:
+- "7 of 10 resolved", with Open / Answered / Resolved tabs;
+- an "Ask the agent" box (one question per line);
+- each card shows the question, then its answers and follow-ups in order, with **Accept** and
+  **Ask follow-up** on answers;
+- agent questions to people keep their one-click option buttons.
+
+Questions move out of the main timeline into this panel.
+
+**Progress sinks:** a `question_resolved` event is added. `question` and `answer` now cover both
+directions.
+
+**Acceptance criteria.**
+- AC-G1: A person posts 3 questions in one call → 3 `to_agent` questions, each `open`.
+- AC-G2: The agent answers question 2 → only question 2 is `answered`, and the answer is threaded
+  under it.
+- AC-G3: The asker accepts → `resolved` with `accepted_answer_id`. An agent or API key trying to
+  accept gets 403, and so does a person who is neither the asker nor an owner/admin.
+- AC-G4: A follow-up sets `needs_more`, and it shows up in the agent's `get_feedback` and
+  `questions_for_you`.
+- AC-G5: `mark_dev_done` returns 409 while a question is `open` or `needs_more`. With only
+  `answered` ones it succeeds and returns `warnings`.
+- AC-G6: An agent's question to a person still works as in C: only people answer it, and answering
+  resolves it.
+
+## H. One Work card on the issue page (UX revision, 2026-10-28)
+
+The first UI added three separate blocks (activity strip, Plan card, Questions panel) and put
+progress in the conversation timeline. That was hard to read and didn't say who wrote the plan. It
+is replaced by a single **Work** card at the top of the issue:
+
+- **"Waiting on you" banner** at the very top when an agent asked a person a question that's still
+  open. Clicking it opens Questions.
+- **Status line:** who is working, the current step ("step 2 of 4"), last update and run state,
+  plus a progress bar. When no agent has reported, the card says so.
+- **Tabs:**
+  - **Plan:** done steps fold up, and the current step shows its latest progress underneath. People
+    can comment on any step.
+  - **Questions:** both directions, answers threaded, Accept / Ask follow-up.
+  - **Activity:** the full progress log, newest first.
+
+  The card opens on Questions when something needs a person, otherwise on Plan.
+- **Who wrote the plan:** both people and agents can write and revise the plan. A person uses
+  **Write a plan / Edit plan** (add, reorder, remove steps). A coding agent publishes its plan with
+  `set_plan`. `issues.plan_written_by_id` (migration 0165) records the author of the current
+  version; step status updates don't change it. The footer reads "Plan by alice", or "Plan by
+  agent-x (agent) · last updated by bob". A revision by someone other than the previous author is
+  noted in the activity log ("revised alice's plan").
+- The conversation timeline keeps comments and audit events only. Progress, step comments and
+  questions live in the Work card.
+
 ## Tool permissions
 
 | Tool | Write? | Roles |

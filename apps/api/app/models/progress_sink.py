@@ -15,7 +15,7 @@ from ..core.database import Base
 
 SINK_KINDS = ("mcp", "webhook")
 SINK_EVENTS = ("progress", "plan_updated", "plan_step_updated", "status_changed",
-               "question", "answer", "subtasks_created")
+               "question", "answer", "question_resolved", "subtasks_created")
 
 
 class ProgressSink(Base):

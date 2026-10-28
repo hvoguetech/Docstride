@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException, status
@@ -81,6 +82,7 @@ def plan_view(db: Session, issue: Issue) -> dict:
         "version": issue.plan_version or 0,
         "updated_at": _iso(issue.plan_updated_at),
         "updated_by": _user_ref(db, issue.plan_updated_by_id),
+        "written_by": _user_ref(db, issue.plan_written_by_id or issue.plan_updated_by_id),
         "steps": [{"id": str(s.id), "position": i + 1, "title": s.title, "text": s.title, "detail": s.detail,
                    "status": s.status, "updated_at": _iso(s.updated_at)} for i, s in enumerate(steps)],
         "rollup": plan_rollup(steps),
@@ -122,13 +124,17 @@ def set_plan(db: Session, issue: Issue, steps: list[dict], user, expected_versio
         if id(st) not in keep:
             db.delete(st)
     old_total = len(existing)
+    previous_author = issue.plan_written_by_id
     issue.plan_version = (issue.plan_version or 0) + 1
     issue.plan_updated_at = func.now()
     issue.plan_updated_by_id = user.id
+    issue.plan_written_by_id = user.id
     db.flush()
+    prev = _user_ref(db, previous_author) if previous_author and previous_author != user.id else None
     activity_log.record_event(db, "plan_updated", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=f"{old_total} steps", new_value=f"{len(steps)} steps",
-                              comment=f"Plan v{issue.plan_version}")
+                              comment=(f"Plan v{issue.plan_version}" +
+                                       (f" (revised {prev['username']}'s plan)" if prev else "")))
     view = plan_view(db, issue)
     queue_event(db, "plan_updated", issue, user, {"plan": view["rollup"], "version": issue.plan_version,
                                                   "steps": [{"title": s["title"], "status": s["status"]} for s in view["steps"]]})
@@ -270,16 +276,33 @@ def _comment_dict(db: Session, c: Comment) -> dict:
             "addressed_at": _iso(c.addressed_at), "addressed_by": _user_ref(db, c.addressed_by_id)}
 
 
+QUESTION_STATUSES = ("open", "answered", "needs_more", "resolved")
+
+
+def q_direction(meta: Optional[dict]) -> str:
+    """to_person (an agent asks a person — the original kind) | to_agent (a person asks the agent)."""
+    return (meta or {}).get("direction") or "to_person"
+
+
+def q_status(meta: Optional[dict]) -> str:
+    m = meta or {}
+    if m.get("status") in QUESTION_STATUSES:
+        return m["status"]
+    return "resolved" if m.get("answered_by_comment_id") else "open"   # questions from before part G
+
+
 def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict:
-    """What the caller hasn't seen yet: others' comments and answers (incl. plan-step comments) and
-    review decisions on the issue's linked specs, oldest first. Moves the caller's cursor unless peek."""
+    """What the caller hasn't seen yet: others' comments, questions, answers and follow-ups (incl.
+    plan-step comments) and review decisions on the issue's linked specs, oldest first. Moves the
+    caller's cursor unless peek. Always lists the questions people asked the agent that still need an
+    answer (``questions_for_you``)."""
     from ..models.document import DocumentReview
     from ..models.issue_view import IssueView
     from ..models.reference import issue_document_table
     view = _cursor(db, issue, user)
     since = view.last_viewed_at if view is not None else None
     q = (db.query(Comment).filter(Comment.issue_id == issue.id, Comment.author_id != user.id,
-                                  Comment.kind.in_(("comment", "answer"))))
+                                  Comment.kind.in_(("comment", "answer", "question", "followup"))))
     if since is not None:
         q = q.filter(Comment.created_at > since)
     rows = q.order_by(Comment.created_at).all()
@@ -311,16 +334,78 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
             view.last_viewed_at = newest
         db.commit()
     return {"issue_number": issue.number, "since": _iso(since), "items": items,
-            "waiting_on": _open_question(db, issue)}
+            "waiting_on": _open_question(db, issue),
+            "questions_for_you": questions_for_agent(db, issue)}
+
+
+def _questions(db: Session, issue: Issue) -> list[Comment]:
+    return (db.query(Comment).filter(Comment.issue_id == issue.id, Comment.kind == "question")
+            .order_by(Comment.created_at).all())
 
 
 def _open_question(db: Session, issue: Issue) -> Optional[dict]:
-    q = (db.query(Comment).filter(Comment.issue_id == issue.id, Comment.kind == "question")
-         .order_by(Comment.created_at.desc()).all())
-    for c in q:
-        if not (c.meta or {}).get("answered_by_comment_id"):
+    """The latest unanswered question an agent asked a person (the issue is waiting on it)."""
+    for c in reversed(_questions(db, issue)):
+        if q_direction(c.meta) == "to_person" and q_status(c.meta) == "open":
             return {"question_id": str(c.id), "question": c.body, "options": (c.meta or {}).get("options", [])}
     return None
+
+
+def questions_for_agent(db: Session, issue: Issue) -> list[dict]:
+    """Questions people asked the agent that still need an answer: open, or a follow-up asked for more."""
+    out = []
+    for c in _questions(db, issue):
+        if q_direction(c.meta) == "to_agent" and q_status(c.meta) in ("open", "needs_more"):
+            thread = _thread(db, issue, c)
+            out.append({"question_id": str(c.id), "question": c.body, "status": q_status(c.meta),
+                        "asked_by": _user_ref(db, c.author_id),
+                        "follow_ups": [t["body"] for t in thread if t["kind"] == "followup"]})
+    return out
+
+
+def _thread(db: Session, issue: Issue, q: Comment) -> list[dict]:
+    rows = (db.query(Comment).filter(Comment.issue_id == issue.id, Comment.kind.in_(("answer", "followup")),
+                                     Comment.meta["question_id"].astext == str(q.id))
+            .order_by(Comment.created_at).all())
+    return [_comment_dict(db, r) for r in rows]
+
+
+def question_view(db: Session, issue: Issue, q: Comment) -> dict:
+    meta = q.meta or {}
+    return {"id": str(q.id), "question": q.body, "direction": q_direction(meta), "status": q_status(meta),
+            "asked_by": _user_ref(db, q.author_id), "asked_at": _iso(q.created_at),
+            "options": meta.get("options", []), "allow_other": meta.get("allow_other", True),
+            "notify": meta.get("notify"), "accepted_answer_id": meta.get("accepted_answer_id"),
+            "resolved_by": meta.get("resolved_by"), "resolved_at": meta.get("resolved_at"),
+            "thread": _thread(db, issue, q)}
+
+
+def list_questions(db: Session, issue: Issue, *, status_filter: Optional[str] = None,
+                   direction: Optional[str] = None) -> dict:
+    all_q = [question_view(db, issue, c) for c in _questions(db, issue)]
+    counts = {s: 0 for s in QUESTION_STATUSES}
+    for v in all_q:
+        counts[v["status"]] += 1
+    counts["total"] = len(all_q)
+    rows = [v for v in all_q if (not status_filter or v["status"] == status_filter)
+            and (not direction or v["direction"] == direction)]
+    return {"issue_number": issue.number, "counts": counts, "questions": rows}
+
+
+def question_gate(db: Session, issue: Issue) -> tuple[list[dict], list[dict]]:
+    """(blocking, warnings) for handing work off: questions people asked the agent that are still open
+    or need more block; answered-but-not-accepted ones only warn."""
+    blocking, warnings = [], []
+    for c in _questions(db, issue):
+        if q_direction(c.meta) != "to_agent":
+            continue
+        st = q_status(c.meta)
+        ref = {"question_id": str(c.id), "question": c.body[:200], "status": st}
+        if st in ("open", "needs_more"):
+            blocking.append(ref)
+        elif st == "answered":
+            warnings.append(ref)
+    return blocking, warnings
 
 
 def mark_addressed(db: Session, issue: Issue, comment_id: str, user, note: Optional[str] = None) -> dict:
@@ -353,37 +438,58 @@ def _question_recipient(db: Session, repository, issue: Issue, notify: Optional[
     return db.query(User).filter(User.id == repository.owner_id).first()
 
 
-def ask_question(db: Session, repository, issue: Issue, user, *, question: str, options: list,
-                 allow_other: bool = True, notify: Optional[str] = None) -> dict:
+def ask_questions(db: Session, repository, issue: Issue, user, *, questions: list[str], to: Optional[str] = None,
+                  options: Optional[list] = None, allow_other: bool = True, notify: Optional[str] = None) -> dict:
+    """Ask one or many questions. ``to`` defaults by caller: an agent asks a person (``to_person``:
+    the issue waits and the person is notified); a person asks the agent (``to_agent``)."""
     from ..models.mention import Mention
-    question = (question or "").strip()
-    if not question:
+    texts = [t.strip()[:4000] for t in (questions or []) if t and t.strip()]
+    if not texts:
         raise HTTPException(status_code=422, detail="question is required")
-    opts = [str(o).strip()[:200] for o in (options or []) if str(o).strip()][:8]
-    recipient = _question_recipient(db, repository, issue, notify)
-    c = Comment(issue_id=issue.id, author_id=user.id, body=question[:4000], kind="question",
-                meta={"options": opts, "allow_other": bool(allow_other),
-                      "notify": recipient.username if recipient else None})
-    db.add(c)
-    db.flush()
+    if len(texts) > 25:
+        raise HTTPException(status_code=422, detail="At most 25 questions at once")
+    direction = {"person": "to_person", "agent": "to_agent"}.get(to or "", None) or (
+        "to_person" if acts_as_agent(user) else "to_agent")
     old_status = issue.status
-    issue.status = "waiting"
-    try:
-        from .run_lifecycle import pause_runs_for_issue
-        pause_runs_for_issue(db, issue.id, reason=f"Waiting on {recipient.username if recipient else 'a person'}: {question[:200]}")
-    except Exception:
-        pass
+    created: list[Comment] = []
+    recipient = None
+    if direction == "to_person":
+        opts = [str(o).strip()[:200] for o in (options or []) if str(o).strip()][:8]
+        recipient = _question_recipient(db, repository, issue, notify)
+        for t in texts:
+            c = Comment(issue_id=issue.id, author_id=user.id, body=t, kind="question",
+                        meta={"direction": "to_person", "status": "open", "options": opts,
+                              "allow_other": bool(allow_other),
+                              "notify": recipient.username if recipient else None})
+            db.add(c)
+            created.append(c)
+        db.flush()
+        issue.status = "waiting"
+        try:
+            from .run_lifecycle import pause_runs_for_issue
+            pause_runs_for_issue(db, issue.id, reason=f"Waiting on {recipient.username if recipient else 'a person'}: {texts[0][:200]}")
+        except Exception:
+            pass
+    else:
+        for t in texts:
+            c = Comment(issue_id=issue.id, author_id=user.id, body=t, kind="question",
+                        meta={"direction": "to_agent", "status": "open"})
+            db.add(c)
+            created.append(c)
+        db.flush()
     mention_ids = []
     if recipient is not None and recipient.id != user.id:
-        m = Mention(source_type="issue_comment", source_id=c.id, repository_id=repository.id,
-                    workspace_id=getattr(repository, "workspace_id", None),
-                    mentioned_user_id=recipient.id, author_id=user.id)
-        db.add(m)
-        db.flush()
-        mention_ids.append(m.id)
+        for c in created:
+            m = Mention(source_type="issue_comment", source_id=c.id, repository_id=repository.id,
+                        workspace_id=getattr(repository, "workspace_id", None),
+                        mentioned_user_id=recipient.id, author_id=user.id)
+            db.add(m)
+            db.flush()
+            mention_ids.append(m.id)
     activity_log.record_event(db, "question_asked", issue=issue, actor=user.username, actor_id=user.id,
-                              old_value=old_status, new_value="waiting", comment=question[:500])
-    queue_event(db, "question", issue, user, {"question": question, "options": opts,
+                              old_value=old_status, new_value=issue.status,
+                              comment=(texts[0] if len(texts) == 1 else f"{len(texts)} questions")[:500])
+    queue_event(db, "question", issue, user, {"direction": direction, "questions": texts,
                                               "notify": recipient.username if recipient else None})
     db.commit()
     try:
@@ -391,45 +497,125 @@ def ask_question(db: Session, repository, issue: Issue, user, *, question: str, 
         notify_new_mentions(mention_ids)
     except Exception:
         pass
-    db.refresh(c)
-    return {"question": _comment_dict(db, c), "status": issue.status,
+    views = [question_view(db, issue, c) for c in created]
+    return {"questions": views, "question": views[0], "direction": direction, "status": issue.status,
             "notified": recipient.username if recipient else None, "old_status": old_status}
 
 
-def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice: Optional[str] = None,
-                    text: Optional[str] = None) -> dict:
-    require_human(user, "Answering an agent's question")
+def ask_question(db: Session, repository, issue: Issue, user, *, question: str, options: list,
+                 allow_other: bool = True, notify: Optional[str] = None) -> dict:
+    return ask_questions(db, repository, issue, user, questions=[question], options=options,
+                         allow_other=allow_other, notify=notify)
+
+
+def _question_or_404(db: Session, issue: Issue, question_id: str) -> Comment:
     q = db.query(Comment).filter(Comment.id == question_id, Comment.issue_id == issue.id,
                                  Comment.kind == "question").first()
     if q is None:
         raise HTTPException(status_code=404, detail="Question not found on this issue")
+    return q
+
+
+def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice: Optional[str] = None,
+                    text: Optional[str] = None) -> dict:
+    q = _question_or_404(db, issue, question_id)
     meta = dict(q.meta or {})
-    if meta.get("answered_by_comment_id"):
-        raise HTTPException(status_code=409, detail="This question was already answered")
+    direction, st = q_direction(meta), q_status(meta)
+    if direction == "to_person":
+        require_human(user, "Answering an agent's question")
+    if st == "resolved":
+        raise HTTPException(status_code=409, detail="This question is already resolved")
     choice = (choice or "").strip() or None
     text = (text or "").strip() or None
     if not choice and not text:
-        raise HTTPException(status_code=422, detail="Pick an option or write an answer")
-    if choice and meta.get("options") and choice not in meta["options"]:
-        raise HTTPException(status_code=422, detail="That isn't one of the options")
-    if not choice and not meta.get("allow_other", True):
-        raise HTTPException(status_code=422, detail="Pick one of the options")
+        raise HTTPException(status_code=422, detail="Write an answer" if direction == "to_agent" else "Pick an option or write an answer")
+    if direction == "to_person":
+        if choice and meta.get("options") and choice not in meta["options"]:
+            raise HTTPException(status_code=422, detail="That isn't one of the options")
+        if not choice and not meta.get("allow_other", True):
+            raise HTTPException(status_code=422, detail="Pick one of the options")
     body = choice if choice and not text else (f"{choice} — {text}" if choice else text)
     a = Comment(issue_id=issue.id, author_id=user.id, body=body[:8000], kind="answer",
                 meta={"question_id": str(q.id), "choice": choice})
     db.add(a)
     db.flush()
     meta["answered_by_comment_id"] = str(a.id)
+    if direction == "to_person":
+        meta.update(status="resolved", accepted_answer_id=str(a.id), resolved_by=user.username,
+                    resolved_at=datetime.now(timezone.utc).isoformat())
+    else:
+        meta["status"] = "answered"
     q.meta = meta
     old_status = issue.status
-    if issue.status == "waiting":
+    if direction == "to_person" and issue.status == "waiting" and _open_question(db, issue) is None:
         issue.status = "in_progress"
     activity_log.record_event(db, "question_answered", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=old_status, new_value=issue.status, comment=body[:500])
-    queue_event(db, "answer", issue, user, {"question": q.body, "answer": body, "choice": choice})
+    queue_event(db, "answer", issue, user, {"direction": direction, "question": q.body, "answer": body,
+                                            "choice": choice})
     db.commit()
     db.refresh(a)
-    return {"answer": _comment_dict(db, a), "status": issue.status, "old_status": old_status}
+    return {"answer": _comment_dict(db, a), "question": question_view(db, issue, q),
+            "status": issue.status, "old_status": old_status}
+
+
+def _may_accept(db: Session, issue: Issue, q: Comment, user) -> bool:
+    """The asker, the repo owner, or a workspace owner/admin."""
+    if q.author_id == user.id:
+        return True
+    from ..models.repository import Repository
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_user_roles
+    repo = db.query(Repository).filter(Repository.id == issue.repository_id).first()
+    if repo is not None and repo.owner_id == user.id:
+        return True
+    ws = db.query(Workspace).filter(Workspace.id == repo.workspace_id).first() if repo is not None and repo.workspace_id else None
+    return ws is not None and (ws.owner_id == user.id or "admin" in (get_user_roles(user.username, ws.slug) or []))
+
+
+def resolve_question(db: Session, issue: Issue, user, *, question_id: str, answer_id: Optional[str] = None) -> dict:
+    """A person accepts the agent's answer (default: the latest) — the question is resolved."""
+    require_human(user, "Accepting an answer")
+    q = _question_or_404(db, issue, question_id)
+    meta = dict(q.meta or {})
+    if q_direction(meta) != "to_agent":
+        raise HTTPException(status_code=409, detail="Answering this question already resolved it")
+    if not _may_accept(db, issue, q, user):
+        raise HTTPException(status_code=403, detail="Only the person who asked, or a workspace owner/admin, can accept")
+    answers = [t for t in _thread(db, issue, q) if t["kind"] == "answer"]
+    if not answers:
+        raise HTTPException(status_code=422, detail="There's no answer to accept yet")
+    chosen = next((a for a in answers if a["id"] == answer_id), None) if answer_id else answers[-1]
+    if chosen is None:
+        raise HTTPException(status_code=404, detail="That answer isn't on this question")
+    meta.update(status="resolved", accepted_answer_id=chosen["id"], resolved_by=user.username,
+                resolved_at=datetime.now(timezone.utc).isoformat())
+    q.meta = meta
+    activity_log.record_event(db, "question_resolved", issue=issue, actor=user.username, actor_id=user.id,
+                              comment=q.body[:500])
+    queue_event(db, "question_resolved", issue, user, {"question": q.body, "accepted_answer": chosen["body"]})
+    db.commit()
+    return question_view(db, issue, q)
+
+
+def follow_up_question(db: Session, issue: Issue, user, *, question_id: str, text: str) -> dict:
+    """A person isn't satisfied: add a follow-up; the question goes back to the agent (needs_more)."""
+    require_human(user, "Asking a follow-up")
+    q = _question_or_404(db, issue, question_id)
+    meta = dict(q.meta or {})
+    if q_direction(meta) != "to_agent":
+        raise HTTPException(status_code=409, detail="Follow-ups are for questions asked to the agent")
+    text = (text or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="Write the follow-up")
+    db.add(Comment(issue_id=issue.id, author_id=user.id, body=text[:8000], kind="followup",
+                   meta={"question_id": str(q.id)}))
+    meta.update(status="needs_more", accepted_answer_id=None, resolved_by=None, resolved_at=None)
+    q.meta = meta
+    activity_log.record_event(db, "question_follow_up", issue=issue, actor=user.username, actor_id=user.id,
+                              comment=text[:500])
+    db.commit()
+    return question_view(db, issue, q)
 
 
 # ── D. subtasks ─────────────────────────────────────────────────────────────────

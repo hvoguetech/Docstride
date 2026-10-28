@@ -717,6 +717,27 @@ def ask_question(issue_number: int, question: str, options: Optional[list] = Non
 
 
 @mcp.tool()
+def list_questions(issue_number: int, status: str = "", direction: str = "", owner: str = "", repo: str = "") -> Any:
+    """Questions on an issue, each with its answers and follow-ups threaded in order, plus counts.
+    status: open | answered | needs_more | resolved. direction: to_agent (people asking you) |
+    to_person (your questions to people). Answer people's open / needs_more questions with
+    answer_question — open ones block mark_dev_done."""
+    o, r = _repo(owner, repo)
+    params = {k: v for k, v in {"status": status, "direction": direction}.items() if v}
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/questions", params=params or None)
+
+
+@mcp.tool()
+def answer_question(issue_number: int, question_id: str, answer: str, owner: str = "", repo: str = "") -> Any:
+    """Answer a question a person asked you on the issue. The answer is attached to that question
+    and it becomes 'answered'; the person then accepts it (resolved) or asks a follow-up (it comes
+    back to you as needs_more, in get_feedback). Answer each question separately."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/questions/{question_id}/answer",
+                    json={"text": answer})
+
+
+@mcp.tool()
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or

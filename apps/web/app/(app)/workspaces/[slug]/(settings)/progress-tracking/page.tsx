@@ -26,7 +26,7 @@ type SinkList = { sinks: Sink[]; available_events: string[] };
 
 const EVENT_LABEL: Record<string, string> = {
   progress: 'Progress updates', plan_updated: 'Plan changes', plan_step_updated: 'Plan step status',
-  status_changed: 'Status changes', question: 'Questions to people', answer: 'Answers', subtasks_created: 'Subtasks created',
+  status_changed: 'Status changes', question: 'Questions', answer: 'Answers', question_resolved: 'Questions resolved', subtasks_created: 'Subtasks created',
 };
 
 export default function ProgressTrackingPage() {

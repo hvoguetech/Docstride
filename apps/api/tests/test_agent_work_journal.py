@@ -351,3 +351,99 @@ def test_migration_copies_run_plans(db, make_issue, owner):
     assert [(s.title, s.status) for s in steps] == [("read spec", "done"), ("build", "pending")]
     db.refresh(issue)
     assert issue.plan_version == 1
+
+
+# ── G. questions in both directions ─────────────────────────────────────────────
+
+def _ask_agent(client, repo, issue, qs):
+    return client.post(f"{_base(repo)}/{issue.number}/questions", json={"questions": qs})
+
+
+def test_person_asks_agent_several_questions(client, repo, make_issue):
+    issue = make_issue()
+    r = _ask_agent(client, repo, issue, ["Which DB?", "Paginate how?", "Auth needed?"])
+    assert r.status_code == 201, r.text
+    j = r.json()
+    assert j["direction"] == "to_agent" and len(j["questions"]) == 3
+    assert {q["status"] for q in j["questions"]} == {"open"} and j["status"] != "waiting"
+
+
+def test_agent_answer_threads_under_its_question(client, db, repo, make_issue, agent_user, owner):
+    issue = make_issue()
+    qs = _ask_agent(client, repo, issue, ["Q1", "Q2", "Q3"]).json()["questions"]
+    client.set_user(agent_user)
+    r = client.post(f"{_base(repo)}/{issue.number}/questions/{qs[1]['id']}/answer", json={"text": "Use cursor pagination"})
+    assert r.status_code == 201, r.text
+    listing = client.get(f"{_base(repo)}/{issue.number}/questions").json()
+    by = {q["question"]: q for q in listing["questions"]}
+    assert by["Q2"]["status"] == "answered" and by["Q1"]["status"] == "open" and by["Q3"]["status"] == "open"
+    assert [t["body"] for t in by["Q2"]["thread"]] == ["Use cursor pagination"] and by["Q1"]["thread"] == []
+    assert listing["counts"]["answered"] == 1 and listing["counts"]["open"] == 2
+
+
+def test_only_asker_or_admin_person_accepts(client, db, repo, make_issue, agent_user, owner, make_user):
+    issue = make_issue()
+    q = _ask_agent(client, repo, issue, ["Q"]).json()["questions"][0]
+    client.set_user(agent_user)
+    ans = client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/answer", json={"text": "A"}).json()
+    assert client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/resolve").status_code == 403   # agent
+    client.set_user(make_user())                                                                        # bystander
+    assert client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/resolve").status_code == 403
+    client.set_user(owner)                                                                              # the asker
+    r = client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/resolve")
+    assert r.status_code == 200 and r.json()["status"] == "resolved"
+    assert r.json()["accepted_answer_id"] == ans["answer"]["id"]
+
+
+def test_follow_up_sends_it_back_to_agent(client, db, repo, make_issue, agent_user, owner):
+    issue = make_issue()
+    q = _ask_agent(client, repo, issue, ["Why Redis?"]).json()["questions"][0]
+    client.set_user(agent_user)
+    # (No earlier get_feedback here: inside one test transaction every row shares a timestamp.)
+    client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/answer", json={"text": "Speed"})
+    client.set_user(owner)
+    r = client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/follow-up", json={"text": "What about cost?"})
+    assert r.status_code == 201 and r.json()["status"] == "needs_more"
+    client.set_user(agent_user)
+    fb = client.get(f"{_base(repo)}/{issue.number}/feedback").json()
+    assert any(i["kind"] == "followup" and i["body"] == "What about cost?" for i in fb["items"])
+    mine = fb["questions_for_you"]
+    assert mine[0]["status"] == "needs_more" and mine[0]["follow_ups"] == ["What about cost?"]
+
+
+def test_open_questions_block_dev_done_answered_only_warn(client, db, repo, make_issue, agent_user, owner):
+    issue = make_issue()
+    q = _ask_agent(client, repo, issue, ["Must answer"]).json()["questions"][0]
+    _claim(db, issue, agent_user)
+    client.set_user(agent_user)
+    url = f"/api/v1/repos/{repo.owner.username}/{repo.name}/agent/mark-dev-done"
+    blocked = client.post(url, params={"issue_number": issue.number})
+    assert blocked.status_code == 409
+    client.post(f"{_base(repo)}/{issue.number}/questions/{q['id']}/answer", json={"text": "Done"})
+    ok = client.post(url, params={"issue_number": issue.number})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["warnings"][0]["question_id"] == q["id"]
+
+
+def test_agent_question_to_person_still_resolves_on_answer(client, db, repo, make_issue, agent_user, owner):
+    issue = make_issue()
+    _claim(db, issue, agent_user)
+    client.set_user(agent_user)
+    q = client.post(f"{_base(repo)}/{issue.number}/questions", json={"question": "Ship Friday?", "options": ["Yes", "No"]}).json()
+    assert q["direction"] == "to_person" and q["status"] == "waiting"
+    client.set_user(owner)
+    a = client.post(f"{_base(repo)}/{issue.number}/questions/{q['question']['id']}/answer", json={"choice": "Yes"}).json()
+    assert a["question"]["status"] == "resolved" and a["status"] == "in_progress"
+
+
+def test_person_or_agent_can_write_the_plan_and_author_is_tracked(client, db, repo, make_issue, agent_user, owner):
+    issue = make_issue()
+    p = client.put(f"{_base(repo)}/{issue.number}/plan", json={"steps": [{"title": "Spec"}, {"title": "Build"}]}).json()
+    assert p["written_by"]["username"] == owner.username and p["written_by"]["type"] == "human"
+    _claim(db, issue, agent_user)
+    client.set_user(agent_user)
+    client.patch(f"{_base(repo)}/{issue.number}/plan/steps/1", json={"status": "done"})     # step update ≠ authorship
+    assert client.get(f"{_base(repo)}/{issue.number}/plan").json()["written_by"]["username"] == owner.username
+    r = client.put(f"{_base(repo)}/{issue.number}/plan", json={"steps": [{"title": "Spec"}, {"title": "Build"}, {"title": "Test"}]})
+    assert r.status_code == 200 and r.json()["written_by"]["username"] == agent_user.username
+    assert [s["status"] for s in r.json()["steps"]] == ["done", "pending", "pending"]

@@ -387,6 +387,13 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort, never fails the context call
         logger.debug("get_agent_context lessons skipped: %s", e)
 
+    questions_for_you: list = []
+    try:
+        from ..services import agent_journal as _jq
+        questions_for_you = _jq.questions_for_agent(db, issue)
+    except Exception as e:  # pragma: no cover - best-effort
+        logger.debug("get_agent_context questions skipped: %s", e)
+
     # The issue's plan (agent work journal; supersedes the atlas #259 working-memory plan) so a fresh
     # session resumes it instead of re-deriving it. Informational, like carryover.
     plan_steps: list = []
@@ -471,6 +478,8 @@ async def get_agent_context(
         # The issue's current working-memory plan (atlas #259). Resume it; keep it updated via PUT plan.
         "plan": plan_steps,
         "plan_info": plan_info,
+        # Questions people asked the agent on this issue that still need an answer (agent journal, G).
+        "questions_for_you": questions_for_you,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
@@ -925,6 +934,16 @@ async def mark_dev_done(
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
 
+    # Questions people asked the agent must be answered before handing off (agent work journal, G):
+    # open / needs-more questions block; answered-but-not-yet-accepted ones only warn.
+    from ..services import agent_journal as _journal
+    _blocking, _warnings = _journal.question_gate(db, issue)
+    if _blocking:
+        raise HTTPException(status_code=409, detail={
+            "message": (f"{len(_blocking)} question(s) from people still need an answer before hand-off — "
+                        "answer them (list_questions / answer_question), then mark dev done"),
+            "questions": _blocking})
+
     prev_status = issue.status
     issue.status = "dev_done"
 
@@ -968,6 +987,7 @@ async def mark_dev_done(
         "issue_number": issue.number,
         "state": issue.state.value if hasattr(issue.state, "value") else issue.state,
         "locked": bool(issue.is_locked),
+        "warnings": [{"type": "question_not_accepted", **w} for w in _warnings],
     }
 
 

@@ -232,6 +232,8 @@ class Issue(Base):
     plan_version = Column(Integer, nullable=False, default=0, server_default="0")
     plan_updated_at = Column(DateTime(timezone=True), nullable=True)
     plan_updated_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Who wrote the current plan (person or agent) — set by a full (re)plan, not by step updates.
+    plan_written_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     creation_key = Column(String(80), nullable=True)
 
     # Relationships

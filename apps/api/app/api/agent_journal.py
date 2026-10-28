@@ -116,10 +116,22 @@ class AddressedIn(BaseModel):
 
 
 class QuestionIn(BaseModel):
-    question: str = Field(..., min_length=1, max_length=4000)
+    # One question, or many at once (`questions`, e.g. one per line from the issue page).
+    question: Optional[str] = Field(None, max_length=4000)
+    questions: List[str] = []
+    # person | agent — default: an agent caller asks a person, a person asks the agent.
+    to: Optional[str] = None
     options: List[str] = []
     allow_other: bool = True
     notify: Optional[str] = None
+
+
+class ResolveIn(BaseModel):
+    answer_id: Optional[str] = None
+
+
+class FollowUpIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
 
 
 class AnswerIn(BaseModel):
@@ -141,14 +153,37 @@ async def mark_addressed(owner: str, repo: str, number: int, comment_id: str, da
     return journal.mark_addressed(db, issue, comment_id, current_user, data.note)
 
 
+@router.get("/{number}/questions")
+async def list_questions(owner: str, repo: str, number: int, status: Optional[str] = Query(None),
+                         direction: Optional[str] = Query(None), db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user_or_api_key)):
+    _repo, issue = _issue(owner, repo, number, db, current_user)
+    return journal.list_questions(db, issue, status_filter=status, direction=direction)
+
+
 @router.post("/{number}/questions", status_code=201)
 async def ask_question(owner: str, repo: str, number: int, data: QuestionIn, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user_or_api_key)):
     repository, issue = _issue(owner, repo, number, db, current_user)
-    out = journal.ask_question(db, repository, issue, current_user, question=data.question, options=data.options,
-                               allow_other=data.allow_other, notify=data.notify)
+    texts = list(data.questions) + ([data.question] if data.question else [])
+    out = journal.ask_questions(db, repository, issue, current_user, questions=texts, to=data.to,
+                                options=data.options, allow_other=data.allow_other, notify=data.notify)
     await _status_event(issue, out.pop("old_status"), out["status"], current_user, repository)
     return out
+
+
+@router.post("/{number}/questions/{question_id}/resolve")
+async def resolve_question(owner: str, repo: str, number: int, question_id: str, data: ResolveIn = ResolveIn(),
+                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    _repo, issue = _issue(owner, repo, number, db, current_user)
+    return journal.resolve_question(db, issue, current_user, question_id=question_id, answer_id=data.answer_id)
+
+
+@router.post("/{number}/questions/{question_id}/follow-up", status_code=201)
+async def follow_up(owner: str, repo: str, number: int, question_id: str, data: FollowUpIn,
+                    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    _repo, issue = _issue(owner, repo, number, db, current_user)
+    return journal.follow_up_question(db, issue, current_user, question_id=question_id, text=data.text)
 
 
 @router.post("/{number}/questions/{question_id}/answer", status_code=201)

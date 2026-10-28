@@ -31,6 +31,7 @@ _RAW: dict[tuple[str, str], str] = {
     # ── reads (incl. POST-reads) ──────────────────────────────────────────────
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/plan"):                                 "get_plan",
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback"):                             "get_feedback",
+    ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/questions"):                            "list_questions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions"):                   "list_document_revisions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/documents/{doc_id}/revisions/diff"):              "diff_document_revisions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/agent/claims"):                                   "list_my_claims",
@@ -64,6 +65,7 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/progress"):                             "post_progress",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback/{c}/addressed"):               "mark_feedback_addressed",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/questions"):                            "ask_question",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/questions/{q}/answer"):                 "answer_question",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/subtasks"):                             "create_subtasks",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/prs"):                                  "link_pull_request",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/commits"):                              "link_commit",
