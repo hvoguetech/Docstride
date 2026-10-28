@@ -635,6 +635,122 @@ def update_section_status(section_id: str, status: str, linked_pr_url: str = "",
                     json={"status": status, "linked_pr_url": linked_pr_url or None})
 
 
+# ── agent work journal: plan, progress, feedback, questions, subtasks ─────────────
+
+
+@mcp.tool()
+def set_plan(issue_number: int, steps: list, expected_version: Optional[int] = None,
+             owner: str = "", repo: str = "") -> Any:
+    """Write (or rewrite) your plan for an issue: an ordered list of steps. Each step is a title
+    string or {"title", "detail"?, "status"?} (status: pending | doing | done | skipped).
+    Re-planning keeps the status of steps whose title is unchanged. Pass expected_version (from
+    get_plan) to avoid overwriting someone else's change. You must hold (claim) or be assigned
+    the issue. People see the plan, with a progress bar, at the top of the issue."""
+    o, r = _repo(owner, repo)
+    norm = [s if isinstance(s, dict) else {"title": str(s)} for s in (steps or [])]
+    return _request("PUT", f"/repos/{o}/{r}/issues/{issue_number}/plan",
+                    json={"steps": norm, "expected_version": expected_version})
+
+
+@mcp.tool()
+def update_plan_step(issue_number: int, step: str, status: str = "", title: str = "", detail: str = "",
+                     owner: str = "", repo: str = "") -> Any:
+    """Update one plan step — by position (1, 2, …), id or title. status: pending | doing | done |
+    skipped. Mark steps doing/done as you go so people can follow along."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"status": status, "title": title, "detail": detail}.items() if v}
+    return _request("PATCH", f"/repos/{o}/{r}/issues/{issue_number}/plan/steps/{step}", json=body)
+
+
+@mcp.tool()
+def get_plan(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """The issue's current plan: steps with status, version, and a done/total rollup."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/plan")
+
+
+@mcp.tool()
+def post_progress(issue_number: int, summary: str, step: str = "", percent: Optional[int] = None,
+                  run_id: str = "", client_key: str = "", owner: str = "", repo: str = "") -> Any:
+    """Post a short progress update on an issue — post often (what you just did / are doing now).
+    `step` (position, id or title) ties it to a plan step and marks a pending step as doing.
+    `client_key` makes retries safe (same key = one update). Progress updates don't notify anyone;
+    the issue page shows the latest one at the top and folds older ones."""
+    o, r = _repo(owner, repo)
+    body = {"summary": summary, "step": step or None, "percent": percent,
+            "run_id": run_id or None, "client_key": client_key or None}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/progress", json=body)
+
+
+@mcp.tool()
+def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: str = "") -> Any:
+    """What people said on the issue since you last checked: their comments (incl. comments on
+    plan steps), answers to your questions, and review decisions on the linked specs — oldest
+    first. Each call moves your read position (peek=True doesn't). Check it between steps."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/feedback",
+                    params={"peek": "true"} if peek else None)
+
+
+@mcp.tool()
+def mark_feedback_addressed(issue_number: int, comment_id: str, note: str = "",
+                            owner: str = "", repo: str = "") -> Any:
+    """Mark a piece of feedback as dealt with (shown as "Addressed" on the issue). An optional
+    note is posted as a reply."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback/{comment_id}/addressed",
+                    json={"note": note or None})
+
+
+@mcp.tool()
+def ask_question(issue_number: int, question: str, options: Optional[list] = None, allow_other: bool = True,
+                 notify: str = "", owner: str = "", repo: str = "") -> Any:
+    """Ask a person a question on the issue when you need a decision. Give 2–5 `options` (they
+    answer with one click; allow_other lets them write their own). The issue goes to status
+    'waiting' and the question lands in the person's inbox — `notify` (username), else the human
+    assignee, the issue author, or the repo owner. Their answer arrives in get_feedback. Only
+    people answer questions."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/questions",
+                    json={"question": question, "options": options or [], "allow_other": allow_other,
+                          "notify": notify or None})
+
+
+@mcp.tool()
+def list_questions(issue_number: int, status: str = "", direction: str = "", owner: str = "", repo: str = "") -> Any:
+    """Questions on an issue, each with its answers and follow-ups threaded in order, plus counts.
+    status: open | answered | needs_more | resolved. direction: to_agent (people asking you) |
+    to_person (your questions to people). Answer people's open / needs_more questions with
+    answer_question — open ones block mark_dev_done."""
+    o, r = _repo(owner, repo)
+    params = {k: v for k, v in {"status": status, "direction": direction}.items() if v}
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/questions", params=params or None)
+
+
+@mcp.tool()
+def answer_question(issue_number: int, question_id: str, answer: str, owner: str = "", repo: str = "") -> Any:
+    """Answer a question a person asked you on the issue. The answer is attached to that question
+    and it becomes 'answered'; the person then accepts it (resolved) or asks a follow-up (it comes
+    back to you as needs_more, in get_feedback). Answer each question separately."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/questions/{question_id}/answer",
+                    json={"text": answer})
+
+
+@mcp.tool()
+def create_subtasks(issue_number: int, items: list, inherit: bool = True,
+                    owner: str = "", repo: str = "") -> Any:
+    """Split an issue into subtasks in one call (up to 50). Each item is a title string or
+    {"title", "body"?, "type"?, "priority"?, "key"?}. Safe to repeat: an item whose `key` already
+    exists, or whose title matches an open subtask, comes back under `existing` instead of being
+    created again. With inherit, subtasks get the parent's spec link, release, milestone and
+    labels. Sends one notification for the whole batch."""
+    o, r = _repo(owner, repo)
+    norm = [i if isinstance(i, dict) else {"title": str(i)} for i in (items or [])]
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/subtasks",
+                    json={"items": norm, "inherit": inherit})
+
+
 @mcp.tool()
 def save_carryover(issue_number: int, summary: str, next_steps: str = "",
                    owner: str = "", repo: str = "") -> Any:
@@ -992,11 +1108,15 @@ def create_task(
     milestone: str = "",
     release: str = "",
     groups: Optional[list[str]] = None,
+    key: str = "",
     owner: str = "",
     repo: str = "",
 ) -> Any:
     """Create a new task/issue — e.g. a bug, sub-task, or decomposed work item discovered
     while implementing. The created issue is recorded as agent-created (created_via='agent').
+    `key` makes it safe to retry: if an issue with that key already exists in the repo it is
+    returned (existing=true) instead of creating a duplicate. For many subtasks at once use
+    create_subtasks.
 
     priority: 0=critical, 1=high, 2=normal, 3=low, 4=backlog (low).
     task_type: task | bug | feature | epic | chore | ticket.
@@ -1037,6 +1157,7 @@ def create_task(
             "milestone_id": ms_ids[0] if ms_ids else None,
             "release_id": release_id,
             "group_ids": group_ids,
+            "creation_key": key or None,
         })
         number = result.get("number") if isinstance(result, dict) and not result.get("error") else None
         if number is not None and parent_task_id:
@@ -1053,6 +1174,7 @@ def create_task(
             "bead_type": task_type,
             "parent_bead_id": parent_task_id or None,
             "external_ref": external_ref or None,
+            "creation_key": key or None,
         })
         number = result.get("issue_number") if isinstance(result, dict) and not result.get("error") else None
     if number is not None and spec_id:
@@ -1848,19 +1970,21 @@ class InboundGuard:
         callers can't drive the transport at all;
       * optional shared **gateway token** — when ``MCP_INBOUND_TOKEN`` is set, also require a matching
         ``X-MCP-Token`` header (a coarse "only our clients" gate on top of per-user keys);
-      * **rate-limiting** — a fixed-window per-credential cap (``MCP_RATE_LIMIT_RPM``, default 120/min,
-        0 disables) so a leaked/abused key can't hammer the relay.
+      * **rate-limiting** — a fixed-window per-credential cap (``MCP_RATE_LIMIT_RPM``, default 300/min,
+        0 disables) plus ``MCP_RATE_LIMIT_BURST`` extra requests per window (default 60) for agents that
+        post progress frequently; a 429 carries ``Retry-After`` (seconds until the window resets).
 
     Presence-only (it does NOT validate the key — Atlas 401s a bad one); lifespan/websocket/non-``/mcp``
     scopes pass straight through. In-memory counters are per-process (best-effort behind >1 worker).
     """
 
     def __init__(self, app, *, mount: str = "/mcp", shared_token: Optional[str] = None,
-                 rpm: int = 120, window: int = 60):
+                 rpm: int = 300, window: int = 60, burst: int = 0):
         self.app = app
         self.mount = mount
         self.shared_token = shared_token or None
         self.rpm = max(0, rpm)
+        self.burst = max(0, burst)
         self.window = window
         self._hits: dict[str, tuple[float, int]] = {}
 
@@ -1874,7 +1998,10 @@ class InboundGuard:
         if self.shared_token and headers.get("x-mcp-token") != self.shared_token:
             return await self._deny(send, 401, "invalid or missing X-MCP-Token")
         if self.rpm and self._over_limit(cred):
-            return await self._deny(send, 429, "rate limit exceeded")
+            start, _ = self._hits.get(cred, (time.time(), 0))
+            retry = max(1, int(self.window - (time.time() - start)) + 1)
+            return await self._deny(send, 429, f"rate limit exceeded — retry in {retry}s",
+                                    extra_headers=[(b"retry-after", str(retry).encode())])
         return await self.app(scope, receive, send)
 
     def _over_limit(self, key: str) -> bool:
@@ -1887,13 +2014,13 @@ class InboundGuard:
             return False
         count += 1
         self._hits[key] = (start, count)
-        return count > self.rpm
+        return count > self.rpm + self.burst
 
-    async def _deny(self, send, code: int, msg: str) -> None:
+    async def _deny(self, send, code: int, msg: str, extra_headers: Optional[list] = None) -> None:
         body = json.dumps({"error": msg}).encode()
         await send({"type": "http.response.start", "status": code,
                     "headers": [(b"content-type", b"application/json"),
-                                (b"content-length", str(len(body)).encode())]})
+                                (b"content-length", str(len(body)).encode())] + (extra_headers or [])})
         await send({"type": "http.response.body", "body": body})
 
 
@@ -1905,7 +2032,8 @@ def main() -> None:
         app = InboundGuard(
             mcp.streamable_http_app(), mount=mount,
             shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
-            rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "120")),
+            rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
+            burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
         )
         uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")
     else:

@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 import { toast } from 'sonner';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/markdown';
@@ -21,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
+import { WorkCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import {
@@ -102,6 +103,11 @@ interface TimelineEvent {
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
   runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
   attachments?: any[];  // comment: files attached to this comment
+  // Agent work journal: comment | progress | question | answer, its metadata, and addressed marks.
+  kind?: string;
+  meta?: Record<string, any> | null;
+  addressedAt?: string | null;
+  addressedById?: string | null;
   createdAt: string;
 }
 
@@ -269,6 +275,8 @@ export default function IssuePage() {
           createdAt: data.created_at,
         });
         setBodyAttachments(data.attachments || []);
+        setAgentActivity(data.agent_activity || null);
+        setSubtaskRollup(data.subtasks || null);
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
         setReleaseId(data.release_id || null);
@@ -325,6 +333,10 @@ export default function IssuePage() {
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   // Description attachments: those already on the issue body, plus new ones picked while editing.
   const [bodyAttachments, setBodyAttachments] = useState<any[]>([]);
+  // Agent work journal: latest agent progress, subtask rollup, and a tick to refetch the journal.
+  const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
+  const [subtaskRollup, setSubtaskRollup] = useState<{ total: number; done: number; open: number } | null>(null);
+  const [journalTick, setJournalTick] = useState(0);
   const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
   // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
@@ -476,6 +488,10 @@ export default function IssuePage() {
         user: { username: usernameForId(c.author_id), avatarUrl: null },
         body: c.body,
         attachments: c.attachments,
+        kind: c.kind || 'comment',
+        meta: c.meta || null,
+        addressedAt: c.addressed_at || null,
+        addressedById: c.addressed_by_id || null,
         createdAt: c.created_at,
       }));
       const LABELS: Record<string, string> = {
@@ -534,7 +550,34 @@ export default function IssuePage() {
       cancelled = true;
     };
     // usernameForId depends on apiIssue; re-run when it loads so authors resolve.
-  }, [owner, repo, issueNumber, apiIssue]);
+  }, [owner, repo, issueNumber, apiIssue, journalTick]);
+
+  // Journal view of the timeline: plan-step comments, questions (with answers/follow-ups) and progress
+  // updates live in the Work card, so the timeline stays the conversation + audit trail.
+  const { timelineView, stepComments, progressItems } = useMemo(() => {
+    const toJ = (e: TimelineEvent): JournalComment => ({
+      id: e.id, kind: e.kind, body: e.body, meta: e.meta, addressed_at: e.addressedAt,
+      addressed_by_id: e.addressedById, user: e.user, createdAt: e.createdAt,
+    });
+    const steps: Record<string, JournalComment[]> = {};
+    const progress: JournalComment[] = [];
+    const view: { key: string; event: TimelineEvent }[] = [];
+    for (const e of timeline) {
+      if (e.type === 'comment') {
+        if (e.kind === 'progress') { progress.push(toJ(e)); continue; }
+        if (e.meta?.step_id) { (steps[e.meta.step_id] ??= []).push(toJ(e)); continue; }
+        if (e.kind === 'answer' || e.kind === 'question' || e.kind === 'followup') continue;
+      }
+      view.push({ key: e.id, event: e });
+    }
+    return { timelineView: view, stepComments: steps, progressItems: progress };
+  }, [timeline]);
+  const refreshJournal = () => {
+    setJournalTick((t) => t + 1);
+    apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`)
+      .then((d) => { setAgentActivity(d.agent_activity || null); setSubtaskRollup(d.subtasks || null); })
+      .catch(() => {});
+  };
 
   const commentCount = timeline.filter((e) => e.type === 'comment').length;
 
@@ -965,6 +1008,10 @@ export default function IssuePage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
           {/* Main content */}
           <div className="space-y-4 min-w-0">
+            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card. */}
+            <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+              activity={agentActivity} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal} />
+
             {/* Issue body */}
             <div className="relative">
               {/* Connector line */}
@@ -1046,7 +1093,7 @@ export default function IssuePage() {
 
             {/* Timeline */}
             <div className="space-y-0">
-              {timeline.map((event) => (
+              {timelineView.map((item) => ((event: TimelineEvent) => (
                 <div key={event.id} className="relative">
                   {/* Connector line */}
                   <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
@@ -1065,6 +1112,7 @@ export default function IssuePage() {
                             <span className="text-muted-foreground">
                               commented {relativeTime(event.createdAt)}
                             </span>
+                            {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
                           </div>
                         </div>
                       </CardHeader>
@@ -1159,7 +1207,7 @@ export default function IssuePage() {
                     </div>
                   )}
                 </div>
-              ))}
+              ))(item.event))}
             </div>
 
             {/* Add comment */}
@@ -1555,7 +1603,7 @@ export default function IssuePage() {
             <LifecycleSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Linked issues (blocks / blocked-by / parent / children / related) */}
-            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} />
+            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
 
             {/* Attached folders (whole-folder links, resolve recursively) */}
             <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />

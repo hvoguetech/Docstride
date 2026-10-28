@@ -151,6 +151,8 @@ from .api.workflow_settings import router as workflow_settings_router, workflow_
 from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
 from .api.attachments import router as attachments_router
+from .api.agent_journal import router as agent_journal_router
+from .api.progress_sinks import router as progress_sinks_router
 from .api.notes import router as notes_router
 from .api.gates import router as gates_router
 from .api.agent import router as agent_router
@@ -178,7 +180,6 @@ from .api.preview import router as preview_router
 from .api.builder import router as builder_router
 from .api.reflection import router as reflection_router
 from .api.engineering_memory import router as engineering_memory_router
-from .api.plans import router as plans_router
 from .api.agent_bridge import router as agent_bridge_router
 from .api.ai_stages import admin_router as ai_stage_admin_router, owner_router as ai_stage_owner_router
 from .api.semantica import router as semantica_router
@@ -219,6 +220,8 @@ app.include_router(semantica_router, prefix=f"{settings.API_V1_STR}/admin/semant
 app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifications", tags=["notifications"])
 app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", tags=["inbox"])
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
+app.include_router(agent_journal_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["agent-journal"])
+app.include_router(progress_sinks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/progress-sinks", tags=["progress-sinks"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])
 app.include_router(chat_sessions_router, prefix=settings.API_V1_STR, tags=["chat-sessions"])
@@ -279,7 +282,6 @@ app.include_router(preview_router, prefix=f"{settings.API_V1_STR}/studio/preview
 app.include_router(builder_router, prefix=f"{settings.API_V1_STR}/builder", tags=["builder"])
 app.include_router(reflection_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/lessons", tags=["reflection"])
 app.include_router(engineering_memory_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/memory", tags=["engineering-memory"])
-app.include_router(plans_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/plan", tags=["plans"])
 app.include_router(ai_stage_admin_router, prefix=f"{settings.API_V1_STR}/admin/ai-stages", tags=["ai-stages-admin"])
 app.include_router(ai_stage_owner_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/ai-stages", tags=["ai-stages-owner"])
 app.include_router(tech_stack_ws_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tech-stack", tags=["tech-stack"])

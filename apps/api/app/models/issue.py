@@ -1,7 +1,7 @@
 """Issue and related models."""
 
 from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -33,7 +33,9 @@ class IssuePriority(str, enum.Enum):
 # "dev_done" = agent finished the code and handed off; NOT a close (state stays open,
 # no AC-at-close gate). It is the Reviewer's / human's input queue — a human still
 # closes the issue after review. Set via the agent-only /agent/mark-dev-done action.
-ISSUE_STATUSES = ("open", "in_progress", "dev_done", "closed", "blocked")
+# "waiting" = an agent asked a person a question on the issue and is waiting for the answer
+# (agent work journal) — distinct from "blocked".
+ISSUE_STATUSES = ("open", "in_progress", "dev_done", "closed", "blocked", "waiting")
 # "ticket" = a support ticket promoted from intake (support_tickets) into tracked work.
 ISSUE_TYPES = ("task", "bug", "feature", "epic", "chore", "ticket")
 
@@ -224,6 +226,16 @@ class Issue(Base):
         server_default="1",
     )
 
+    # Agent work journal (docs/agent-work-journal-plan.md): the issue's plan is versioned
+    # (plan_version bumps on every re-plan) and creation_key makes agent-created issues idempotent
+    # (unique per repository when set).
+    plan_version = Column(Integer, nullable=False, default=0, server_default="0")
+    plan_updated_at = Column(DateTime(timezone=True), nullable=True)
+    plan_updated_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # Who wrote the current plan (person or agent) — set by a full (re)plan, not by step updates.
+    plan_written_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    creation_key = Column(String(80), nullable=True)
+
     # Relationships
     repository = relationship("Repository", backref="issues")
     # author_id and locked_by_id are both FKs to users -> disambiguate with foreign_keys
@@ -403,6 +415,15 @@ class Comment(Base):
         Text,
         nullable=False
     )
+    # Agent work journal: comment | progress | question | answer. Progress updates, questions and
+    # answers live in the same thread as conversation; the issue page groups them.
+    kind = Column(String(16), nullable=False, default="comment", server_default="comment")
+    # progress: {step_id, run_id, percent, client_key}; question: {options, allow_other,
+    # answered_by_comment_id, notify}; answer: {question_id, choice}; any: {step_id} for step comments.
+    meta = Column(JSONB, nullable=True)
+    # Feedback an agent has dealt with (C): who marked it addressed, and when.
+    addressed_at = Column(DateTime(timezone=True), nullable=True)
+    addressed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -417,7 +438,7 @@ class Comment(Base):
 
     # Relationships
     issue = relationship("Issue", backref="comments")
-    author = relationship("User", backref="comments")
+    author = relationship("User", foreign_keys=[author_id], backref="comments")
 
     def __repr__(self) -> str:
         return f"<Comment(id={self.id}, issue_id={self.issue_id}, author_id={self.author_id})>"

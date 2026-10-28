@@ -370,7 +370,8 @@ def get_ready_issues(db: Session, repository_id, release_id=None) -> List[Issue]
             # status is a lowercase VARCHAR, so a plain compare is safe (unlike enum
             # 'state'). Both self-heal: a re-claim resets status to 'in_progress'. Keeps
             # the dashboard counts and the queue in agreement.
-            Issue.status.notin_(("blocked", "dev_done")),
+            #   'waiting'  — an agent asked a person a question and is waiting for the answer
+            Issue.status.notin_(("blocked", "dev_done", "waiting")),
             ~blocking.exists(),
         )
     )

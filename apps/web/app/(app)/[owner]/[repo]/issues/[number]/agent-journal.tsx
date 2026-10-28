@@ -1,0 +1,520 @@
+'use client';
+
+/**
+ * Agent work journal on the issue page (docs/agent-work-journal-plan.md):
+ *   • WorkCard        — one card: "waiting on you" banner, who's working + progress bar, and tabs for
+ *                       the Plan (written by a person or an agent; edit, comment on steps),
+ *                       Questions (both ways, answers threaded, accept / follow up) and Activity.
+ *   • QuestionsPanel  — the Questions tab (also usable standalone)
+ *   • AddressedMark   — "Addressed by <agent>" on a comment
+ */
+
+import { useState } from 'react';
+import { toast } from 'sonner';
+import { Bot, CheckCircle2, Circle, CircleDot, CircleSlash, MessageSquare, HelpCircle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
+import { apiFetch, useApi } from '@/lib/use-api';
+import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { renderMarkdown } from '@/lib/render-markdown';
+
+export interface AgentActivity {
+  actor?: { username: string; type?: string } | null;
+  summary: string;
+  percent?: number | null;
+  step?: { position: number; total: number; title: string; status: string } | null;
+  updated_at?: string | null;
+  run_status?: string | null;
+}
+interface PlanStep { id: string; position: number; title: string; detail?: string | null; status: string; updated_at?: string | null }
+interface Plan {
+  version: number;
+  updated_at?: string | null;
+  updated_by?: { username: string; type?: string } | null;
+  written_by?: { username: string; type?: string } | null;
+  steps: PlanStep[];
+  rollup: { total: number; done: number; doing: number; skipped: number; pending: number };
+}
+export interface JournalComment {
+  id: string;
+  kind?: string;
+  body?: string;
+  meta?: Record<string, any> | null;
+  addressed_at?: string | null;
+  addressed_by_id?: string | null;
+  user: { username: string };
+  createdAt: string;
+}
+
+function ago(iso?: string | null): string {
+  if (!iso) return '';
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
+}
+
+const RUN_TONE: Record<string, string> = {
+  running: 'text-emerald-600', paused: 'text-amber-600', stale: 'text-muted-foreground', completed: 'text-muted-foreground',
+};
+
+const STEP_ICON: Record<string, JSX.Element> = {
+  done: <CheckCircle2 className="h-4 w-4 text-emerald-600" />,
+  doing: <CircleDot className="h-4 w-4 text-indigo-600" />,
+  skipped: <CircleSlash className="h-4 w-4 text-muted-foreground" />,
+  pending: <Circle className="h-4 w-4 text-muted-foreground/60" />,
+};
+
+function who(u?: { username: string; type?: string } | null): string {
+  if (!u) return 'someone';
+  return `${u.username}${u.type === 'agent' ? ' (agent)' : ''}`;
+}
+
+type WorkTab = 'plan' | 'questions' | 'activity';
+
+/**
+ * The Work card — everything about who is doing the issue and how far along it is, in one place:
+ * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
+ * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
+ */
+export function WorkCard({ owner, repo, issueNumber, activity, progress, stepComments, onChanged }: {
+  owner: string; repo: string; issueNumber: number;
+  activity?: AgentActivity | null;
+  progress: JournalComment[];
+  stepComments: Record<string, JournalComment[]>;
+  onChanged: () => void;
+}) {
+  const base = `/repos/${owner}/${repo}/issues/${issueNumber}`;
+  const { data: plan, refetch: refetchPlan } = useApi<Plan>(`${base}/plan`);
+  const { data: qs, refetch: refetchQs } = useApi<QuestionList>(`${base}/questions`);
+  const steps = plan?.steps ?? [];
+  const questions = qs?.questions ?? [];
+  const waitingOnPerson = questions.filter((q) => q.direction === 'to_person' && q.status === 'open');
+  const openForAgent = questions.filter((q) => q.direction === 'to_agent' && (q.status === 'open' || q.status === 'needs_more')).length;
+  const toAccept = questions.filter((q) => q.direction === 'to_agent' && q.status === 'answered').length;
+  const [tab, setTab] = useState<WorkTab | null>(null);
+  const current: WorkTab = tab ?? (waitingOnPerson.length || toAccept ? 'questions' : 'plan');
+
+  const changed = () => { refetchPlan(); refetchQs(); onChanged(); };
+  const r = plan?.rollup;
+  const pct = r && r.total ? Math.round(((r.done + r.skipped) / r.total) * 100) : 0;
+
+  return (
+    <div className="overflow-hidden rounded-lg border bg-card">
+      {waitingOnPerson.length > 0 && (
+        <button type="button" onClick={() => setTab('questions')}
+          className="flex w-full items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-[13px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <HelpCircle className="h-4 w-4 shrink-0" />
+          <span><strong>{waitingOnPerson[0].asked_by?.username ?? 'The agent'}</strong> is waiting on {waitingOnPerson[0].notify ?? 'you'} ·
+            {' '}{waitingOnPerson.length} question{waitingOnPerson.length === 1 ? '' : 's'} to answer</span>
+          <span className="ml-auto text-[12px] underline">Answer</span>
+        </button>
+      )}
+
+      {/* Status line */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-[13px]">
+        <Bot className={cn('h-4 w-4', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
+        {activity ? (
+          <>
+            <span className="font-medium">{activity.actor?.username ?? 'agent'}</span>
+            <span className="min-w-0 truncate text-muted-foreground">
+              {activity.step ? <>· on <span className="text-foreground">{activity.step.title}</span> (step {activity.step.position} of {activity.step.total})</> : <>· {activity.summary}</>}
+              {' '}· updated {ago(activity.updated_at)}
+            </span>
+            {activity.run_status && <span className={cn('text-[12px]', RUN_TONE[activity.run_status] ?? 'text-muted-foreground')}>· run {activity.run_status}</span>}
+          </>
+        ) : (
+          <span className="text-muted-foreground">No agent has reported progress on this yet.</span>
+        )}
+        {r && r.total > 0 && (
+          <span className="ml-auto flex items-center gap-2">
+            <span className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
+              <span className="block h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
+            </span>
+            <span className="text-[12px] text-muted-foreground">{r.done}/{r.total}</span>
+          </span>
+        )}
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-1 border-y bg-muted/30 px-3">
+        {([
+          ['plan', 'Plan', r?.total ? `${r.done}/${r.total}` : null],
+          ['questions', 'Questions', openForAgent + waitingOnPerson.length + toAccept || null],
+          ['activity', 'Activity', progress.length || null],
+        ] as [WorkTab, string, string | number | null][]).map(([k, label, badge]) => (
+          <button key={k} type="button" onClick={() => setTab(k)}
+            className={cn('-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[12.5px]',
+              current === k ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground')}>
+            {label}
+            {badge != null && <span className="rounded-full bg-muted px-1.5 text-[10.5px] text-muted-foreground">{badge}</span>}
+          </button>
+        ))}
+      </div>
+
+      {current === 'plan' && (
+        <PlanTab owner={owner} repo={repo} issueNumber={issueNumber} plan={plan ?? null} progress={progress}
+          stepComments={stepComments} onChanged={changed} />
+      )}
+      {current === 'questions' && <QuestionsPanel embedded owner={owner} repo={repo} issueNumber={issueNumber} onChanged={changed} />}
+      {current === 'activity' && <ActivityTab progress={progress} steps={steps} />}
+    </div>
+  );
+}
+
+function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onChanged }: {
+  owner: string; repo: string; issueNumber: number; plan: Plan | null; progress: JournalComment[];
+  stepComments: Record<string, JournalComment[]>; onChanged: () => void;
+}) {
+  const base = `/repos/${owner}/${repo}/issues/${issueNumber}`;
+  const steps = plan?.steps ?? [];
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<string[]>([]);
+  const [showDone, setShowDone] = useState(false);
+  const [commentFor, setCommentFor] = useState<string | null>(null);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const latestByStep: Record<string, JournalComment> = {};
+  for (const p of progress) if (p.meta?.step_id) latestByStep[p.meta.step_id] = p;
+
+  const startEdit = () => { setRows(steps.length ? steps.map((s) => s.title) : ['']); setEditing(true); };
+  const save = async () => {
+    const titles = rows.map((t) => t.trim()).filter(Boolean);
+    if (!titles.length) { toast.error('Add at least one step'); return; }
+    setBusy(true);
+    try {
+      await apiFetch(`${base}/plan`, { method: 'PUT', body: JSON.stringify({ steps: titles.map((title) => ({ title })), expected_version: plan?.version ?? 0 }) });
+      toast.success('Plan saved — steps you kept keep their progress');
+      setEditing(false); onChanged();
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not save the plan'); }
+    finally { setBusy(false); }
+  };
+  const sendComment = async (stepId: string) => {
+    if (!text.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body: text.trim(), step_id: stepId }) });
+      setText(''); setCommentFor(null); onChanged();
+      toast.success('Comment sent — the agent sees it in its feedback');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not comment'); }
+    finally { setBusy(false); }
+  };
+
+  if (editing) {
+    const move = (i: number, d: number) => { const r = [...rows]; const j = i + d; if (j < 0 || j >= r.length) return; [r[i], r[j]] = [r[j], r[i]]; setRows(r); };
+    return (
+      <div className="space-y-2 px-4 py-3">
+        {rows.map((t, i) => (
+          <div key={i} className="flex items-center gap-1.5">
+            <span className="w-5 text-right text-[12px] text-muted-foreground">{i + 1}.</span>
+            <Input value={t} autoFocus={i === rows.length - 1 && !t} onChange={(e) => { const r = [...rows]; r[i] = e.target.value; setRows(r); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); const r = [...rows]; r.splice(i + 1, 0, ''); setRows(r); } }}
+              placeholder="Describe a step" className="h-8 text-[13px]" />
+            <button type="button" title="Move up" onClick={() => move(i, -1)} className="px-1 text-muted-foreground hover:text-foreground">↑</button>
+            <button type="button" title="Move down" onClick={() => move(i, 1)} className="px-1 text-muted-foreground hover:text-foreground">↓</button>
+            <button type="button" title="Remove" onClick={() => setRows(rows.filter((_, j) => j !== i))} className="px-1 text-muted-foreground hover:text-red-600">×</button>
+          </div>
+        ))}
+        <div className="flex items-center gap-2 pt-1">
+          <Button size="sm" variant="outline" className="h-7" onClick={() => setRows([...rows, ''])}>+ Add step</Button>
+          <Button size="sm" className="h-7" disabled={busy} onClick={() => void save()}>{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Save plan'}</Button>
+          <Button size="sm" variant="ghost" className="h-7" onClick={() => setEditing(false)}>Cancel</Button>
+          <span className="text-[11.5px] text-muted-foreground">Agents and people share one plan; steps you keep keep their status.</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!steps.length) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-[13px] text-muted-foreground">
+        <span>No plan yet. Write one, or the agent will publish its plan here when it starts.</span>
+        <Button size="sm" variant="outline" className="h-7" onClick={startEdit}>Write a plan</Button>
+      </div>
+    );
+  }
+
+  const done = steps.filter((s) => s.status === 'done' || s.status === 'skipped');
+  const rest = steps.filter((s) => s.status !== 'done' && s.status !== 'skipped');
+  const visible = showDone ? steps : rest;
+
+  return (
+    <div>
+      {done.length > 0 && (
+        <button type="button" onClick={() => setShowDone(!showDone)}
+          className="flex w-full items-center gap-1.5 border-b px-4 py-1.5 text-left text-[12px] text-muted-foreground hover:text-foreground">
+          {showDone ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" /> {done.length} step{done.length === 1 ? '' : 's'} done{showDone ? '' : ' — show'}
+        </button>
+      )}
+      <ol className="divide-y">
+        {visible.map((st) => {
+          const comments = stepComments[st.id] ?? [];
+          const latest = latestByStep[st.id];
+          return (
+            <li key={st.id} className={cn('px-4 py-2', st.status === 'doing' && 'bg-indigo-50/60 dark:bg-indigo-950/20')}>
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5">{STEP_ICON[st.status] ?? STEP_ICON.pending}</span>
+                <div className="min-w-0 flex-1">
+                  <div className={cn('text-[13.5px]', st.status === 'skipped' && 'text-muted-foreground line-through', st.status === 'doing' && 'font-medium')}>
+                    <span className="mr-1.5 font-normal text-muted-foreground">{st.position}.</span>{st.title}
+                  </div>
+                  {st.detail && <div className="mt-0.5 text-[12px] text-muted-foreground">{st.detail}</div>}
+                  {st.status === 'doing' && latest && (
+                    <div className="mt-1 text-[12px] text-indigo-900/80 dark:text-indigo-200/80">
+                      <Bot className="mr-1 inline h-3 w-3" />{latest.body} <span className="text-muted-foreground">· {ago(latest.createdAt)}</span>
+                    </div>
+                  )}
+                  {comments.map((c) => (
+                    <div key={c.id} className="mt-1.5 rounded border-l-2 border-primary/40 bg-muted/40 px-2 py-1 text-[12px]">
+                      <span className="font-medium">{c.user.username}</span>: {c.body}
+                      {c.addressed_at && <span className="ml-1.5 text-emerald-700">· addressed</span>}
+                    </div>
+                  ))}
+                  {commentFor === st.id && (
+                    <div className="mt-2 flex gap-2">
+                      <Input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Comment on this step…"
+                        className="h-8 text-[13px]" onKeyDown={(e) => { if (e.key === 'Enter') void sendComment(st.id); }} />
+                      <Button size="sm" className="h-8" disabled={busy || !text.trim()} onClick={() => void sendComment(st.id)}>Send</Button>
+                    </div>
+                  )}
+                </div>
+                <button type="button" title="Comment on this step" onClick={() => { setCommentFor(commentFor === st.id ? null : st.id); setText(''); }}
+                  className="mt-0.5 flex items-center gap-0.5 text-[11px] text-muted-foreground hover:text-foreground">
+                  <MessageSquare className="h-3.5 w-3.5" />{comments.length > 0 && comments.length}
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <div className="flex flex-wrap items-center gap-x-1.5 border-t px-4 py-1.5 text-[11.5px] text-muted-foreground">
+        <span>Plan by {who(plan?.written_by)}</span>
+        {plan?.updated_by && plan.updated_by.username !== plan.written_by?.username && <span>· last updated by {who(plan.updated_by)}</span>}
+        <span>· {ago(plan?.updated_at)} · v{plan?.version}</span>
+        <button type="button" onClick={startEdit} className="ml-auto text-foreground/80 underline-offset-2 hover:underline">Edit plan</button>
+      </div>
+    </div>
+  );
+}
+
+function ActivityTab({ progress, steps }: { progress: JournalComment[]; steps: PlanStep[] }) {
+  if (!progress.length) return <div className="px-4 py-4 text-[13px] text-muted-foreground">No progress updates yet.</div>;
+  const stepOf = (id?: string) => steps.find((s) => s.id === id);
+  return (
+    <ul className="max-h-[360px] divide-y overflow-y-auto">
+      {[...progress].reverse().map((p) => {
+        const st = stepOf(p.meta?.step_id);
+        return (
+          <li key={p.id} className="flex gap-2.5 px-4 py-2 text-[13px]">
+            <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <div className="min-w-0 flex-1">
+              <div>{p.body}</div>
+              <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+                {p.user.username} · {ago(p.createdAt)}{st ? ` · step ${st.position}: ${st.title}` : ''}{p.meta?.percent != null ? ` · ${p.meta.percent}%` : ''}
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Small "Addressed by <agent>" mark for a comment an agent dealt with. */
+export function AddressedMark({ by }: { by?: string | null }) {
+  return (
+    <span className="ml-2 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+      <CheckCircle2 className="h-3 w-3" /> Addressed{by ? ` by ${by}` : ''}
+    </span>
+  );
+}
+
+// ── Questions panel (both directions) ────────────────────────────────────────────
+
+interface ThreadItem { id: string; kind: string; body: string; author?: { username: string } | null; created_at?: string | null }
+interface QuestionView {
+  id: string; question: string; direction: 'to_agent' | 'to_person'; status: 'open' | 'answered' | 'needs_more' | 'resolved';
+  asked_by?: { username: string; type?: string } | null; asked_at?: string | null; options: string[]; allow_other: boolean;
+  notify?: string | null; accepted_answer_id?: string | null; resolved_by?: string | null; thread: ThreadItem[];
+}
+interface QuestionList { counts: Record<string, number>; questions: QuestionView[] }
+
+const Q_STATUS: Record<string, { label: string; cls: string }> = {
+  open: { label: 'Open', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200' },
+  needs_more: { label: 'Needs more', cls: 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200' },
+  answered: { label: 'Answered', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200' },
+  resolved: { label: 'Resolved', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200' },
+};
+type QTab = 'all' | 'open' | 'answered' | 'resolved';
+
+export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded = false }: {
+  owner: string; repo: string; issueNumber: number; onChanged: () => void;
+  /** Inside the Work card: no outer border/title. */
+  embedded?: boolean;
+}) {
+  const base = `/repos/${owner}/${repo}/issues/${issueNumber}/questions`;
+  const { data, refetch } = useApi<QuestionList>(base);
+  const [tab, setTab] = useState<QTab>('all');
+  const [asking, setAsking] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [followFor, setFollowFor] = useState<string | null>(null);
+  const [followText, setFollowText] = useState('');
+  const [otherText, setOtherText] = useState<Record<string, string>>({});
+
+  const questions = data?.questions ?? [];
+  const counts = data?.counts ?? {};
+  const total = counts.total ?? 0;
+  const done = counts.resolved ?? 0;
+  const shown = questions.filter((q) =>
+    tab === 'all' ? true : tab === 'open' ? (q.status === 'open' || q.status === 'needs_more') : q.status === tab);
+
+  const act = async (key: string, path: string, body: unknown, ok: string) => {
+    setBusy(key);
+    try {
+      await apiFetch(path, { method: 'POST', body: JSON.stringify(body) });
+      toast.success(ok);
+      refetch(); onChanged();
+      return true;
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Something went wrong');
+      return false;
+    } finally { setBusy(null); }
+  };
+
+  const lines = draft.split('\n').map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+  const ask = async () => {
+    if (!lines.length) return;
+    if (await act('ask', base, { questions: lines, to: 'agent' }, `Asked ${lines.length} question${lines.length === 1 ? '' : 's'}`)) {
+      setDraft(''); setAsking(false); setTab('open');
+    }
+  };
+  const sendFollowUp = async (qid: string) => {
+    if (!followText.trim()) return;
+    if (await act(qid, `${base}/${qid}/follow-up`, { text: followText.trim() }, 'Sent back to the agent')) setFollowFor(null);
+  };
+
+  if (!total && !asking) {
+    return (
+      <div className={cn('flex items-center justify-between px-4 py-2.5 text-[13px] text-muted-foreground', !embedded && 'rounded-lg border border-dashed')}>
+        <span>No questions yet. Ask the agent working on this issue — one question per line.</span>
+        <Button size="sm" variant="outline" className="h-7" onClick={() => setAsking(true)}>Ask the agent</Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn(!embedded && 'rounded-lg border bg-card')}>
+      <div className="flex flex-wrap items-center gap-3 border-b px-4 py-2">
+        {!embedded && <HelpCircle className="h-4 w-4 text-amber-600" />}
+        {!embedded && <span className="text-[13px] font-semibold">Questions</span>}
+        {total > 0 && <span className="text-[12px] text-muted-foreground">{done} of {total} resolved</span>}
+        <div className="ml-2 flex gap-0.5 rounded-md bg-muted/60 p-0.5">
+          {([['all', 'All'], ['open', `Open ${(counts.open ?? 0) + (counts.needs_more ?? 0)}`], ['answered', `Answered ${counts.answered ?? 0}`], ['resolved', `Resolved ${counts.resolved ?? 0}`]] as [QTab, string][]).map(([k, l]) => (
+            <button key={k} type="button" onClick={() => setTab(k)}
+              className={cn('rounded px-2 py-0.5 text-[12px]', tab === k ? 'bg-card shadow-sm' : 'text-muted-foreground hover:text-foreground')}>{l}</button>
+          ))}
+        </div>
+        <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => setAsking(!asking)}>Ask the agent</Button>
+      </div>
+
+      {asking && (
+        <div className="space-y-2 border-b bg-muted/20 px-4 py-3">
+          <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={4} autoFocus
+            placeholder={'One question per line, e.g.\nWhich database will this use?\nHow is pagination handled?'}
+            className="w-full rounded-md border bg-background px-3 py-2 text-[13px]" />
+          <div className="flex items-center gap-2">
+            <Button size="sm" className="h-8" disabled={busy === 'ask' || !lines.length} onClick={() => void ask()}>
+              {busy === 'ask' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : `Ask ${lines.length > 1 ? `${lines.length} questions` : ''}`.trim()}
+            </Button>
+            <span className="text-[11.5px] text-muted-foreground">Each line becomes its own question. The agent answers each one; you accept or ask a follow-up.</span>
+          </div>
+        </div>
+      )}
+
+      <ul className="divide-y">
+        {shown.map((q) => {
+          const st = Q_STATUS[q.status] ?? Q_STATUS.open;
+          const answers = q.thread.filter((t) => t.kind === 'answer');
+          const toAgent = q.direction === 'to_agent';
+          return (
+            <li key={q.id} className="px-4 py-3">
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11.5px] text-muted-foreground">
+                    {toAgent ? <>{q.asked_by?.username ?? 'Someone'} asked the agent</> : <>{q.asked_by?.username ?? 'Agent'} asked {q.notify ?? 'a person'}</>}
+                    {' · '}{ago(q.asked_at)}
+                  </div>
+                  <div className="mt-0.5 text-[14px] font-medium">{q.question}</div>
+                </div>
+                <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px]', st.cls)}>{st.label}</span>
+              </div>
+
+              {q.thread.length > 0 && (
+                <div className="mt-2 space-y-1.5 border-l-2 pl-3">
+                  {q.thread.map((t) => {
+                    const accepted = t.id === q.accepted_answer_id;
+                    return (
+                      <div key={t.id} className={cn('rounded-md px-2.5 py-1.5 text-[13px]', t.kind === 'followup' ? 'bg-orange-50/70 dark:bg-orange-950/20' : accepted ? 'bg-emerald-50/70 dark:bg-emerald-950/20' : 'bg-muted/40')}>
+                        <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                          <span className="font-medium text-foreground">{t.author?.username ?? '—'}</span>
+                          <span>{t.kind === 'followup' ? 'follow-up' : 'answered'} · {ago(t.created_at)}</span>
+                          {accepted && <span className="inline-flex items-center gap-0.5 text-emerald-700"><CheckCircle2 className="h-3 w-3" /> accepted{q.resolved_by ? ` by ${q.resolved_by}` : ''}</span>}
+                        </div>
+                        <div className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.body || '') }} />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {toAgent && q.status === 'answered' && (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <Button size="sm" className="h-7 gap-1" disabled={busy === q.id}
+                    onClick={() => void act(q.id, `${base}/${q.id}/resolve`, { answer_id: answers[answers.length - 1]?.id }, 'Accepted — question resolved')}>
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Accept answer
+                  </Button>
+                  <Button size="sm" variant="outline" className="h-7" onClick={() => { setFollowFor(followFor === q.id ? null : q.id); setFollowText(''); }}>Ask follow-up</Button>
+                </div>
+              )}
+              {toAgent && (q.status === 'open' || q.status === 'needs_more') && (
+                <div className="mt-2 text-[12px] text-muted-foreground">Waiting for the agent to answer.</div>
+              )}
+              {followFor === q.id && (
+                <div className="mt-2 flex gap-2">
+                  <Input autoFocus value={followText} onChange={(e) => setFollowText(e.target.value)} placeholder="What else do you need to know?" className="h-8 text-[13px]"
+                    onKeyDown={(e) => { if (e.key === 'Enter') void sendFollowUp(q.id); }} />
+                  <Button size="sm" className="h-8" disabled={busy === q.id || !followText.trim()} onClick={() => void sendFollowUp(q.id)}>Send</Button>
+                </div>
+              )}
+              {!toAgent && q.status === 'open' && (
+                <div className="mt-2 space-y-2">
+                  {q.options.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {q.options.map((o) => (
+                        <Button key={o} size="sm" variant="outline" className="h-7" disabled={busy === q.id}
+                          onClick={() => void act(q.id, `${base}/${q.id}/answer`, { choice: o }, 'Answered — the agent will pick it up')}>{o}</Button>
+                      ))}
+                    </div>
+                  )}
+                  {q.allow_other && (
+                    <div className="flex gap-2">
+                      <Input value={otherText[q.id] ?? ''} onChange={(e) => setOtherText({ ...otherText, [q.id]: e.target.value })}
+                        placeholder={q.options.length ? 'Or write your own answer…' : 'Your answer…'} className="h-8 text-[13px]" />
+                      <Button size="sm" className="h-8" disabled={busy === q.id || !(otherText[q.id] ?? '').trim()}
+                        onClick={() => void act(q.id, `${base}/${q.id}/answer`, { text: (otherText[q.id] ?? '').trim() }, 'Answered — the agent will pick it up')}>Answer</Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+        {!shown.length && <li className="px-4 py-4 text-center text-[12.5px] text-muted-foreground">Nothing here.</li>}
+      </ul>
+    </div>
+  );
+}

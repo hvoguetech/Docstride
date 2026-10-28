@@ -261,6 +261,13 @@ async def create_issue(
     API-key request is recorded as agent-created (created_via='agent')."""
     repository = get_repository_or_404(owner, repo, db, current_user)
 
+    # Idempotent create (agent work journal): a repeated creation_key returns the existing issue.
+    if issue_data.creation_key:
+        _hit = db.query(Issue).filter(Issue.repository_id == repository.id,
+                                      Issue.creation_key == issue_data.creation_key).first()
+        if _hit is not None:
+            return IssueResponse.from_orm(_hit)
+
     # Next issue number — atomically allocated per repo (serialized advisory lock, atlas #420).
     from ..services.issue_numbering import allocate_issue_number
     next_number = allocate_issue_number(db, repository.id)
@@ -909,6 +916,12 @@ async def get_issue(
     parent = issue_graph.get_parent(db, issue.id)
     resp.parent = IssueRef.from_orm(parent) if parent else None
     resp.children = [IssueRef.from_orm(c) for c in issue_graph.get_children(db, issue.id)]
+    # Agent work journal: subtask rollup, plan rollup, latest agent progress.
+    from ..services import agent_journal
+    resp.subtasks = agent_journal.subtask_rollup(db, issue)
+    _plan = agent_journal.plan_view(db, issue)
+    resp.plan = {"version": _plan["version"], "rollup": _plan["rollup"]} if _plan["steps"] else None
+    resp.agent_activity = agent_journal.agent_activity(db, issue)
     return resp
 
 
@@ -1382,6 +1395,9 @@ async def create_comment(
 
     comment_dict = comment_data.dict()
     attachment_ids = comment_dict.pop("attachment_ids", [])
+    step_id = comment_dict.pop("step_id", None)
+    if step_id is not None:
+        comment_dict["meta"] = {"step_id": str(step_id)}
     comment = Comment(
         **comment_dict,
         issue_id=issue.id,

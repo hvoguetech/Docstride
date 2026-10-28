@@ -76,7 +76,12 @@ def _recipient_ids(event_type: str, event_data: dict) -> list:
 
 
 async def notify_assignment(event_type: str, event_data: dict):
-    """Handle assignment/review/etc. events — send Slack notification."""
+    """Handle assignment/review/etc. events — send Slack notification.
+
+    Events flagged ``quiet`` (e.g. each child of an agent's bulk subtask split) are skipped: the
+    batch sends one ``subtasks_created`` message instead (agent work journal, part E)."""
+    if event_data.get("quiet"):
+        return
     db = SessionLocal()
     try:
         # Get Slack webhook from settings (stored in workspace or env)
@@ -113,6 +118,12 @@ async def notify_assignment(event_type: str, event_data: dict):
         elif event_type == "release_shipped":
             release = event_data.get("release", {})
             message = f"*{actor}* shipped release: {release.get('name', 'Untitled')}"
+
+        elif event_type == "subtasks_created":
+            parent = event_data.get("parent", {})
+            count = event_data.get("count", 0)
+            message = (f"*{actor}* split #{parent.get('number', '?')} {parent.get('title', '')} "
+                       f"into {count} subtask{'s' if count != 1 else ''}")
 
         elif event_type == "work_dispatched":
             count = event_data.get("bead_count", 0)
