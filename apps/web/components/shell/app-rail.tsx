@@ -4,7 +4,7 @@
  * AppRail — the left navigation rail, "Nested Scope Stack" (Claude Design · Option A).
  *
  * The rail reads top-to-bottom as containment:
- *   • Brand (Ramanaos) + collapse toggle.
+ *   • Brand (Docstride) + collapse toggle.
  *   • WORKSPACE band (sticky) — the workspace's constant surfaces: Dashboard · Inbox ·
  *     Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
  *   • A rule.
@@ -39,6 +39,7 @@ import { isRepoRoute } from './app-sections';
 import { useEffect, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { getRepoNavigation } from '@/components/navigation/main-nav';
+import { APP_NAME, DocstrideGlyph, DocstrideMark } from '@/components/brand/docstride-logo';
 
 interface RailRepo { id: string; name: string; owner?: { username: string } | null }
 const EXPANDED_REPOS_KEY = 'rail.expandedRepos';
@@ -167,9 +168,9 @@ export function AppRail({
   if (collapsed) {
     return (
       <nav className="rail flex h-full w-[60px] shrink-0 flex-col items-center gap-1 py-3">
-        <button onClick={onToggle} title="Expand navigation"
-          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] bg-primary text-[16px] font-bold text-primary-foreground">
-          R
+        <button onClick={onToggle} title="Expand navigation" aria-label={`${APP_NAME} — expand navigation`}
+          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px] bg-primary text-primary-foreground">
+          <DocstrideGlyph size={28} />
         </button>
 
         {/* Workspace surfaces (switch + settings live in the account chip) */}
@@ -200,10 +201,12 @@ export function AppRail({
           ))}
         </div>
 
+        <div className="my-1 h-px w-6 shrink-0 bg-border" />
+
         {/* Account chip — user + workspace control (switch · settings · sign out) */}
         <AccountMenu>
           <button title={`${userName} · ${activeWsName}`}
-            className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10.5px] font-semibold text-white">
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[10.5px] font-semibold text-primary-foreground">
             {initials(userName)}
           </button>
         </AccountMenu>
@@ -211,13 +214,13 @@ export function AppRail({
     );
   }
 
-  // ── Wide (238px) — labels ─────────────────────────────────────────────────
+  // ── Wide (208px) — labels ─────────────────────────────────────────────────
   return (
-    <nav className="rail flex h-full w-[238px] shrink-0 flex-col px-2.5 pb-2.5 pt-3">
+    <nav className="rail flex h-full w-[208px] shrink-0 flex-col px-2 pb-2.5 pt-3">
       {/* Brand */}
       <div className="flex shrink-0 items-center gap-2.5 px-0.5">
-        <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-primary text-[15px] font-bold tracking-tight text-primary-foreground">R</span>
-        <span className="min-w-0 flex-1 truncate text-[15.5px] font-bold tracking-tight text-foreground">Ramanaos</span>
+        <DocstrideMark size={30} />
+        <span className="min-w-0 flex-1 truncate text-[15.5px] font-bold tracking-tight text-foreground">{APP_NAME}</span>
         <button onClick={onToggle} title="Collapse navigation"
           className="flex h-[30px] w-[30px] items-center justify-center rounded-[9px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
           <PanelLeftClose className="h-[17px] w-[17px]" />
@@ -292,10 +295,13 @@ export function AppRail({
       </div>
       </div>
 
+      {/* rule above the account chip */}
+      <div className="mx-0.5 mt-2 h-px shrink-0 bg-border" />
+
       {/* ACCOUNT chip — sticky; the rail's workspace control (switch · settings · sign out in its menu) */}
       <AccountMenu>
-        <button className="mt-2 flex w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">{initials(userName)}</span>
+        <button className="mt-1.5 flex w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">{initials(userName)}</span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px] font-medium text-foreground">{userName}</span>
             <span className="block truncate text-[10.5px] text-muted-foreground">{activeWsName}</span>

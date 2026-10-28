@@ -24,14 +24,16 @@
  * capability-gated off the participants resolver so the UI never offers an action the API rejects.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -53,6 +55,8 @@ import { DocumentGovernancePanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]
 import { ApprovalJourney } from '@/components/approvals/approval-journey';
 import { WorkspaceShareDialog } from '@/app/(app)/documents/share-dialog';
 import { RequestReviewDialog } from './request-review-dialog';
+import { DocumentTabsBar, useDocumentTabPanelProps, useHasDocumentTabs } from '@/app/(app)/workspaces/[slug]/docs/document-tabs';
+import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
 import { DocOutlineRail, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
@@ -66,7 +70,7 @@ import {
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
   History, ArrowLeft, FileText, GitCommitHorizontal, BookOpen,
   LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
-  X, ChevronDown, Eye, Tag,
+  X, ChevronDown, Eye, Tag, RotateCcw, Upload, AlertTriangle,
 } from 'lucide-react';
 
 interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string }
@@ -149,18 +153,32 @@ function initials(name?: string | null) {
   return name.slice(0, 2).toUpperCase();
 }
 
+/** A button inside the header's connected version group (26px inside the 32px group). */
+const SEGMENT = 'inline-flex h-[26px] shrink-0 items-center rounded-[7px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50';
+
 export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const { data: doc, loading, error, refetch } = useApi<WorkspaceDoc>(`/workspaces/${slug}/documents/${docId}`);
+  const qc = useQueryClient();
+  // Documents tabs: the header row is the tab bar (Documents + open documents, this one active) with this
+  // document's controls on the right; the body below is the active tab's panel.
+  const tabPanel = useDocumentTabPanelProps();
+  const hasTabs = useHasDocumentTabs();
+  // With tabs the row is exactly a tab tall (h-11), so the tabs sit right under the app's top bar.
+  const headerRow = cn('flex shrink-0 gap-2', hasTabs ? cn('h-11 items-stretch pr-4', TAB_STRIP_HEADER) : 'h-14 items-center border-b border-border bg-card px-5');
   const { data: participants, refetch: refetchParticipants } =
     useApi<ParticipantsResp>(`/workspaces/${slug}/documents/${docId}/participants`);
   const { data: reviews, refetch: refetchReviews } =
     useApi<Review[]>(`/workspaces/${slug}/documents/${docId}/reviews`);
   const [tab, setTab] = useState<Tab>('ai');
   const [shareOpen, setShareOpen] = useState(false);
-  // Right rail: the AI assistant, or the Comments panel. The toggle lives in the edit toolbar above
-  // the document and only appears while editing — in reading view comments render inline ON the doc,
-  // so the rail there is always the assistant. Keeps the top bar from piling every control together.
-  const [rail, setRail] = useState<'ai' | 'comments'>('ai');
+  // Right side panel: the assistant (once approved: the tabbed workspace), the Comments list, or closed.
+  // Closed by default so the document gets the full width; the Assistant / Comments tabs in the side bar
+  // on the right open it (click the open one again to collapse it), as do "Add to chat", clicking a
+  // comment highlight and the approved banner's "Next steps".
+  const [rail, setRail] = useState<'ai' | 'comments' | null>(null);
+  const toggleRail = (r: 'ai' | 'comments') => setRail((cur) => (cur === r ? null : r));
+  // Open a tab of the assistant / workspace panel (opening the panel if it's closed).
+  const showRailTab = (t: Tab) => { setTab(t); setRail('ai'); };
   // The live markdown while editing (updated on every keystroke), so the section mini-map tracks the
   // draft — not the last-published revision — as you add / rename headings mid-edit.
   const [liveMd, setLiveMd] = useState<string | null>(null);
@@ -534,11 +552,23 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     }
   }, [saveDraft]);
 
+  // Loading / error keep the header (the tab bar), so switching tabs doesn't make it jump while the next
+  // document loads.
+  const frame = (body: ReactNode) => (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className={headerRow}>
+        {hasTabs ? <DocumentTabsBar /> : (
+          <Link href={`/workspaces/${slug}/docs`} className="text-[13px] text-muted-foreground hover:text-foreground">Documents</Link>
+        )}
+      </div>
+      <div {...tabPanel} className="flex min-h-0 flex-1 items-center justify-center">{body}</div>
+    </div>
+  );
   if (loading && !doc) {
-    return <div className="flex h-full items-center justify-center bg-background"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
+    return frame(<Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />);
   }
   if (error || !doc) {
-    return <div className="flex h-full items-center justify-center bg-background text-sm text-destructive">Couldn&apos;t load this document.</div>;
+    return frame(<span className="text-sm text-destructive">Couldn&apos;t load this document.</span>);
   }
 
   const md = doc.current_revision?.content_text?.trim();
@@ -586,36 +616,59 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     </>
   );
 
-  // The Assistant ⟷ Comments rail toggle. Lives in the fixed edit toolbar (edit mode only), so it
-  // stays pinned while the document scrolls and leaves room for more editing controls beside it.
-  const railToggle = (
-    <div className="inline-flex h-8 items-center rounded-[9px] border border-border bg-card p-0.5 shadow-sm" role="tablist" aria-label="Right panel">
-      <button type="button" role="tab" aria-selected={rail === 'ai'} title="Writing assistant"
-        onClick={() => setRail('ai')}
-        className={cn('inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-          rail === 'ai' ? 'bg-accent text-accent-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
-        <Sparkles className="h-3.5 w-3.5" /> Assistant
+  // The Assistant / Comments side bar — a slim vertical strip on the right edge, always visible. Each
+  // tab (icon + vertical label) opens its panel beside it; clicking the open one collapses the panel
+  // back into the strip, so the panels are never gone from the UI, just tucked away.
+  const commentsLabel = openCommentCount > 0
+    ? `Comments · ${openCommentCount} unresolved`
+    : 'Comments';
+  const sideTab = (key: 'ai' | 'comments', Icon: typeof Sparkles, text: string, label: string, badge?: number) => {
+    const on = rail === key;
+    return (
+      <button type="button" aria-pressed={on} aria-controls={on ? 'doc-side-panel' : undefined} aria-label={label}
+        title={on ? `Hide ${text.toLowerCase()}` : text}
+        onClick={() => toggleRail(key)}
+        className={cn(
+          'relative flex w-full flex-col items-center gap-2 py-3 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          on ? 'bg-accent text-primary dark:text-accent-foreground before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-primary'
+             : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+        )}>
+        <span className="relative">
+          <Icon aria-hidden className="h-4 w-4" />
+          {!!badge && badge > 0 && (
+            <span aria-hidden className="absolute -right-2 -top-2 inline-flex h-[14px] min-w-[14px] items-center justify-center rounded-full bg-amber-700 px-[3px] text-[9px] font-bold tabular-nums text-white ring-2 ring-card">
+              {badge > 9 ? '9+' : badge}
+            </span>
+          )}
+        </span>
+        <span aria-hidden className="text-[12px] font-medium tracking-wide [writing-mode:vertical-rl]">{text}</span>
       </button>
-      <button type="button" role="tab" aria-selected={rail === 'comments'} title="Comments"
-        onClick={() => setRail('comments')}
-        className={cn('inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2.5 text-[12px] font-medium transition-colors',
-          rail === 'comments' ? 'bg-accent text-accent-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
-        <MessageSquare className="h-3.5 w-3.5" /> Comments
-        {openCommentCount > 0 && (
-          <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-warning/20 px-1 text-[10px] font-bold tabular-nums text-warning"
-            title={`${openCommentCount} unresolved comment${openCommentCount === 1 ? '' : 's'}`}>
-            {openCommentCount}
-          </span>
-        )}
-      </button>
-    </div>
+    );
+  };
+  const sideBar = (
+    <nav aria-label="Side panels" className="flex w-10 shrink-0 flex-col border-l border-border bg-card pt-1">
+      {sideTab('ai', Sparkles, 'Assistant', 'Assistant')}
+      <span aria-hidden className="mx-2 my-1 h-px shrink-0 bg-border" />
+      {sideTab('comments', MessageSquare, 'Comments', commentsLabel, openCommentCount)}
+    </nav>
   );
 
   // Auto-save status — belongs to THIS document, so it rides in the doc's edit toolbar (only shown
   // while editing) rather than the global top bar.
+  // Save status as a small inset-well chip (✓ Saved · spinner Saving… · ⚠ Save failed). The live region
+  // stays mounted so screen readers hear each change; the chip only shows once there's something to say.
+  const saveLabel = saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Save failed' : '';
   const saveIndicator = (
-    <span className="min-w-[52px] text-right text-[11.5px] text-muted-foreground" aria-live="polite">
-      {saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Save failed' : ''}
+    <span className="inline-flex min-w-[52px]" aria-live="polite">
+      {saveLabel && (
+        <span className={cn('inset-well inline-flex h-6 items-center gap-1.5 rounded-full pl-2 pr-2.5 text-[12px] font-medium',
+          saveState === 'error' ? 'text-red-700 dark:text-red-400' : 'text-foreground')}>
+          {saveState === 'saving' ? <Loader2 aria-hidden className="h-3 w-3 animate-spin text-muted-foreground" />
+            : saveState === 'error' ? <AlertTriangle aria-hidden className="h-3 w-3" />
+            : <CheckCircle2 aria-hidden className="h-3 w-3 text-green-700 dark:text-success" />}
+          {saveLabel}
+        </span>
+      )}
     </span>
   );
 
@@ -626,11 +679,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     <Popover open={versionOpen} onOpenChange={setVersionOpen}>
       <PopoverTrigger asChild>
         <button type="button" title={isPreviewing ? `Previewing v${viewingRev} — open another version` : 'Open a version'}
-          className={cn('inline-flex h-8 items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] transition-colors hover:brightness-[0.97]',
-            isPreviewing ? 'border-warning/50 bg-warning/10' : approved ? 'border-success/40 bg-success/10' : 'border-border bg-card hover:bg-muted')}>
+          className={cn(SEGMENT, 'gap-1.5 px-2.5 text-[12px]',
+            isPreviewing ? 'bg-warning/10 hover:bg-warning/15' : approved ? 'bg-success/10 hover:bg-success/15' : 'inset-well-item')}>
           {isPreviewing ? <Eye className="h-3 w-3 text-warning" /> : approved && <Lock className="h-3 w-3 text-success" />}
           <span className="font-mono font-semibold">v{isPreviewing ? viewingRev : revNum}</span>
-          <span className={isPreviewing ? 'text-warning' : approved ? 'text-success' : 'text-muted-foreground'}>{isPreviewing ? 'viewing' : approved ? 'approved' : (doc.stage?.name ?? readiness ?? 'draft')}</span>
+          <span className={isPreviewing ? 'text-warning' : approved ? 'text-success' : 'text-foreground/70'}>{isPreviewing ? 'viewing' : approved ? 'approved' : (doc.stage?.name ?? readiness ?? 'draft')}</span>
           <LabelChips labels={(doc.revisions ?? []).find((r) => r.revision_number === (isPreviewing ? viewingRev : revNum))?.labels} />
           <ChevronDown className="h-3 w-3 opacity-50" />
         </button>
@@ -647,12 +700,18 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // History — the CHANGES made in each version (who / when / why + the line diff). Read-only: switching
   // versions lives on the version pill, not here. Document state, so while editing it rides in the doc's
   // edit toolbar (beside the rail toggle); in read mode (no toolbar) it stays in the top bar.
-  const historyControl = revNum > 0 ? (
+  const historyControl = (kind: 'toolbar' | 'segment') => revNum > 0 ? (
     <Popover open={historyOpen} onOpenChange={setHistoryOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2.5" title="What changed in each version">
-          <History className="h-3.5 w-3.5" /> History
-        </Button>
+        {kind === 'toolbar' ? (
+          <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-[12px]" title="What changed in each version">
+            <History className="h-3.5 w-3.5" /> History
+          </Button>
+        ) : (
+          <button type="button" title="What changed in each version" className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12px] font-medium text-foreground/70')}>
+            <History aria-hidden className="h-3.5 w-3.5" /> History
+          </button>
+        )}
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={6} className="w-[560px] max-w-[calc(100vw-2rem)] p-0">
         <DocumentHistory slug={slug} docId={docId} viewingRev={viewingRev}
@@ -663,39 +722,65 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Breadcrumb header */}
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border bg-card px-5">
-        <Link href={`/workspaces/${slug}/docs`} className="text-[13px] text-muted-foreground hover:text-foreground">Documents</Link>
-        {folder && (<><ChevronRight className="h-3.5 w-3.5 text-border" /><span className="text-[13px] text-muted-foreground">{folder}</span></>)}
-        <ChevronRight className="h-3.5 w-3.5 text-border" />
-        <span className="min-w-0 truncate text-[13.5px] font-semibold">{doc.title || 'Untitled'}</span>
-        <div className="ml-auto flex items-center gap-2.5">
-          {/* People the doc is shared with + review status (click for Request review / Approve). */}
-          <DocPeopleBar
-            slug={slug} docId={docId}
-            participants={participants} reviews={reviewList} meName={meName}
-            canApprove={canApprove} canRequestReview={canRequestReview} approved={approved} revNum={revNum}
-            onApprovalChanged={onApprovalChanged}
-          />
-          {/* Version pill stays in the top bar in both modes. History rides alongside it ONLY while
-              reading (a read-only doc has no edit toolbar); while editing, History moves down into the
-              doc's own toolbar — see `historyControl` rendered there. */}
-          {versionPill}
-          {!editing && historyControl}
-          {/* Publish / Discard — the commit actions for this draft. Auto-save stages a working draft on
-              the current version; Publish mints the next numbered version and keeps you editing. The live
-              "Saving…/Saved" status moved into the edit toolbar (it's document state, not an action). */}
-          {editing && (
-            <>
-              {hasUnpublished && (
-                <Button variant="ghost" size="sm" className="h-8 px-2.5" disabled={publishing} onClick={discardEditing}>Discard</Button>
+      {/* Header: the Documents tab bar (or, outside the Documents section, the breadcrumb) on the left;
+          this document's controls on the right. */}
+      <div className={headerRow}>
+        {hasTabs ? <DocumentTabsBar /> : (
+          <>
+            <Link href={`/workspaces/${slug}/docs`} className="text-[13px] text-muted-foreground hover:text-foreground">Documents</Link>
+            {folder && (<><ChevronRight className="h-3.5 w-3.5 text-border" /><span className="text-[13px] text-muted-foreground">{folder}</span></>)}
+            <ChevronRight className="h-3.5 w-3.5 text-border" />
+            <span className="min-w-0 truncate text-[13.5px] font-semibold">{doc.title || 'Untitled'}</span>
+          </>
+        )}
+        <div className="ml-auto flex shrink-0 items-center">
+          {/* Everything for this document in ONE inset well, read left to right: the people it's shared
+              with (click for Request review / Approve) · the version (click to open another) · History
+              while reading (in edit mode it lives in the doc toolbar) · Discard (only with unpublished
+              edits) · Share · Publish. Auto-save stages a working draft on the current version; Publish
+              mints the next numbered version and keeps you editing. */}
+          <div className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5" role="group" aria-label="Document actions">
+            <DocPeopleBar
+              slug={slug} docId={docId}
+              participants={participants} reviews={reviewList} meName={meName}
+              canApprove={canApprove} canRequestReview={canRequestReview} approved={approved} revNum={revNum}
+              onApprovalChanged={onApprovalChanged}
+              inWell
+            />
+            {versionPill}
+            {!editing && historyControl('segment')}
+            {(versionPill || (!editing && revNum > 0)) && <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />}
+            {/* Discard and Share — icons only; each tooltip is also the button's accessible name. */}
+            <TooltipProvider delayDuration={200}>
+              {editing && hasUnpublished && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" disabled={publishing} onClick={discardEditing} aria-label="Discard unpublished changes"
+                      className={cn(SEGMENT, 'inset-well-item w-[30px] justify-center text-foreground')}>
+                      <RotateCcw aria-hidden className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">Discard unpublished changes</TooltipContent>
+                </Tooltip>
               )}
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button type="button" aria-label="Share" onClick={() => setShareOpen(true)}
+                    className={cn(SEGMENT, 'inset-well-item w-[30px] justify-center text-foreground')}>
+                    <Share2 aria-hidden className="h-4 w-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Share</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+            {editing && (
               <Popover open={pubOpen} onOpenChange={setPubOpen}>
                 <PopoverTrigger asChild>
-                  <Button size="sm" className="h-8 px-3" disabled={publishing || (!hasUnpublished && !isPreviewing && revNum > 0)}
-                    title={(hasUnpublished || isPreviewing || revNum === 0) ? undefined : 'No new changes to publish'}>
-                    Publish
-                  </Button>
+                  <button type="button" disabled={publishing || (!hasUnpublished && !isPreviewing && revNum > 0)}
+                    title={(hasUnpublished || isPreviewing || revNum === 0) ? undefined : 'No new changes to publish'}
+                    className={cn(SEGMENT, 'gap-1.5 bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] hover:bg-primary/90')}>
+                    <Upload aria-hidden className="h-3.5 w-3.5" /> Publish
+                  </button>
                 </PopoverTrigger>
                 <PopoverContent align="end" sideOffset={6} className="w-[280px] p-3.5">
                   <p className="text-[13px] font-semibold text-foreground">Publish as version {(revNum ?? 0) + 1}?</p>
@@ -710,11 +795,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   </div>
                 </PopoverContent>
               </Popover>
-            </>
-          )}
-          <Button size="sm" variant={editing ? 'outline' : 'default'} className="h-8 gap-1.5 px-3" onClick={() => setShareOpen(true)}>
-            <Share2 className="h-3.5 w-3.5" /> Share
-          </Button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -724,38 +806,35 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
         onClose={() => setShareOpen(false)}
       />
 
-      <div className="flex min-h-0 flex-1">
+      <div {...tabPanel} className="flex min-h-0 flex-1">
         {/* Document side — a fixed edit toolbar pinned above the scrolling document canvas. */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Fixed edit toolbar — stays put while the doc scrolls (it's a sibling ABOVE the scroll
-              container, not inside it), so it never scrolls away; edit mode only. Its inner row
-              mirrors the body column (52px outline gutter) so the toggle lines up with the card, and
-              there's room to add more editing controls beside it later. */}
+              container, not inside it); edit mode only. Save status (Saving… / Saved) at its left end;
+              History and the stage (Draft …) at its right end. The Assistant / Comments toggles live in
+              the side bar on the right. */}
           {editing && (
-            <div className="shrink-0 border-b border-border bg-background px-6 py-2.5">
-              <div className="mx-auto flex max-w-[860px] items-center gap-4">
-                <div className="hidden shrink-0 sm:block" style={{ width: 52 }} />
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+            // bg-card: the same colour as the open tab above, so the tab flows into this bar (Chrome-style).
+            <div className="shrink-0 border-b border-border bg-card px-4 py-1">
+              <div className="flex min-h-7 items-center gap-3">
+                {saveIndicator}
+                <div className="ml-auto flex min-w-0 items-center gap-2">
+                  {historyControl('toolbar')}
                   {statusPills}
-                  {/* Auto-save status + History — document state, grouped in the doc's own toolbar (the
-                      version pill stays up in the top bar). */}
-                  <div className="ml-auto flex items-center gap-2">
-                    {saveIndicator}
-                    {historyControl}
-                    {railToggle}
-                  </div>
                 </div>
               </div>
             </div>
           )}
-          {/* Document body — a card on the canvas, with comments rendered on the document itself. */}
-          <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto px-6 py-8">
-          <div className="mx-auto flex max-w-[860px] gap-4">
+          {/* Document body — a card on the canvas, with comments rendered on the document itself. The card
+              takes the full width of the canvas (up to 1440px) and at least its full height, so the page
+              isn't a narrow column floating in empty space. */}
+          <div ref={scrollRef} className="min-w-0 flex-1 overflow-y-auto px-4 py-4">
+          <div className="mx-auto flex min-h-full max-w-[1440px] gap-3">
             {/* Section + citations mini-map (hidden on narrow viewports), vertically centred in the viewport. */}
             <div className="hidden shrink-0 sm:block" style={{ width: 52 }}>
               <div className="sticky top-1/2 -translate-y-1/2"><DocOutlineRail containerRef={scrollRef} items={outline} /></div>
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col">
             {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
                 to adopt it as a new version, or go back to the current one. */}
             {isPreviewing && (
@@ -783,7 +862,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   <span className="font-semibold">All approvals in{revNum != null ? ` — v${revNum} is locked.` : '.'}</span>{' '}
                   Comments are archived; the readiness report tracks what happens next.
                 </span>
-                <button onClick={() => setTab('readiness')} className="flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-success hover:underline">
+                <button onClick={() => showRailTab('readiness')} className="flex shrink-0 items-center gap-1.5 text-[12.5px] font-semibold text-success hover:underline">
                   Next steps <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -793,9 +872,10 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             {!editing && (readiness || doc.is_locked) && (
               <div className="mb-4 flex flex-wrap items-center gap-2">{statusPills}</div>
             )}
-            <div className="rounded-[16px] border border-border bg-card p-10 shadow-panel">
+            <div className="flex-1 rounded-[16px] border border-border bg-card px-10 py-9 shadow-panel">
               <EditableTitle title={doc.title || 'Untitled'} editBasePath={editBasePath()}
-                canEdit={canEditDirect} onRenamed={refetch} />
+                canEdit={canEditDirect}
+                onRenamed={() => { refetch(); void qc.invalidateQueries({ queryKey: ['ws-docs', slug] }); }} />
               {/* Editing → the documentation.ai-style block editor (click anywhere, "/" for blocks, a
                   bubble menu on selection, a "+" handle per line). Reading → comments render inline ON
                   the doc, a pending change shows as an Approve/Reject diff card, and selecting text
@@ -809,14 +889,14 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   comments={commentAnchors}
                   onCommentClick={onDocCommentClick}
                   onAddComment={addAnchoredComment}
-                  onAddToChat={(quote) => { setTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
+                  onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
               ) : md ? (
                 <DocumentReadingSurface
                   slug={slug} docId={docId} md={md}
                   canComment={canComment} canEdit={canEdit} readOnly={approved}
                   onDocChanged={refetch}
-                  onAddToChat={(quote) => { setTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
+                  onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
               ) : html ? (
                 <article className="prose prose-sm max-w-none dark:prose-invert" dangerouslySetInnerHTML={{ __html: html }} />
@@ -838,11 +918,12 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
         </div>
         </div>
 
-        {/* Right rail — while editing, Comments when toggled from the edit toolbar; otherwise the AI
-            chat (pre-approval) / tabbed workspace (once locked). In reading view comments render
-            inline on the doc, so the rail there is always the assistant. */}
-        <aside className="flex w-[352px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
-          {editing && rail === 'comments' ? (
+        {/* Right side panel — closed by default. Comments, or the AI chat (pre-approval) / tabbed
+            workspace (once locked), as toggled from the doc toolbar. */}
+        {rail && (
+        <aside id="doc-side-panel" aria-label={rail === 'comments' ? 'Comments' : 'Assistant'}
+          className="flex w-[352px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+          {rail === 'comments' ? (
             <>
               <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
                 <MessageSquare className="h-4 w-4 text-muted-foreground" />
@@ -933,6 +1014,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
           </>
           )}
         </aside>
+        )}
+        {sideBar}
       </div>
 
       {/* In-document thread bubble — pops open when a comment highlight is clicked (issue: the popout
@@ -960,12 +1043,14 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
 // click-through popover with the full review status and the controls: Request review (opens the
 // picker — leave it empty and you become the sole approver) and Approve / Request changes.
 function DocPeopleBar({
-  slug, docId, participants, reviews, meName, canApprove, canRequestReview, approved, revNum, onApprovalChanged,
+  slug, docId, participants, reviews, meName, canApprove, canRequestReview, approved, revNum, onApprovalChanged, inWell = false,
 }: {
   slug: string; docId: string; participants?: ParticipantsResp | null;
   reviews: Review[]; meName: string | null;
   canApprove: boolean; canRequestReview: boolean; approved: boolean; revNum?: number;
   onApprovalChanged: () => void;
+  /** Rendered inside the header's inset well: compact avatars / a flat Request-review item, then a divider. */
+  inWell?: boolean;
 }) {
   const { data: comments } = useApi<DocComment[]>(`/workspaces/${slug}/documents/${docId}/comments`);
   const [open, setOpen] = useState(false);
@@ -1005,14 +1090,25 @@ function DocPeopleBar({
     <RequestReviewDialog slug={slug} docId={docId} open={requestOpen} onClose={() => setRequestOpen(false)} onRequested={onApprovalChanged} />
   );
 
+  const wellDivider = <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />;
+  const avatarSize = inWell ? 'h-[26px] w-[26px]' : 'h-7 w-7';
+
   // No people resolved yet — still let an editor kick off review from a plain button.
   if (names.length === 0) {
     if (!canRequestReview || approved) return null;
     return (
       <>
-        <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setRequestOpen(true)}>
-          <UserCheck className="h-3.5 w-3.5" /> Request review
-        </Button>
+        {inWell ? (
+          <button type="button" onClick={() => setRequestOpen(true)}
+            className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12.5px] font-medium text-foreground/70')}>
+            <UserCheck aria-hidden className="h-3.5 w-3.5" /> Request review
+          </button>
+        ) : (
+          <Button size="sm" variant="outline" className="h-8 gap-1.5" onClick={() => setRequestOpen(true)}>
+            <UserCheck className="h-3.5 w-3.5" /> Request review
+          </Button>
+        )}
+        {inWell && wellDivider}
         {reviewDialog}
       </>
     );
@@ -1024,13 +1120,15 @@ function DocPeopleBar({
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <button title="Sharing & review" className="flex items-center rounded-full p-0.5 transition-colors hover:bg-muted">
+          <button title="Sharing & review" className={cn('flex items-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring', inWell ? 'p-0 hover:opacity-90' : 'p-0.5 hover:bg-muted')}>
             <div className="flex items-center">
               {shown.map((n, i) => {
                 const st = latest.get(n); const cc = commentCount(n);
                 return (
                   <span key={n} className="relative" style={{ marginLeft: i === 0 ? 0 : -7, zIndex: shown.length - i }}>
-                    <span className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-card text-[10px] font-semibold text-white" style={{ background: avatarColor(n) }}>
+                    {/* Theme colours, like the nav rail's avatar: you in the primary colour, others in its tint. */}
+                    <span className={cn('flex items-center justify-center rounded-full border-2 border-card text-[10px] font-semibold', avatarSize,
+                      n === meName ? 'bg-primary text-primary-foreground' : 'bg-accent text-accent-foreground')}>
                       {initials(n)}
                     </span>
                     {st === 'approved' ? (
@@ -1044,7 +1142,7 @@ function DocPeopleBar({
                 );
               })}
               {extra > 0 && (
-                <span className="ml-[-7px] flex h-7 w-7 items-center justify-center rounded-full border-2 border-card bg-muted text-[10px] font-semibold text-muted-foreground">+{extra}</span>
+                <span className={cn('ml-[-7px] flex items-center justify-center rounded-full border-2 border-card bg-muted text-[10px] font-semibold text-muted-foreground', avatarSize)}>+{extra}</span>
               )}
             </div>
           </button>
@@ -1062,7 +1160,7 @@ function DocPeopleBar({
               const st = latest.get(n); const cc = commentCount(n);
               return (
                 <div key={n} className="flex items-center gap-2 rounded-md px-1.5 py-1.5">
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-semibold text-white" style={{ background: avatarColor(n) }}>{initials(n)}</span>
+                  <span className={cn('flex h-6 w-6 items-center justify-center rounded-full text-[9px] font-semibold', n === meName ? 'bg-primary text-primary-foreground' : 'bg-accent text-accent-foreground')}>{initials(n)}</span>
                   <span className="min-w-0 flex-1 truncate text-[12.5px]">{n === meName ? 'You' : n}</span>
                   {cc > 0 && (
                     <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground" title={`${cc} comment${cc === 1 ? '' : 's'}`}>
@@ -1101,6 +1199,7 @@ function DocPeopleBar({
           </div>
         </PopoverContent>
       </Popover>
+      {inWell && wellDivider}
       {reviewDialog}
     </>
   );
@@ -1215,7 +1314,7 @@ function WorkspaceDocChat({ slug, docId, onApplied, seedReference }: {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
       <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="h-6 w-6" /></span>
-      <p className="text-sm text-muted-foreground">Chat with Ramanaos about this document — draft, refine, or scan it, right here.</p>
+      <p className="text-sm text-muted-foreground">Chat with Docstride about this document — draft, refine, or scan it, right here.</p>
       <Button size="sm" className="gap-1.5" onClick={start} disabled={starting}>
         {starting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />} Start a chat
       </Button>
@@ -1720,13 +1819,23 @@ function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: 
       onChanged();
     } catch (e) { toast.error(e instanceof Error ? e.message : 'Could not change the stage'); }
   };
+  // Where the doc sits in the workspace's stage order (Draft → … → Done): earlier stages coloured, the
+  // current one a longer bar, later ones grey. Hover a dot for its name.
+  const list = stages ?? [];
+  const at = list.findIndex((st) => st.key === stage.key);
+  const showProgress = at >= 0 && list.length > 1;
+  // One inset well: the current stage is the raised chip (tinted with its colour), the progress dots sit
+  // in the track after it.
   return (
+    <span className={cn('inset-well inline-flex h-7 items-center gap-2 rounded-full p-0.5', showProgress && 'pr-2.5')}>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" title="Document stage"
-          className="pill inline-flex items-center gap-1" style={{ color: stage.color, borderColor: stage.color }}>
-          <span className="dot" style={{ background: stage.color }} />{stage.name}
-          <ChevronDown className="h-3 w-3 opacity-60" />
+        <button type="button" title="Document stage — click to change"
+          className="inline-flex h-[22px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold text-foreground outline-none transition-[filter] hover:brightness-95 focus-visible:ring-2 focus-visible:ring-ring"
+          style={{ background: `color-mix(in srgb, ${stage.color} 14%, hsl(var(--card)))`, boxShadow: 'var(--thumb-shadow), 0 0 0 1px var(--well-edge)' }}>
+          <span aria-hidden className="h-[7px] w-[7px] shrink-0 rounded-full" style={{ background: stage.color }} />
+          {stage.name}
+          <ChevronDown aria-hidden className="h-3 w-3 opacity-60" />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-64">
@@ -1746,6 +1855,16 @@ function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: 
         <div className="px-2 py-1 text-[10.5px] leading-snug text-muted-foreground">Moving to another phase runs that step — submit, approve, request changes — with its checks. Approving needs an owner, admin or assigned reviewer.</div>
       </DropdownMenuContent>
     </DropdownMenu>
+    {showProgress && (
+      <span role="img" aria-label={`Stage ${at + 1} of ${list.length}: ${stage.name}`} className="inline-flex items-center gap-1">
+        {list.map((st, i) => (
+          <span key={st.key} title={st.name}
+            className={cn('h-1.5 rounded-full transition-all', i === at ? 'w-3.5' : 'w-1.5', i > at && 'bg-foreground/15')}
+            style={i <= at ? { background: st.color } : undefined} />
+        ))}
+      </span>
+    )}
+    </span>
   );
 }
 

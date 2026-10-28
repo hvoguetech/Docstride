@@ -18,7 +18,7 @@ import { TemplateStructure } from './type-structure';
 import { useTypes, useTypeSets } from './use-type-sets';
 
 export function NewDocumentDialog({
-  slug, open, onOpenChange, contextName, folderId, onCreated,
+  slug, open, onOpenChange, contextName, folderId, onCreated, initialType,
 }: {
   slug: string;
   open: boolean;
@@ -26,6 +26,8 @@ export function NewDocumentDialog({
   contextName: string;              // workspace name, for the subtitle
   folderId?: string | null;
   onCreated: (docId: string) => void;
+  /** Preselect this type (category slug) when the dialog opens, instead of the set's default. */
+  initialType?: string | null;
 }) {
   const { data: types } = useTypes(slug);
   const { data: setsData } = useTypeSets(slug);
@@ -51,7 +53,7 @@ export function NewDocumentDialog({
   if (open && !wasOpen) {
     setWasOpen(true);
     setShowAll(false);
-    setSelected(activeSet?.default_slug || inSet[0]?.category_slug || (types || [])[0]?.category_slug || '');
+    setSelected((initialType && bySlug.has(initialType) ? initialType : '') || activeSet?.default_slug || inSet[0]?.category_slug || (types || [])[0]?.category_slug || '');
   }
   if (!open && wasOpen) setWasOpen(false);
 

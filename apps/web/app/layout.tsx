@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "./providers";
 import { PALETTE_INIT_SCRIPT } from "@/components/theme/palette-provider";
+import { APP_NAME } from "@/components/brand/docstride-logo";
 
 // ROS design system uses Geist (UI/display) + Geist Mono. Exposed as CSS vars so
 // Tailwind's font-sans / font-mono (and the app-wide body font) resolve to them.
@@ -10,8 +11,8 @@ const geistSans = Geist({ subsets: ["latin"], variable: "--font-geist-sans" });
 const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
 export const metadata: Metadata = {
-  title: "Ramanaos",
-  description: "Ramanaos — spec-driven project management for humans and agents",
+  title: APP_NAME,
+  description: `${APP_NAME} — spec-driven project management for humans and agents`,
 };
 
 export default function RootLayout({

@@ -89,7 +89,7 @@ function impactLine(im: { removed_ids?: string[]; added_ids?: string[]; sections
 export function SessionChat({
   slug, sessionId, sessionTitle, boundDocId, refreshSignal, onPromoted, onSpecEdited, onForked, onOpenSpec, onImportRepo,
   onNewSpec, onNewBlankSpec, specs, onSelectSpec, activeSpecId, onOpenScanPicker, onGenerateApp, onPreview,
-  focusMessageId, onFocusHandled, seedReference,
+  focusMessageId, onFocusHandled, seedReference, seedPrompt,
 }: {
   slug: string;
   sessionId: string;
@@ -127,6 +127,9 @@ export function SessionChat({
   // "Add to chat" from the document: a selected quote to drop into the composer as a blockquote
   // reference (bumped `nonce` re-triggers it for the same text).
   seedReference?: { text: string; nonce: number } | null;
+  // A prompt to pre-fill the composer with (e.g. a starter from the Documents welcome screen). The user
+  // still reviews it and presses Send. Applied once per `nonce`.
+  seedPrompt?: { text: string; nonce: number } | null;
 }) {
   const [messages, setMessages] = useState<Msg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -605,6 +608,14 @@ export function SessionChat({
     setDraft((d) => (d.trim() ? d.replace(/\s*$/, '') + '\n\n' : '') + `> ${quoted}\n\n`);
     setTimeout(() => composerRef.current?.focus(), 0);
   }, [seedReference]);
+
+  const lastPromptNonce = useRef<number | null>(null);
+  useEffect(() => {
+    if (!seedPrompt || seedPrompt.nonce === lastPromptNonce.current) return;
+    lastPromptNonce.current = seedPrompt.nonce;
+    setDraft(seedPrompt.text);
+    setTimeout(() => composerRef.current?.focus(), 0);
+  }, [seedPrompt]);
 
   // "Ask" on a double-clicked line behaves like an @mention: open the Ask dialog seeded with the line
   // so the recipient sees the quoted context (the shared mention pipeline notifies them + posts a turn).

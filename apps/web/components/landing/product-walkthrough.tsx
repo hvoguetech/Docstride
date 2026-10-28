@@ -21,6 +21,7 @@ import {
   ScrollText,
 } from 'lucide-react';
 import styles from './product-walkthrough.module.css';
+import { APP_NAME, DocstrideGlyph } from '@/components/brand/docstride-logo';
 
 const views = [
   { id: 'spec', label: 'Document', Icon: FileText },
@@ -136,8 +137,8 @@ export function ProductWalkthrough() {
           aria-label="Example workspace navigation"
         >
           <div className={styles.demoBrand}>
-            <span>R</span>
-            <strong>Ramanaos</strong>
+            <span><DocstrideGlyph size={21} /></span>
+            <strong>{APP_NAME}</strong>
             <PanelLeftClose size={16} aria-hidden="true" />
           </div>
           <div className={styles.workspaceNav}>

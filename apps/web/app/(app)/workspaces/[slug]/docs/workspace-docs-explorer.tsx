@@ -14,13 +14,13 @@
  * look stripped for ordinary editors.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch, getToken, API_URL } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { ScrollText, Plus, Upload, Loader2, Table, LayoutGrid, FolderTree, BookOpen, FolderPlus, SquareKanban } from 'lucide-react';
 import { WorkspaceDocsSidebar } from './workspace-docs-sidebar';
 import { DocumentsListing } from './documents-listing';
@@ -28,6 +28,10 @@ import { DocPreviewPane } from './doc-preview-pane';
 import { seedGettingStartedDocs } from '@/lib/getting-started-docs';
 import { useDialogs } from '@/components/ui/prompt-dialog';
 import { NewDocumentDialog } from '../types/new-document-dialog';
+import { DocumentTabsBar, useActiveDocumentTabKind, useDocumentTabPanelProps, useHasDocumentTabs } from './document-tabs';
+import { DocumentsWelcome } from './documents-welcome';
+import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
+import { openAsk } from '@/lib/ask-events';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 interface Workspace { id: string; slug: string; name?: string }
@@ -38,6 +42,10 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const router = useRouter();
   const qc = useQueryClient();
   const { prompt, node: dialogNode } = useDialogs();
+  const tabPanel = useDocumentTabPanelProps();
+  const hasTabs = useHasDocumentTabs();
+  // An empty "New tab" (from the tab bar's +) shows the welcome screen instead of the list.
+  const isNewTab = useActiveDocumentTabKind() === 'new';
   const [selectedId, setSelectedId] = useState<string | null>(initialDocId);
   // Browse mode (table / cards / board-by-stage / tree). A deep-linked doc starts in tree (master-detail).
   const [view, setView] = useState<'table' | 'cards' | 'board' | 'tree'>(initialDocId ? 'tree' : 'table');
@@ -58,6 +66,8 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const [uploading, setUploading] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  // Listing total — only used by the fallback header; inside the tabs shell the "Documents" tab shows
+  // the count (from the same workspace list the Folders tree draws, so it's right in every view).
   const [meta, setMeta] = useState<{ total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -102,6 +112,8 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   // set (its starred default preselected) and see what the doc starts with, then create. The doc is
   // created "Untitled …" and named in the editor.
   const [newDocOpen, setNewDocOpen] = useState(false);
+  const [newDocType, setNewDocType] = useState<string | null>(null);   // preselected type (welcome quick picks)
+  const newDocument = (type?: string) => { setNewDocType(type ?? null); setNewDocOpen(true); };
   const onDocCreated = (id: string) => {
     qc.invalidateQueries({ queryKey: ['ws-docs', slug] });
     openDoc(id);
@@ -158,101 +170,140 @@ export function WorkspaceDocsExplorer({ slug, initialDocId = null }: {
   const noun = 'document';
   return (
     <div className="flex h-full flex-col bg-card">
-      <div className="flex flex-wrap items-center gap-3 border-b border-border px-7 pb-4 pt-6">
-        <div className="min-w-0">
-          <div className="text-[20px] font-semibold tracking-tight">Documents</div>
-          {view !== 'tree' && meta ? (
-            <div className="mt-1 text-[13px] text-muted-foreground">
-              {meta.total} {noun}{meta.total === 1 ? '' : 's'}
-            </div>
-          ) : (
-            <div className="mt-1 text-[13px] text-muted-foreground">
-              Workspace knowledge — specs, standards &amp; research.
+      {/* Header = tab bar: the pinned "Documents" tab (this list, with the count) + the open documents
+          on the left; this list's controls on the right — view switch, the library actions as one
+          connected icon group (each with a tooltip, which is also its accessible name) and the primary
+          "New document". On a document, the same bar carries that document's controls instead. */}
+      <TooltipProvider delayDuration={200}>
+        <div className={cn('flex shrink-0 items-stretch gap-3', hasTabs ? cn('h-11 pr-4', TAB_STRIP_HEADER) : 'h-14 border-b border-border px-4')}>
+          <h1 className="sr-only">Documents</h1>
+          {hasTabs ? <DocumentTabsBar /> : (
+            <div className="flex min-w-0 flex-1 items-center gap-2 pl-3" aria-hidden>
+              <span className="text-[18px] font-semibold tracking-tight">Documents</span>
+              {meta && (
+                <span className="inline-flex h-6 min-w-[24px] items-center justify-center rounded-full bg-primary/10 px-1.5 text-[12px] font-semibold tabular-nums text-primary dark:text-foreground">{meta.total}</span>
+              )}
             </div>
           )}
-        </div>
-        {wsList.length > 1 && (
-          <select
-            value={slug}
-            onChange={(e) => switchWorkspace(e.target.value)}
-            className="h-8 rounded-md border bg-background px-2 text-sm"
-            aria-label="Active workspace"
-          >
-            {wsList.map((w) => <option key={w.id} value={w.slug}>{w.name || w.slug}</option>)}
-          </select>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <div className="flex items-center gap-0.5 rounded-[9px] bg-muted/60 p-0.5">
-            {([['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by stage'], ['tree', FolderTree, 'Folders']] as const).map(([v, Icon, t]) => (
-              <button key={v} title={t} onClick={() => changeView(v)}
-                className={cn('flex h-7 w-7 items-center justify-center rounded-[6px] transition-colors', view === v ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
-                <Icon className="h-3.5 w-3.5" />
-              </button>
-            ))}
-          </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) uploadFile(f);
-              e.target.value = ''; // allow re-selecting the same file
-            }}
-          />
-          <Button variant="outline" size="sm" disabled={seeding} onClick={addGettingStarted}
-            title="Add ready-made guides that explain the document editor">
-            {seeding ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <BookOpen className="mr-1.5 h-4 w-4" />} Getting started
-          </Button>
-          <Button variant="outline" size="sm" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
-            {uploading ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <Upload className="mr-1.5 h-4 w-4" />} Upload
-          </Button>
-          {canManage && (
-            <Button variant="outline" size="sm" disabled={creatingFolder} onClick={createRootFolder}
-              title="Create a top-level folder in this workspace's library">
-              {creatingFolder ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <FolderPlus className="mr-1.5 h-4 w-4" />} New folder
-            </Button>
-          )}
-          <Button size="sm" onClick={() => setNewDocOpen(true)}>
-            <Plus className="mr-1.5 h-4 w-4" /> New document
-          </Button>
-        </div>
-      </div>
-
-      {view === 'tree' ? (
-        <div className="flex min-h-0 flex-1">
-          <aside className="w-[280px] shrink-0 overflow-y-auto border-r border-border bg-card p-3">
-            <WorkspaceDocsSidebar
-              slug={slug}
-              activeDocId={selectedId}
-              onSelectDoc={selectDoc}
-              onSelectRoot={() => setSelectedId(null)}
-              canManage={canManage}
-              canShare={isManager}
+          {!isNewTab && <div className="flex shrink-0 items-center gap-2">
+            {wsList.length > 1 && (
+              <select
+                value={slug}
+                onChange={(e) => switchWorkspace(e.target.value)}
+                className="h-8 rounded-md border bg-background px-2 text-sm"
+                aria-label="Active workspace"
+              >
+                {wsList.map((w) => <option key={w.id} value={w.slug}>{w.name || w.slug}</option>)}
+              </select>
+            )}
+            {/* Inset well: a pressed-in track with the current view as a raised white button. */}
+            <div className="inset-well flex items-center gap-0.5 rounded-[10px] p-0.5" role="group" aria-label="View">
+              {([['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by stage'], ['tree', FolderTree, 'Folders']] as const).map(([v, Icon, t]) => (
+                <Tooltip key={v}>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label={t} aria-pressed={view === v} onClick={() => changeView(v)}
+                      className={cn('flex h-[26px] w-7 items-center justify-center rounded-[7px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring', view === v ? 'inset-well-thumb' : 'text-muted-foreground hover:bg-card/50 hover:text-foreground')}>
+                      <Icon aria-hidden className="h-3.5 w-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{t}</TooltipContent>
+                </Tooltip>
+              ))}
+            </div>
+            <span aria-hidden className="mx-0.5 h-5 w-px bg-foreground/15" />
+            <input
+              ref={fileInputRef}
+              type="file"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) uploadFile(f);
+                e.target.value = ''; // allow re-selecting the same file
+              }}
             />
-          </aside>
-          {selectedId ? (
-            <DocPreviewPane key={selectedId} slug={slug} docId={selectedId} />
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center justify-center bg-background text-center text-sm text-muted-foreground">
-              <div>
-                <ScrollText className="mx-auto h-8 w-8 opacity-40" />
-                <p className="mt-3">Select a {noun} from the tree to preview it.</p>
-              </div>
+            {/* One inset well, like the document header: the library actions (flat icons that rise on
+                hover) ending with the primary "New document". */}
+            <div role="group" aria-label="Library actions" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+              <GroupAction label="Add getting-started guides" disabled={seeding} onClick={addGettingStarted}>
+                {seeding ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <BookOpen aria-hidden className="h-4 w-4" />}
+              </GroupAction>
+              <GroupAction label="Upload a file" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+                {uploading ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <Upload aria-hidden className="h-4 w-4" />}
+              </GroupAction>
+              {canManage && (
+                <GroupAction label="New folder" disabled={creatingFolder} onClick={createRootFolder}>
+                  {creatingFolder ? <Loader2 aria-hidden className="h-4 w-4 animate-spin" /> : <FolderPlus aria-hidden className="h-4 w-4" />}
+                </GroupAction>
+              )}
+              <button type="button" onClick={() => newDocument()}
+                className="inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring">
+                <Plus aria-hidden className="h-4 w-4" /> New document
+              </button>
             </div>
-          )}
+          </div>}
         </div>
-      ) : (
-        <DocumentsListing slug={slug} view={view} onOpen={openDoc} onMeta={setMeta} />
-      )}
+      </TooltipProvider>
+
+      {/* The area under the header is the tab panel of the "Documents" tab (or of a New tab). */}
+      <div {...tabPanel} className="flex min-h-0 flex-1 flex-col">
+        {isNewTab ? (
+          <DocumentsWelcome slug={slug} onNewDocument={newDocument} onAsk={openAsk} />
+        ) : view === 'tree' ? (
+          <div className="flex min-h-0 flex-1">
+            <aside className="w-[280px] shrink-0 overflow-y-auto border-r border-border bg-card p-3">
+              <WorkspaceDocsSidebar
+                slug={slug}
+                activeDocId={selectedId}
+                onSelectDoc={selectDoc}
+                onSelectRoot={() => setSelectedId(null)}
+                canManage={canManage}
+                canShare={isManager}
+              />
+            </aside>
+            {selectedId ? (
+              <DocPreviewPane key={selectedId} slug={slug} docId={selectedId} />
+            ) : (
+              <div className="flex min-w-0 flex-1 items-center justify-center bg-background text-center text-sm text-muted-foreground">
+                <div>
+                  <ScrollText className="mx-auto h-8 w-8 opacity-40" />
+                  <p className="mt-3">Select a {noun} from the tree to preview it.</p>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <DocumentsListing slug={slug} view={view} onOpen={openDoc} onMeta={setMeta} />
+        )}
+      </div>
       <NewDocumentDialog
         slug={slug}
         open={newDocOpen}
         onOpenChange={setNewDocOpen}
         contextName={wsList.find((w) => w.slug === slug)?.name || slug}
         onCreated={onDocCreated}
+        initialType={newDocType}
       />
       {dialogNode}
     </div>
+  );
+}
+
+/** One icon button in the header's inset-well action group (flat; rises on hover). The tooltip shows its
+ * name on hover / focus; the same text is its accessible name. */
+function GroupAction({ label, children, ...props }: { label: string; children: ReactNode } & ComponentProps<'button'>) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className="inset-well-item grid h-[26px] w-[30px] shrink-0 place-items-center rounded-[7px] text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+          {...props}
+        >
+          {children}
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{label}</TooltipContent>
+    </Tooltip>
   );
 }

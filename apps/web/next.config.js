@@ -1,6 +1,9 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
+  // Hide the Next.js dev-tools badge (the floating "N" in the bottom-left corner during `next dev`):
+  // it sat on top of the rail's account chip. Dev-only; production builds never show it.
+  devIndicators: false,
   serverExternalPackages: [],
   images: {
     domains: ['localhost', '127.0.0.1'],

@@ -23,6 +23,7 @@ import { CommandPalette } from './command-palette';
 import { AskPanel } from './ask-panel';
 import { NotificationsPopover } from './notifications-popover';
 import { isRepoRoute } from './app-sections';
+import { OPEN_ASK_EVENT } from '@/lib/ask-events';
 
 const COLLAPSED_KEY = 'app-nav-collapsed';
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
@@ -48,6 +49,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [collapsed, setCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [askOpen, setAskOpen] = useState(false);
+  // Other surfaces can open Ask (optionally with a starter prompt) via lib/ask-events `openAsk()`.
+  const [askSeed, setAskSeed] = useState<{ text: string; nonce: number } | null>(null);
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const prompt = (e as CustomEvent<{ prompt?: string }>).detail?.prompt;
+      setAskOpen(true);
+      if (prompt) setAskSeed({ text: prompt, nonce: Date.now() });
+    };
+    window.addEventListener(OPEN_ASK_EVENT, onAsk);
+    return () => window.removeEventListener(OPEN_ASK_EVENT, onAsk);
+  }, []);
 
   useEffect(() => {
     try { setCollapsed(window.localStorage.getItem(COLLAPSED_KEY) === '1'); } catch { /* ignore */ }
@@ -126,14 +138,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const openSearch = useCallback(() => setPaletteOpen(true), []);
   const activeWsName = workspaces.find((w) => w.slug === effectiveWs)?.name || effectiveWs || 'Workspace';
 
-  // The top bar rides above the pivot surfaces. It's suppressed on two full-height, self-chromed
-  // worlds so they stay pixel-identical: (1) the legacy per-repo pages (/[owner]/[repo]/*) with
-  // their own nav + nested h-screen Assistant shell; (2) the canonical document editor
-  // (/workspaces/{slug}/docs/{docId}) — it carries its own header + AI-chat rail, and the user
-  // asked to leave the editor untouched, so the global Ask/Bell don't stack a second bar on it.
+  // The top bar (Search · Bell · Ask) rides above the pivot surfaces — including the document editor
+  // (/workspaces/{slug}/docs/{docId}), so search and notifications stay one click away while a doc is
+  // open, the same as on the Documents list. It's suppressed only on the legacy per-repo pages
+  // (/[owner]/[repo]/*), a full-height, self-chromed world with its own nav + nested h-screen shell.
   const repoRoute = isRepoRoute(pathname);
-  const isDocEditor = /^\/workspaces\/[^/]+\/docs\/[^/]+/.test(pathname);
-  const showTopBar = !repoRoute && !isDocEditor;
+  const showTopBar = !repoRoute;
 
   // Where the top bar (and thus the Ask trigger) is hidden, don't leave the panel orphaned —
   // close it so it never lingers over the doc editor / repo pages with no way to toggle it.
@@ -167,6 +177,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         onClose={() => setAskOpen(false)}
         slug={effectiveWs}
         workspaceName={activeWsName}
+        seedPrompt={askSeed}
       />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
     </div>
