@@ -31,7 +31,8 @@ def test_same_name_upload_appends_revision(client, db, repo, names):
     assert r2.status_code in (200, 201), r2.text
     # Same document, new revision, latest content wins.
     assert r2.json()["id"] == doc_id
-    assert r2.json()["current_revision"]["revision_number"] == 2
+    # The first revision is 0 (initial upload, fd9d9067), so a re-upload is revision 1.
+    assert r2.json()["current_revision"]["revision_number"] == r1.json()["current_revision"]["revision_number"] + 1
     assert r2.json()["current_revision"]["content_text"] == "v2 body"
 
     # Exactly one document with that title; two revisions.

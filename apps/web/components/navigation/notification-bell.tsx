@@ -6,6 +6,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 
 interface Notification {
+  id?: string;
   type: string;
   data: Record<string, any>;
   message?: string;
@@ -60,7 +61,9 @@ export function NotificationBell() {
 
   const handleMarkRead = async (index: number) => {
     try {
-      await apiFetch(`/notifications/${index}/read`, { method: 'POST' });
+      // By id (durable store); the position is only a fallback for an older API.
+      const ref = notifications[index]?.id ?? String(index);
+      await apiFetch(`/notifications/${ref}/read`, { method: 'POST' });
       setNotifications((prev) =>
         prev.map((n, i) => (i === index ? { ...n, read: true } : n))
       );

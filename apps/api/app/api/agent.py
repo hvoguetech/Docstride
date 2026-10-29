@@ -402,7 +402,7 @@ async def get_agent_context(
     try:
         from ..services import issue_files as _if
         _cur = sorted(_if.current_files(db, issue), key=lambda a: a.filename.lower())
-        files_ctx = [_if.file_view(db, a, owner, repo) for a in _cur]
+        files_ctx = [_if.file_view(db, a, owner, repo, for_agent=acts_as_agent(current_user)) for a in _cur]
         _fl = _if.list_files(db, issue, current_user, owner, repo, peek=True)
         files_changed = _fl["changed_since_last_look"]
         built_from_stale = _if.stale_snapshots_for(db, issue, current_user)
@@ -1304,6 +1304,10 @@ async def revise_spec_body(
     content_json = data.content_json or _text_to_doc_min(data.content_text)
     content_html = data.content_html or _text_to_html_min(data.content_text)
 
+    # Workspace policy (agent-readiness M2.2): agent edits land as drafts a person publishes.
+    from ..services import agent_changes as _agent_changes
+    if not data.draft and acts_as_agent(current_user) and _agent_changes.drafts_required(db, document, repository):
+        data.draft = True
     if data.draft:
         # Same staging path as a human draft edit (one working draft per doc, overwritten in place).
         from ..schemas.document import DocumentRevisionCreate

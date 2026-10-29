@@ -103,6 +103,8 @@ interface TimelineEvent {
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
   runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
+  actorType?: string | null;  // human | agent | api_key (agent-readiness M2)
+  undoneAt?: string | null;   // a person undid this change
   attachments?: any[];  // comment: files attached to this comment
   // Agent work journal: comment | progress | question | answer, its metadata, and addressed marks.
   kind?: string;
@@ -538,6 +540,8 @@ export default function IssuePage() {
                  : isCommitLink ? String(e.new_value || '').slice(0, 8)
                  : undefined,
           runId,
+          actorType: e.actor_type,
+          undoneAt: e.undone_at,
           createdAt: e.created_at,
         } as TimelineEvent;
       });
@@ -1145,7 +1149,14 @@ export default function IssuePage() {
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
-                        {event.summary && <span>{event.summary}</span>}
+                        {(event.actorType === 'agent' || event.actorType === 'api_key') && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+                            title={event.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}>
+                            <Bot className="h-3 w-3" />{event.actorType === 'api_key' ? 'API key' : 'agent'}
+                          </span>
+                        )}
+                        {event.summary && <span className={event.undoneAt ? 'line-through' : undefined}>{event.summary}</span>}
+                        {event.undoneAt && <span className="text-xs">(undone)</span>}
                         {!event.summary && event.type === 'assigned' && event.assignee && (
                           <>
                             <span>assigned</span>

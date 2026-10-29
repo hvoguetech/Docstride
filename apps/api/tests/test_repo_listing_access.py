@@ -63,8 +63,8 @@ def test_workspace_admin_without_owned_repo_sees_workspace_projects(db, make_use
 
 
 def test_confined_role_does_not_see_whole_workspace(db, make_user, monkeypatch):
-    """A confined role (user/customer) sees only owned + explicitly-assigned projects —
-    NOT every project in the workspace."""
+    """The confined role (customer) sees only owned + explicitly-assigned projects — NOT every
+    project in the workspace. (`user` is a project-access role: core/access.py PROJECT_ACCESS_ROLES.)"""
     member = make_user(user_type="human")
     wsowner = make_user(user_type="human")
     ws = Workspace(name=_uniq("WS "), slug=_uniq("ws-"), owner_id=wsowner.id)
@@ -75,7 +75,7 @@ def test_confined_role_does_not_see_whole_workspace(db, make_user, monkeypatch):
     db.add(RepositoryMember(repository_id=granted.id, user_id=member.id))
     db.flush()
 
-    _patch_roles(monkeypatch, {ws.slug: ["user"]})
+    _patch_roles(monkeypatch, {ws.slug: ["customer"]})
     visible = listable_repo_ids_for_user(db, member)
 
     assert granted.id in visible          # explicit per-project grant

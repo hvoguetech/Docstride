@@ -32,10 +32,14 @@ def test_builder_documents_lists_accessible_docs_with_project(client, db, owner,
     assert row["title"]
 
 
-def test_refine_accepts_reference_from_another_accessible_project(client, db, owner, repo, make_spec_doc):
+def test_refine_accepts_reference_from_another_accessible_project(client, db, owner, repo, make_spec_doc, monkeypatch):
     """A reference doc in ANOTHER project the user can access is accepted — references are no longer
     confined to the spec's own project (atlas #401)."""
     from app.models.agent_trace import AgentRun
+    from app.services import agent_dispatcher
+    # Don't enqueue a real Celery job (needs Redis) — we assert on the seeded run's input.
+    monkeypatch.setattr(agent_dispatcher, "get_dispatcher",
+                        lambda: type("_D", (), {"dispatch": lambda self, rid: None})())
     from app.models.repository import Repository, RepositoryVisibility
     from app.models.document import Document
 

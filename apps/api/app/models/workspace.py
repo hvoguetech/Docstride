@@ -50,6 +50,8 @@ class Workspace(Base):
     slack_webhook_url = Column(String(500), nullable=True)
     slack_channel = Column(String(100), nullable=True)
     notifications_enabled = Column(Boolean, default=True, nullable=False, server_default="true")
+    # Agent document edits land as drafts that only a person may publish (agent-readiness M2.2).
+    agent_edits_as_drafts = Column(Boolean, default=False, nullable=False, server_default="false")
     agent_webhook_url = Column(String(500), nullable=True)  # URL to notify agents of new work
     agent_webhook_secret = Column(String(200), nullable=True)  # shared secret for HMAC signing
 

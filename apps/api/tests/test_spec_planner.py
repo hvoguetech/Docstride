@@ -62,10 +62,13 @@ def test_bad_llm_output_is_soft(db, repo, owner, make_spec_doc, monkeypatch):
 
 
 def test_disabled_without_key(db, repo, owner, make_spec_doc, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)   # don't depend on the machine's env
     monkeypatch.setattr(sp.ai_stage_resolver, "effective_creds_for_repository",
                         lambda db, repository, stage: type("C", (), {"api_key": None, "model": None})())
     out = spec_planner.propose_plan(db, make_spec_doc())
-    assert out["enabled"] is False and "isn't configured" in out["reason"]
+    # The reason is actionable: it names the workspace, or says the spec has none (repo-less test spec).
+    assert out["enabled"] is False and ("isn't configured" in out["reason"] or "isn't linked to a workspace" in out["reason"])
 
 
 def test_answers_fed_into_prompt(db, repo, owner, make_spec_doc, monkeypatch):

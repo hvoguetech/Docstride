@@ -147,6 +147,8 @@ def test_events_endpoint_filters_by_message_subtype(client, db, agent_user):
         db.add(r)
     db.flush()
 
+    # Runs are tenant-guarded (a repo-less run is readable only by its own agent), so read as the agent.
+    client.set_user(agent_user)
     steers = client.get(f"/api/v1/runs/{run.id}/events", params={"message_subtype": "steer"})
     assert steers.status_code == 200
     body = steers.json()

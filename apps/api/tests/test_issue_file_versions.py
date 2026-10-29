@@ -211,3 +211,25 @@ def test_listing_files_does_not_move_feedback_cursor(client, db, repo, make_issu
     client.get(f"{_base(repo)}/{issue.number}/files")
     fb = client.get(f"{_base(repo)}/{issue.number}/feedback").json()
     assert any(i.get("body") == "use the v1 mock" for i in fb["items"])
+
+
+def test_agent_links_go_through_atlas_even_with_presigned_storage(client, db, repo, make_issue, agent_user, monkeypatch):
+    """M1.1 (docs/agent-readiness-plan.md): with S3-style presigned links available, people get the
+    presigned link but agents get the Atlas download route — so a download they make is logged and the
+    snapshot marks the file read."""
+    from app.services import object_store
+    monkeypatch.setattr(object_store.blob_store, "presign_get", lambda key, download_name=None: "https://s3.example/signed")
+    issue = make_issue()
+    _upload(client, repo, issue)
+    person_url = client.get(f"{_base(repo)}/{issue.number}/files").json()["files"][0]["url"]
+    assert person_url == "https://s3.example/signed"
+
+    client.set_user(agent_user)
+    _claim(db, issue, agent_user)
+    f = client.get(f"{_base(repo)}/{issue.number}/files").json()["files"][0]
+    assert f["url"] == f"/api/v1/repos/{repo.owner.username}/{repo.name}/attachments/{f['id']}/download"
+    r = client.get(f["url"], follow_redirects=False)
+    assert r.status_code in (302, 307) and r.headers["location"] == "https://s3.example/signed"
+    _link_pr(client, repo, issue, n=7)
+    snap = db.query(WorkInput).filter(WorkInput.issue_id == issue.id).one()
+    assert snap.files[0]["read"] is True

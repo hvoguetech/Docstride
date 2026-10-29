@@ -115,7 +115,14 @@ def _head_of(db: Session, issue: Issue, att: Attachment) -> Attachment:
 # ── views ──────────────────────────────────────────────────────────────────────────
 
 
-def file_view(db: Session, att: Attachment, owner: str, repo: str, *, latest_version: Optional[int] = None) -> dict:
+def agent_download_path(owner: str, repo: str, att: Attachment) -> str:
+    """The Atlas download route — it logs the read, then redirects to storage. Agents always get this
+    (never a presigned storage link), so every download they make shows up in "built from"."""
+    return f"/api/v1/repos/{owner}/{repo}/attachments/{att.id}/download"
+
+
+def file_view(db: Session, att: Attachment, owner: str, repo: str, *, latest_version: Optional[int] = None,
+              for_agent: bool = False) -> dict:
     out = {
         "id": str(att.id),
         "asset_id": str(att.logical_id),
@@ -128,7 +135,7 @@ def file_view(db: Session, att: Attachment, owner: str, repo: str, *, latest_ver
         "size": att.size_bytes,
         "content_type": att.content_type,
         "sha256": att.sha256,
-        "url": attachments_service.download_url(owner, repo, att),
+        "url": agent_download_path(owner, repo, att) if for_agent else attachments_service.download_url(owner, repo, att),
     }
     if latest_version is not None:
         out["latest_version"] = latest_version
@@ -139,7 +146,8 @@ def file_view(db: Session, att: Attachment, owner: str, repo: str, *, latest_ver
     return out
 
 
-def _changes_since(db: Session, rows: list[Attachment], since, owner: str, repo: str) -> tuple[list[dict], Optional[datetime]]:
+def _changes_since(db: Session, rows: list[Attachment], since, owner: str, repo: str, *,
+                   for_agent: bool = False) -> tuple[list[dict], Optional[datetime]]:
     """Files and versions uploaded, and files deprecated / restored, after ``since`` (everything when
     ``since`` is None). Returns the changes oldest first and the newest change's time."""
     changes: list[dict] = []
@@ -147,21 +155,22 @@ def _changes_since(db: Session, rows: list[Attachment], since, owner: str, repo:
     for a in rows:
         if since is None or (a.created_at and a.created_at > since):
             if (a.version or 1) > 1:
-                changes.append({"change": "new_version", "at": _iso(a.created_at), **file_view(db, a, owner, repo)})
+                changes.append({"change": "new_version", "at": _iso(a.created_at), **file_view(db, a, owner, repo, for_agent=for_agent)})
             else:
-                changes.append({"change": "new_file", "at": _iso(a.created_at), **file_view(db, a, owner, repo)})
+                changes.append({"change": "new_file", "at": _iso(a.created_at), **file_view(db, a, owner, repo, for_agent=for_agent)})
             newest = max(newest, a.created_at) if newest else a.created_at
         if a.status_changed_at and (since is None or a.status_changed_at > since) and a.status in ("deprecated", "current"):
             # a status change on the head: deprecate, or restore back to current
             changes.append({"change": "deprecated" if a.status == "deprecated" else "restored",
-                            "at": _iso(a.status_changed_at), **file_view(db, a, owner, repo)})
+                            "at": _iso(a.status_changed_at), **file_view(db, a, owner, repo, for_agent=for_agent)})
             newest = max(newest, a.status_changed_at) if newest else a.status_changed_at
     changes.sort(key=lambda c: c["at"] or "")
     return changes, newest
 
 
-def files_changed_since(db: Session, issue: Issue, since, owner: str, repo: str) -> tuple[list[dict], Optional[datetime]]:
-    return _changes_since(db, all_versions(db, issue), since, owner, repo)
+def files_changed_since(db: Session, issue: Issue, since, owner: str, repo: str, *,
+                        for_agent: bool = False) -> tuple[list[dict], Optional[datetime]]:
+    return _changes_since(db, all_versions(db, issue), since, owner, repo, for_agent=for_agent)
 
 
 def _look(db: Session, issue: Issue, user) -> Optional[IssueFileLook]:
@@ -182,11 +191,12 @@ def list_files(db: Session, issue: Issue, user, owner: str, repo: str, *,
     else:
         listed = sorted((h for h in heads.values() if (h.status or "current") == "current"),
                         key=lambda a: a.filename.lower())
-    files = [file_view(db, a, owner, repo, latest_version=latest.get(a.logical_id)) for a in listed]
+    agent = acts_as_agent(user)
+    files = [file_view(db, a, owner, repo, latest_version=latest.get(a.logical_id), for_agent=agent) for a in listed]
 
     look = _look(db, issue, user)
     since = look.seen_at if look is not None else None
-    changed, newest = _changes_since(db, rows, since, owner, repo) if since is not None else ([], None)
+    changed, newest = _changes_since(db, rows, since, owner, repo, for_agent=agent) if since is not None else ([], None)
     if not peek:
         mark = newest or since
         if since is None:  # first look: everything so far is "seen"
@@ -260,7 +270,7 @@ def read_file(db: Session, issue: Issue, user, file_id: str, owner: str, repo: s
     from .object_store import blob_store
     att = resolve(db, issue, file_id)
     head = _head_of(db, issue, att)
-    out = file_view(db, att, owner, repo, latest_version=head.version or 1)
+    out = file_view(db, att, owner, repo, latest_version=head.version or 1, for_agent=acts_as_agent(user))
     if att.id != head.id:
         out["warning"] = (f"This is v{att.version} of {att.filename}; the latest is v{head.version} "
                           f"({head.status}).")

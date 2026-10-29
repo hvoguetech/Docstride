@@ -252,7 +252,7 @@ def get_issue_context(issue_number: int, owner: str = "", repo: str = "") -> Any
     """Get the full agent context for an issue: linked spec sections, their acceptance
     criteria, a budgeted/ranked context window, and step-by-step instructions."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/agent/context", params={"issue_number": issue_number})
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/agent/context", params={"issue_number": issue_number}))
 
 
 @mcp.tool()
@@ -737,6 +737,24 @@ def answer_question(issue_number: int, question_id: str, answer: str, owner: str
                     json={"text": answer})
 
 
+def _absolute_urls(result: Any) -> Any:
+    """File links from Atlas are relative download paths (they log the read); make them absolute so the
+    agent can fetch them with its API key."""
+    def fix(d):
+        if isinstance(d, dict):
+            u = d.get("url")
+            if isinstance(u, str) and u.startswith("/api/"):
+                d["url"] = f"{API_URL}{u}"
+            for v in d.values():
+                if isinstance(v, (dict, list)):
+                    fix(v)
+        elif isinstance(d, list):
+            for v in d:
+                fix(v)
+    fix(result)
+    return result
+
+
 @mcp.tool()
 def list_issue_files(issue_number: int, include_history: bool = False, owner: str = "", repo: str = "") -> Any:
     """The issue's input files — by default only the CURRENT version of each (superseded and
@@ -744,17 +762,17 @@ def list_issue_files(issue_number: int, include_history: bool = False, owner: st
     include_history adds every older/deprecated version with its status. changed_since_last_look
     lists new versions and deprecations since you last called this, so you only re-read what changed."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files",
-                    params={"include_history": "true"} if include_history else None)
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files",
+                                   params={"include_history": "true"} if include_history else None))
 
 
 @mcp.tool()
 def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str = "") -> Any:
     """Read one issue file: a text file's content comes back inline (up to 200 KB), anything else as a
-    download link. The read is logged — when you link a PR / commit or mark dev done, Atlas records
-    which file versions you read, so read inputs through this tool."""
+    download link (send your API key; the download is logged too). The read is logged — when you link
+    a PR / commit or mark dev done, Atlas records which file versions you read."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files/{file_id}/read")
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files/{file_id}/read"))
 
 
 @mcp.tool()

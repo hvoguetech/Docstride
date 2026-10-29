@@ -1700,7 +1700,8 @@ async def record_issue_view(
         db.add(IssueView(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now))
     db.commit()
     return {
-        "previous_viewed_at": previous.isoformat() if previous else None,
+        # Always UTC: the DB hands timestamps back in the session's zone, so the two would differ.
+        "previous_viewed_at": previous.astimezone(timezone.utc).isoformat() if previous else None,
         "viewed_at": now.isoformat(),
     }
 

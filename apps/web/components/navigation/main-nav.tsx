@@ -293,6 +293,12 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       icon: ShieldCheck,
     },
     {
+      // What agents changed — review drafts, undo issue changes (agent-readiness M2).
+      title: 'Agent changes',
+      href: `/workspaces/${slug}/agent-changes`,
+      icon: Bot,
+    },
+    {
       title: 'Support',
       href: `/workspaces/${slug}/support`,
       icon: LifeBuoy,

@@ -50,6 +50,7 @@ def record_event(
     if comment is not None:
         payload["comment"] = comment
 
+    actor_type, run_id = _attribution(db, actor_id, issue_id)
     event = IssueEvent(
         issue_id=issue_id,
         repository_id=repository_id,
@@ -58,10 +59,39 @@ def record_event(
         actor_name=actor,
         bead_external_ref=str(bead_ref) if bead_ref is not None else None,
         payload=payload or None,
+        actor_type=actor_type,
+        run_id=run_id,
     )
     db.add(event)
     db.flush()
     return event
+
+
+def _attribution(db: Session, actor_id, issue_id):
+    """(actor_type, run_id) for an event. The acting user is already in this request's session, so
+    the API-key mark set by the auth middleware is visible here. Never fails the write."""
+    if not actor_id:
+        return None, None
+    try:
+        from ..core.actors import is_agent_account, via_api_key
+        from ..models.user import User
+        u = db.get(User, actor_id)
+        if u is None:
+            return None, None
+        if is_agent_account(u):
+            kind = "agent"
+        elif via_api_key(u):
+            kind = "api_key"
+        else:
+            return "human", None
+        from ..models.agent_trace import AgentRun
+        q = db.query(AgentRun.id).filter(AgentRun.agent_user_id == actor_id, AgentRun.status == "running")
+        if issue_id is not None:
+            q = q.filter(AgentRun.issue_id == issue_id)
+        run = q.order_by(AgentRun.started_at.desc()).first()
+        return kind, (run[0] if run else None)
+    except Exception:  # pragma: no cover - attribution is best-effort
+        return None, None
 
 
 def get_activity(
@@ -102,6 +132,10 @@ def get_activity(
                 "old_value": payload.get("old_value"),
                 "new_value": payload.get("new_value"),
                 "comment": payload.get("comment"),
+                # human | agent | api_key, the run, and whether a person undid it (agent-readiness M2)
+                "actor_type": event.actor_type,
+                "run_id": str(event.run_id) if event.run_id else None,
+                "undone_at": event.undone_at.isoformat() if event.undone_at else None,
                 "created_at": event.created_at.isoformat() if event.created_at else "",
             }
         )
