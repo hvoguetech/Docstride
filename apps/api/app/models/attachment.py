@@ -26,6 +26,9 @@ from ..core.database import Base
 # Where an attachment is linked (validated at the service layer).
 ATTACHMENT_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body")
 
+# An issue file's version status (docs/agent-work-journal-plan.md, part I).
+FILE_STATUSES = ("current", "superseded", "deprecated")
+
 
 class Attachment(Base):
     __tablename__ = "attachments"
@@ -48,6 +51,18 @@ class Attachment(Base):
     url = Column(Text, nullable=True)
     title = Column(String(512), nullable=True)
 
+    # Versions (part I): every version of one logical file shares ``asset_id`` (v1's own id). Uploading
+    # a new version supersedes the previous one; nothing is deleted.
+    asset_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    supersedes_id = Column(UUID(as_uuid=True), ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(16), nullable=False, default="current", server_default="current")  # FILE_STATUSES
+    note = Column(Text, nullable=True)
+    sha256 = Column(String(64), nullable=True)
+    deprecated_reason = Column(Text, nullable=True)
+    status_changed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    status_changed_at = Column(DateTime(timezone=True), nullable=True)
+
     # Polymorphic source link — NULL until the comment/body is saved.
     source_type = Column(String(32), nullable=True)  # one of ATTACHMENT_SOURCE_TYPES
     source_id = Column(UUID(as_uuid=True), nullable=True)
@@ -55,6 +70,10 @@ class Attachment(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     uploader = relationship("User", foreign_keys=[uploader_id])
+
+    @property
+    def logical_id(self):
+        return self.asset_id or self.id
 
     __table_args__ = (
         Index("ix_attachments_source", "source_type", "source_id"),

@@ -324,6 +324,22 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
             items.append({"type": "review", "id": str(r.id), "document_id": str(r.document_id),
                           "status": st, "body": r.body, "author": _user_ref(db, r.reviewer_id),
                           "created_at": _iso(r.created_at)})
+    # New file versions and deprecations by others (part I). New files are left out — they're in the
+    # issue's file list; what matters here is that an input the agent may already have read changed.
+    from . import issue_files
+    for ch in issue_files.files_changed_since(db, issue, since, issue.repository.owner.username,
+                                              issue.repository.name)[0]:
+        if ch["change"] == "new_file":
+            continue
+        by = (ch.get("uploader") or {}).get("username") if ch["change"] == "new_version" \
+            else (ch.get("deprecated_by") or {}).get("username") if ch["change"] == "deprecated" else None
+        if by == user.username:
+            continue
+        at = datetime.fromisoformat(ch["at"]) if ch.get("at") else None
+        if at is not None and (newest is None or at > newest):
+            newest = at
+        items.append({"type": "file", "change": ch["change"], "created_at": ch["at"], "file": {
+            k: ch.get(k) for k in ("id", "asset_id", "name", "version", "status", "note", "deprecated_reason")}})
     items.sort(key=lambda x: x.get("created_at") or "")
     # The read position moves to the newest item returned (not "now"), so nothing written around the
     # same moment — in another transaction or with a skewed clock — is skipped.
@@ -335,7 +351,8 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
         db.commit()
     return {"issue_number": issue.number, "since": _iso(since), "items": items,
             "waiting_on": _open_question(db, issue),
-            "questions_for_you": questions_for_agent(db, issue)}
+            "questions_for_you": questions_for_agent(db, issue),
+            "built_from_stale": issue_files.stale_snapshots_for(db, issue, user)}
 
 
 def _questions(db: Session, issue: Issue) -> list[Comment]:

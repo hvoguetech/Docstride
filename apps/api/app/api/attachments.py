@@ -205,6 +205,10 @@ async def download_attachment(
             return RedirectResponse(att.url)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Nothing to download")
 
+    # An agent downloading an issue file counts as reading it (docs/agent-work-journal-plan.md, part I).
+    from ..services import issue_files
+    issue_files.log_download(db, att, current_user)
+
     try:
         presigned = blob_store.presign_get(att.blob_key, download_name=att.filename)
     except Exception:

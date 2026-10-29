@@ -7,6 +7,7 @@ from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
 from .issue_plan import IssuePlanStep, PLAN_STEP_STATUSES
 from .progress_sink import ProgressSink, SINK_KINDS, SINK_EVENTS
+from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
 from .issue_view import IssueView
@@ -162,6 +163,8 @@ __all__ = [
     "INDEX_STATUSES",
     "Issue",
     "IssuePlanStep",
+    "IssueFileRead",
+    "WorkInput",
     "ProgressSink",
     "IssueDependency",
     "IssueEvent",

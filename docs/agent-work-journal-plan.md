@@ -381,12 +381,82 @@ is replaced by a single **Work** card at the top of the issue:
 - The conversation timeline keeps comments and audit events only. Progress, step comments and
   questions live in the Work card.
 
+## I. Versioned issue files and "built from" provenance
+
+People keep uploading new versions of the same file (mock data, a design export, a requirements
+sheet). The agent should use the latest version, other files that are still valid must keep
+working, and **nothing is lost**: months later you must be able to see which version a PR was built
+from.
+
+**Model (migration 0166).** The cursor for "changed since last look" lives in its own
+`issue_file_looks` table, not on `issue_views`, so listing files never moves the feedback cursor.
+- An issue file is a logical file with versions. `attachments` gains:
+  - `asset_id` (the logical file; v1's own id), `version`, `supersedes_id`;
+  - `status`: `current | superseded | deprecated`;
+  - `note` (what changed), `sha256` (checksum);
+  - `deprecated_reason`, `status_changed_by_id`, `status_changed_at`.
+
+  Existing files become v1, current.
+- `issue_file_reads`: (issue, attachment version, reader, run, time). It logs every time an agent
+  reads a file through the API or MCP.
+- `work_inputs`: one row per output, a **"built from" snapshot**:
+  - the output: a pull request, a commit or a dev-done hand-off;
+  - its run;
+  - `files`: `[{asset_id, attachment_id, name, version, read: true|false}]`;
+  - `specs`: `[{document_id, title, revision_number}]`.
+
+**Rules.**
+- **New version:** "Upload new version" of a file creates vN+1 (with a note). The previous current
+  version becomes `superseded`. It is kept forever and stays downloadable.
+- **Same-name upload:** the issue page asks "New version of X" (the default) or "Keep both as
+  separate files".
+- **Other files are untouched.** A new version of one file never changes another. Still-valid files
+  stay `current`.
+- **Deprecate / Restore:** a person retires a file with a reason, or brings it back. Retiring an
+  input is a person's call (accountability rule).
+- **History is permanent:** every upload, supersede, deprecate and restore is in the issue's activity
+  log, and every version is downloadable.
+
+**Agents.**
+- `list_issue_files(issue_number, include_history=False)` returns current files only by default:
+  name, version, note, uploader, date, size, `sha256` and an id.
+  - `include_history` adds superseded and deprecated versions with their status.
+  - `changed_since_last_look` lists versions uploaded, or files deprecated, since the agent last
+    looked, so it downloads only what changed.
+- `read_issue_file(issue_number, file_id)` returns a text file's content inline (up to 200 KB),
+  otherwise a download link, and **logs the read**. Reads through the download route are logged
+  too.
+- `get_issue_context` includes `files` (current) and `files_changed`. `get_feedback` reports new
+  versions and deprecations.
+
+**"Built from" snapshots.**
+- When an agent links a commit or PR, or marks dev done, Atlas saves a `work_inputs` row:
+  - every file version the agent read on this issue since it claimed it, marked read;
+  - every current file it didn't read, marked not read;
+  - the spec revisions it worked against (the pinned revision, else live).
+- The issue page shows each snapshot ("PR #42 · built from mock-data.json v1, spec v3"). When a
+  newer version of an input exists, the snapshot is flagged **built from an older version** ("v1 →
+  now v2"), and the agent's `get_feedback` says so.
+
+**Acceptance criteria.**
+- AC-I1: Uploading v2 of a file makes v1 `superseded` (still downloadable) and leaves other files
+  `current`.
+- AC-I2: `list_issue_files` returns only current versions; `include_history` returns all of them
+  with status. An agent can't deprecate a file (403).
+- AC-I3: `read_issue_file` returns text inline and logs the read with the agent's run.
+- AC-I4: Linking a PR saves a snapshot with the versions the agent read (v1). After v2 is uploaded,
+  the snapshot shows `stale: true` (v1 → now v2), and the agent's feedback reports it.
+- AC-I5: Deprecate then restore round-trips, and both are in the activity log.
+
 ## Tool permissions
 
 | Tool | Write? | Roles |
 |---|---|---|
 | `set_plan`, `update_plan_step`, `post_progress`, `mark_feedback_addressed`, `ask_question`, `create_subtasks` | write | developer, program_manager (doc_author: `post_progress`, `ask_question`) |
-| `get_plan`, `get_feedback` | read | all built-in roles |
+| `get_plan`, `get_feedback`, `list_issue_files`, `read_issue_file` | read | all built-in roles |
+
+Deprecating / restoring an issue file has no agent tool — it's human-only (403 for agents and API
+keys).
 
 All new routes are mapped in `ros_tools` (guarded by `test_ros_tools_coverage.py`).
 

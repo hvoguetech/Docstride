@@ -108,6 +108,7 @@ async def link_commit(
         existing.branch = data.branch
         existing.pr_number = data.pr_number
         existing.committed_at = data.committed_at
+        _snapshot_inputs(db, issue, current_user, existing)
         db.commit()
         db.refresh(existing)
         response.status_code = status.HTTP_200_OK
@@ -128,10 +129,17 @@ async def link_commit(
         new_value=linked.commit_sha,
         comment=f"commit {linked.commit_sha[:8]} linked",
     )
+    _snapshot_inputs(db, issue, current_user, linked)
     db.commit()
     db.refresh(linked)
 
     return LinkedCommitResponse.from_orm(linked)
+
+
+def _snapshot_inputs(db: Session, issue, user, commit) -> None:
+    """Record which file versions + spec revisions this commit was built from (agents; part I)."""
+    from ..services import issue_files
+    issue_files.snapshot(db, issue, user, kind="commit", ref=commit.commit_sha, url=commit.commit_url)
 
 
 @router.delete("/{commit_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -146,6 +146,7 @@ async def link_pr(
         # Backfill the spec provenance if it was never stamped (e.g. linked before #180,
         # or the spec was linked to the issue after the first PR link). Never overwrites.
         _stamp_spec(existing, issue, db)
+        _snapshot_inputs(db, issue, current_user, existing)
         db.commit()
         db.refresh(existing)
         response.status_code = status.HTTP_200_OK
@@ -168,10 +169,17 @@ async def link_pr(
         new_value=linked_pr.github_pr_url,
         comment=f"PR #{linked_pr.github_pr_number} ({linked_pr.state}) linked",
     )
+    _snapshot_inputs(db, issue, current_user, linked_pr)
     db.commit()
     db.refresh(linked_pr)
 
     return _serialize_pr(linked_pr, db)
+
+
+def _snapshot_inputs(db: Session, issue, user, pr) -> None:
+    """Record which file versions + spec revisions this PR was built from (agents; part I)."""
+    from ..services import issue_files
+    issue_files.snapshot(db, issue, user, kind="pr", ref=str(pr.github_pr_number), url=pr.github_pr_url)
 
 
 @router.delete("/{pr_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -738,6 +738,26 @@ def answer_question(issue_number: int, question_id: str, answer: str, owner: str
 
 
 @mcp.tool()
+def list_issue_files(issue_number: int, include_history: bool = False, owner: str = "", repo: str = "") -> Any:
+    """The issue's input files — by default only the CURRENT version of each (superseded and
+    deprecated versions left out): name, version, note, uploader, date, size, sha256 and an id.
+    include_history adds every older/deprecated version with its status. changed_since_last_look
+    lists new versions and deprecations since you last called this, so you only re-read what changed."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files",
+                    params={"include_history": "true"} if include_history else None)
+
+
+@mcp.tool()
+def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str = "") -> Any:
+    """Read one issue file: a text file's content comes back inline (up to 200 KB), anything else as a
+    download link. The read is logged — when you link a PR / commit or mark dev done, Atlas records
+    which file versions you read, so read inputs through this tool."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files/{file_id}/read")
+
+
+@mcp.tool()
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or

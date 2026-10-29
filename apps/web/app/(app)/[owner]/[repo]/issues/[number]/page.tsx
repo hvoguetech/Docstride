@@ -21,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
+import { IssueFilesSection } from './issue-files-section';
 import { WorkCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
@@ -1011,6 +1012,9 @@ export default function IssuePage() {
             {/* Work: who's on it, the plan, questions both ways, and the progress log — one card. */}
             <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
               activity={agentActivity} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal} />
+
+            {/* Issue files with versions, and what each PR / hand-off was built from. */}
+            <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Issue body */}
             <div className="relative">
