@@ -62,6 +62,7 @@ M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at basel
 | 1.2 Durable notifications | done — `notifications` table (migration 0167), mark-read by id, unread count, read-all |
 | 1.3 Failing-test triage | done — 1 real bug (issue-view timestamps came back in two time zones); 11 stale or environment-dependent tests updated (see below) |
 | 1.4 Deploy | done 2026-10-30 — AWS `ros-production` at c0318333 (api, worker, mcp, web); migrations 0162→0168 applied; RDS snapshot `atlas-production-pre-c0318333` taken first |
+| Deploy M2.5–M4 | done 2026-10-30 — AWS `ros-production` at cacf0b62; migrations 0169→0170; RDS snapshot `atlas-production-pre-cacf0b62`; worker running the retry / schedule / digest jobs |
 | 2.1 Agent changes feed | done — `/workspaces/{slug}/agent-changes` + nav page; issue changes by agents/API keys, agent document revisions, pending drafts |
 | 2.2 Drafts policy | done — `workspaces.agent_edits_as_drafts`; agent revisions forced to drafts (agent + general revision routes); agents can't publish |
 | 2.3 Undo | done — title, description, type, priority, board status, milestone, assignees, labels; 409 if the field moved on; `change_undone` event |
