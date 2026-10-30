@@ -40,6 +40,12 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 > This table lists the headline tools. Every tool the server defines is listed below
 > (kept in sync with `server.py` by `apps/api/tests/test_mcp_readme_tools.py`).
 
+**Retries are safe with `Idempotency-Key`.** Calling the Atlas API directly, send
+`Idempotency-Key: <unique string>` on a write (create a task, comment, link a PR…): Atlas applies it
+once and a retry with the same key gets the original response back (`Idempotent-Replayed: true`).
+Keys last 24 hours and are per API key. Agent keys are also rate-limited (per key, and per write tool);
+a 429 carries `Retry-After`.
+
 **Human-only actions** (approve a spec, waive an acceptance criterion, move a protected version
 label, supersede, ship a release, decide a proposal) are refused for agents **and for any
 request made with an API key** — even a key minted on a person's account. People do those in the

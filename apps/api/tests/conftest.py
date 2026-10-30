@@ -114,6 +114,35 @@ def db(_connection):
 # ── hermetic external services ────────────────────────────────────────────────
 
 
+class _SharedSession:
+    """The test's session, handed to code that opens its own (event outbox, idempotency keys) — its
+    close() is a no-op so the sandboxed session stays open; commits land on the test savepoint."""
+
+    def __init__(self, session):
+        self._s = session
+
+    def close(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._s, name)
+
+
+@pytest.fixture(autouse=True)
+def _orchestration_sessions(request, monkeypatch):
+    """The event bus records every event (event_outbox) and Idempotency-Key handling stores responses,
+    each in its own session. Point both at the test's rolled-back session; tests without a DB don't
+    record events at all (agent-readiness M4)."""
+    from app.services import idempotency
+    from app.services.event_bus import event_bus
+    if "db" in request.fixturenames:
+        session = request.getfixturevalue("db")
+        monkeypatch.setattr(event_bus, "session_factory", lambda: _SharedSession(session))
+        monkeypatch.setattr(idempotency, "session_factory", lambda: _SharedSession(session))
+    else:
+        monkeypatch.setattr(event_bus, "record_events", False)
+
+
 @pytest.fixture(autouse=True)
 def _onyx_disabled_by_default(monkeypatch):
     """Config now loads the monorepo-root .env (which carries a real ONYX_API_KEY),

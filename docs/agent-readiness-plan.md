@@ -66,7 +66,14 @@ M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at basel
 | 2.2 Drafts policy | done — `workspaces.agent_edits_as_drafts`; agent revisions forced to drafts (agent + general revision routes); agents can't publish |
 | 2.3 Undo | done — title, description, type, priority, board status, milestone, assignees, labels; 409 if the field moved on; `change_undone` event |
 | 2.4 Agent badge | done — issue timeline shows agent / API key and undone changes; `issue_events.actor_type` + `run_id` (migration 0168) |
-| 2.5 Daily digest | not started |
+| 2.5 Daily digest | done — daily per workspace (beat `agents.daily_digest`): agent issue changes, undone changes, outputs (flagging ones built from an older input), drafts waiting, questions waiting; to Slack (if configured) + the owner's notifications; quiet workspaces get nothing |
+| 3.1 Key expiry | done — `users.api_key_expires_at` / `api_key_last_used_at` (migration 0169); mint + rotate take `expires_in_days`; expired keys get 401; Team list shows expiry / last use. (master already had hashed keys + optional repo scope, so the old `fix/hash-agent-api-keys` branch isn't needed) |
+| 3.2 Delegation ceiling | done — an agent account reaches a project only if its creator can (`ensure_repo_access` + the three listing helpers); legacy agents with no recorded creator unchanged |
+| 3.3 Rate limits + fail closed | done — per key (`AGENT_KEY_RATE_LIMIT_RPM`, 600) and per key + write tool (`AGENT_TOOL_WRITE_RPM`, 120), Redis-shared with in-process fallback, 429 + Retry-After; telemetry / run heartbeats exempt; enforcement errors refuse writes (503) but let reads through |
+| 3.4 Retire unscoped keys | done — unscoped agent keys get `Deprecation` + `Warning` headers; refused after `UNBOUND_AGENT_KEYS_CUTOFF` (unset = warn only); Team list flags them |
+| 4.1 Durable event log + loop guard | done — `event_outbox` (migration 0170) records every event_bus event with each handler's result; the worker retries only failed handlers with backoff (1, 2, 4, 8 min; failed after 5); payloads gain `actor.user_type`; a command's agent is never re-triggered by its own events; `issue_status_changed` can now trigger commands |
+| 4.2 Run agent + schedules | done — automation action **Run Agent** (command slug + optional instructions); cron schedules per command (`/commands/{slug}/schedules`, five-field UTC, one catch-up tick, no backlog); rules can condition on `actor.user_type` |
+| 4.3 Idempotency-Key | done — any POST/PUT/PATCH/DELETE with `Idempotency-Key` is applied once per credential for 24 h; retries replay the stored response (`Idempotent-Replayed: true`); same key on another route → 422; in-flight duplicate → 409; 5xx responses aren't stored |
 
 **1.3 triage detail.** Real fix: `POST /issues/{n}/view` now returns `previous_viewed_at` in UTC.
 Tests updated for intended changes: first document revision is 0 (fd9d9067); fleet summary has

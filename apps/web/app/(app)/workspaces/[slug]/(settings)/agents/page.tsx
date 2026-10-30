@@ -534,23 +534,27 @@ function PreviewDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
 function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | null; onClose: () => void }) {
   const open = agent !== null;
   const [minting, setMinting] = useState(false);
-  const [result, setResult] = useState<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null } | null>(null);
+  const [result, setResult] = useState<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null; expires_at?: string | null } | null>(null);
   const [copied, setCopied] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [scope, setScope] = useState('');   // '' = workspace-wide; else a repository_id
+  const [expiry, setExpiry] = useState('90');   // days; '' = never expires
   const { data: projData } = useApiQuery<{ projects: { name: string; repository_id: string | null }[] }>(
     ['ws-projects', slug], `/workspaces/${slug}/projects`);
   const repos = (projData?.projects ?? []).filter((p) => p.repository_id);
 
-  useEffect(() => { setResult(null); setCopied(false); setErr(null); setMinting(false); setScope(''); }, [agent?.key]);
+  useEffect(() => { setResult(null); setCopied(false); setErr(null); setMinting(false); setScope(''); setExpiry('90'); }, [agent?.key]);
 
   const mint = async () => {
     if (!agent) return;
     setMinting(true); setErr(null);
     try {
-      const r = await apiFetch<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null }>(
+      const body: Record<string, unknown> = {};
+      if (scope) body.repository_id = scope;
+      if (expiry) body.expires_in_days = Number(expiry);
+      const r = await apiFetch<{ username: string; api_key: string; allowed_tools: string[]; repository: string | null; expires_at?: string | null }>(
         `/workspaces/${slug}/agents/${agent.key}/mint-key`,
-        { method: 'POST', body: JSON.stringify(scope ? { repository_id: scope } : {}) });
+        { method: 'POST', body: JSON.stringify(body) });
       setResult(r);
     } catch (e: any) {
       setErr(e?.message || 'Failed to mint key');
@@ -580,7 +584,7 @@ function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              Agent user <code className="text-xs">{result.username}</code> · {result.allowed_tools.length} allowed tool{result.allowed_tools.length === 1 ? '' : 's'} · {result.repository ? <>repo <code className="text-xs">{result.repository}</code></> : 'workspace-wide'}.
+              Agent user <code className="text-xs">{result.username}</code> · {result.allowed_tools.length} allowed tool{result.allowed_tools.length === 1 ? '' : 's'} · {result.repository ? <>repo <code className="text-xs">{result.repository}</code></> : 'workspace-wide'} · {result.expires_at ? `expires ${new Date(result.expires_at).toLocaleDateString()}` : 'never expires'}.
             </p>
           </div>
         ) : (
@@ -596,6 +600,17 @@ function MintKeyDialog({ slug, agent, onClose }: { slug: string; agent: Agent | 
               <p className="text-xs text-muted-foreground">
                 Confine the key to one repository, or leave it workspace-wide — it can only touch issues/docs in this scope.
               </p>
+            </div>
+            <div className="space-y-1">
+              <label className="text-sm font-medium">Expires</label>
+              <select className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                      value={expiry} onChange={(e) => setExpiry(e.target.value)}>
+                <option value="30">In 30 days</option>
+                <option value="90">In 90 days</option>
+                <option value="365">In 1 year</option>
+                <option value="">Never</option>
+              </select>
+              <p className="text-xs text-muted-foreground">An expired key is refused — rotate it on the Team page before then.</p>
             </div>
             <p className="text-sm text-muted-foreground">
               Minting creates a dedicated agent user carrying this scoped key. You can mint more than one.

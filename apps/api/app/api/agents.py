@@ -16,7 +16,7 @@ import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ..core.database import get_db
@@ -186,6 +186,8 @@ class MintKeyRequest(BaseModel):
     label: Optional[str] = None          # display name for the minted agent (defaults to the definition)
     repository: Optional[str] = None     # "owner/repo" to confine the key to ONE repo; else workspace-wide
     repository_id: Optional[str] = None  # same, by id (UI convenience); takes precedence
+    # Key lifetime in days (agent-readiness M3.1); omitted = no expiry. Rotate before it lapses.
+    expires_in_days: Optional[int] = Field(None, ge=1, le=730)
 
 
 class MintedKeyResponse(BaseModel):
@@ -196,6 +198,7 @@ class MintedKeyResponse(BaseModel):
     workspace: str
     repository: Optional[str]
     allowed_tools: list[str]
+    expires_at: Optional[str] = None
 
 
 @agents_ws_router.post("/{key}/mint-key", response_model=MintedKeyResponse,
@@ -257,6 +260,7 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
         agent_definition_key=key,               # ← scopes the key (enforcement binding)
         agent_workspace_id=ws.id,
         agent_repository_id=repo_id,            # ← optional repo confinement
+        api_key_expires_at=_expiry(body.expires_in_days if body else None),
     )
     db.add(agent)
     db.commit()
@@ -273,7 +277,13 @@ async def mint_agent_key(slug: str, key: str, body: Optional[MintKeyRequest] = N
         username=username, api_key=api_key, hint=api_key_hint(api_key),
         definition_key=key, workspace=slug, repository=repo_full,
         allowed_tools=sorted(cfg.tool_policy or []),
+        expires_at=agent.api_key_expires_at.isoformat() if agent.api_key_expires_at else None,
     )
+
+
+def _expiry(days: Optional[int]):
+    from datetime import datetime, timedelta, timezone
+    return datetime.now(timezone.utc) + timedelta(days=days) if days else None
 
 
 # ── repo-scoped effective config (what the runtime consumes / the UI previews) ──

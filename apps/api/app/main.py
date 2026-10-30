@@ -70,6 +70,26 @@ app.add_middleware(
 # TrustedHostMiddleware removed — was blocking CORS preflight requests
 
 
+@app.middleware("http")
+async def _idempotency(request, call_next):
+    """Idempotency-Key on writes: applied once, retries get the stored response (agent-readiness M4.3)."""
+    from .services import idempotency
+    return await idempotency.middleware(request, call_next)
+
+
+@app.middleware("http")
+async def _key_deprecation_header(request, call_next):
+    """Unscoped (legacy) agent keys get a Deprecation header on every response (agent-readiness M3.4);
+    services/key_guard sets the flag during auth."""
+    response = await call_next(request)
+    note = getattr(request.state, "key_deprecation", None)
+    if note:
+        response.headers["Deprecation"] = "true"
+        safe = note.encode("ascii", "replace").decode("ascii").replace('"', "'")
+        response.headers["Warning"] = f'299 - "{safe}"'
+    return response
+
+
 # DB error handlers. Registered specific exceptions are handled by Starlette's inner
 # ExceptionMiddleware, so their responses pass back out through CORSMiddleware and carry
 # the Access-Control-Allow-Origin header — unlike unhandled 500s, which bypass CORS and

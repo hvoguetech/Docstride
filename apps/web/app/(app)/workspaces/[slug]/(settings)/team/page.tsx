@@ -45,6 +45,25 @@ interface Member {
   role: string;
   email?: string | null;
   user_type?: string | null;
+  key_expires_at?: string | null;
+  key_last_used_at?: string | null;
+  key_unscoped?: boolean | null;
+}
+
+// "Expires in 12 days" / "Expired" / "Last used 3h ago" for an agent's key (agent-readiness M3).
+function keyStatus(m: Member): { text: string; warn: boolean } | null {
+  if (m.user_type !== 'agent') return null;
+  const parts: string[] = [];
+  let warn = false;
+  if (m.key_expires_at) {
+    const days = Math.ceil((new Date(m.key_expires_at).getTime() - Date.now()) / 86_400_000);
+    if (days <= 0) { parts.push('Key expired'); warn = true; }
+    else { parts.push(`Key expires in ${days} day${days === 1 ? '' : 's'}`); warn = days <= 7; }
+  }
+  if (m.key_last_used_at) parts.push(`last used ${new Date(m.key_last_used_at).toLocaleString()}`);
+  else if (m.key_expires_at !== undefined) parts.push('never used');
+  if (m.key_unscoped) { parts.push('unscoped key (full workspace access) — mint a scoped key'); warn = true; }
+  return parts.length ? { text: parts.join(' · '), warn } : null;
 }
 
 // Team-assignable roles. Mirrors VALID_ROLES in apps/api/app/api/members.py.
@@ -151,12 +170,19 @@ export default function TeamPage() {
 
   async function handleRotateKey(username: string) {
     if (!confirm(`Rotate the API key for ${username}? Its current key stops working immediately.`)) return;
+    const days = window.prompt('New key expires in how many days? (leave blank for never)', '90');
+    if (days === null) return;
+    const n = days.trim() ? Number(days.trim()) : null;
+    if (n !== null && (!Number.isInteger(n) || n < 1 || n > 730)) {
+      setActionError('Expiry must be a whole number of days between 1 and 730');
+      return;
+    }
     setBusyUser(username);
     setActionError(null);
     try {
       const res = await apiFetch<{ username: string; api_key: string }>(
         `/workspaces/${slug}/members/agents/${username}/rotate-key`,
-        { method: 'POST' },
+        { method: 'POST', body: JSON.stringify(n ? { expires_in_days: n } : {}) },
       );
       setRevealKey({ username: res.username, api_key: res.api_key });
     } catch (e: any) {
@@ -275,6 +301,12 @@ export default function TeamPage() {
                       {m.email && (
                         <p className="text-xs text-muted-foreground truncate">{m.email}</p>
                       )}
+                      {(() => {
+                        const ks = keyStatus(m);
+                        return ks ? (
+                          <p className={`text-xs truncate ${ks.warn ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>{ks.text}</p>
+                        ) : null;
+                      })()}
                     </div>
 
                     {busy ? (

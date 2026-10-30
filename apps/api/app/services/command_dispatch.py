@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 # Events a command trigger may bind to (mirrors the event_bus.emit sites).
 TRIGGERABLE_EVENTS = [
-    "issue_created", "issue_closed", "issue_state_changed", "issue_labeled", "issue_assigned",
+    "issue_created", "issue_closed", "issue_state_changed", "issue_status_changed", "issue_labeled", "issue_assigned",
     "comment_added", "review_requested", "signoff_requested",
     "document_revised", "document_locked", "document_unlocked",
     "release_shipped", "milestone_closed",
@@ -256,6 +256,42 @@ def _matches(flt: Optional[dict], data: dict) -> bool:
     return all(data.get(k) == v for k, v in flt.items())
 
 
+def is_self_trigger(cmd: Command, data: Optional[dict]) -> bool:
+    """Loop guard (agent-readiness M4.1): an event caused by a command's own agent never re-invokes that
+    command — otherwise an agent reacting to e.g. issue_status_changed would trigger itself forever."""
+    actor = (data or {}).get("actor") or {}
+    return bool(cmd.agent_user_id and actor.get("id") and str(actor.get("id")) == str(cmd.agent_user_id))
+
+
+def run_due_schedules(db: Session, now=None) -> int:
+    """Invoke every enabled command schedule that fired since it last ran (agent-readiness M4.2).
+    Catches up at most one missed tick (no backlog replay). Returns invocations created."""
+    from datetime import datetime, timezone
+    from ..models.orchestration import CommandSchedule
+    from . import cron
+    now = now or datetime.now(timezone.utc)
+    made = 0
+    for s in db.query(CommandSchedule).filter(CommandSchedule.enabled.is_(True)).all():
+        last = s.last_run_at or s.created_at
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        try:
+            due = cron.due_between(s.cron, last or now, now)
+        except ValueError:
+            logger.warning("command schedule %s has an invalid cron %r", s.id, s.cron)
+            continue
+        if not due:
+            continue
+        cmd = db.query(Command).filter(Command.id == s.command_id, Command.enabled.is_(True)).first()
+        s.last_run_at = now
+        if cmd is not None:
+            create_invocation(db, cmd, {"event": "schedule", "schedule_id": str(s.id), "cron": s.cron,
+                                        "data": s.payload or {}}, invoked_by_id=None)
+            made += 1
+    db.commit()
+    return made
+
+
 def on_event(event_type: str, data: dict, db: Session = None) -> int:
     """event_bus handler: invoke every enabled command bound to this event in the event's workspace.
     Returns the number of invocations created. ``db`` is opened per-call by the bus; tests pass one."""
@@ -276,6 +312,9 @@ def on_event(event_type: str, data: dict, db: Session = None) -> int:
                 continue
             cmd = db.query(Command).filter(Command.id == tr.command_id, Command.enabled.is_(True)).first()
             if cmd is None:
+                continue
+            if is_self_trigger(cmd, data):
+                logger.info("command trigger skipped: %s would re-trigger its own agent on %s", cmd.slug, event_type)
                 continue
             create_invocation(db, cmd, {"event": event_type, "data": data}, invoked_by_id=None)
             made += 1

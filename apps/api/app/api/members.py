@@ -9,7 +9,7 @@ import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import List, Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -54,6 +54,11 @@ class MemberResponse(BaseModel):
     role: str
     email: Optional[str] = None
     user_type: Optional[str] = None
+    # Agent keys (agent-readiness M3): when the key lapses, when it was last used, and whether it's a
+    # legacy unscoped key due for retirement.
+    key_expires_at: Optional[str] = None
+    key_last_used_at: Optional[str] = None
+    key_unscoped: Optional[bool] = None
 
 
 def get_workspace_or_404(slug: str, db: Session) -> Workspace:
@@ -84,7 +89,18 @@ def _enrich(slug: str, username: str, role: str, db: Session) -> dict:
         "role": role,
         "email": getattr(user, "email", None),
         "user_type": getattr(user, "user_type", None),
+        **_key_info(user),
     }
+
+
+def _key_info(user) -> dict:
+    from ..services.key_guard import is_unbound_agent_key
+    if user is None or not getattr(user, "api_key", None):
+        return {}
+    exp, last = getattr(user, "api_key_expires_at", None), getattr(user, "api_key_last_used_at", None)
+    return {"key_expires_at": exp.isoformat() if exp else None,
+            "key_last_used_at": last.isoformat() if last else None,
+            "key_unscoped": is_unbound_agent_key(user)}
 
 
 @router.get("", response_model=List[MemberResponse])
@@ -210,6 +226,12 @@ class AgentCreatedResponse(BaseModel):
     # Full secret — returned ONCE at creation/rotation. Only a masked hint after.
     api_key: str
     hint: str
+    expires_at: Optional[str] = None
+
+
+class RotateKeyRequest(BaseModel):
+    # New key's lifetime in days (agent-readiness M3.1); omitted = no expiry.
+    expires_in_days: Optional[int] = Field(None, ge=1, le=730)
 
 
 def _agent_username(name: str, db: Session) -> str:
@@ -288,6 +310,7 @@ async def create_agent(
 async def rotate_agent_key(
     slug: str,
     username: str,
+    body: Optional[RotateKeyRequest] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -307,6 +330,10 @@ async def rotate_agent_key(
 
     key = generate_api_key()
     set_user_api_key(agent, key)
+    from datetime import datetime, timedelta, timezone
+    days = body.expires_in_days if body else None
+    agent.api_key_expires_at = datetime.now(timezone.utc) + timedelta(days=days) if days else None
+    agent.api_key_last_used_at = None
     db.commit()
 
     cfg = agent.agent_config or {}
@@ -319,6 +346,7 @@ async def rotate_agent_key(
         model=cfg.get("model"),
         api_key=key,
         hint=api_key_hint(key),
+        expires_at=agent.api_key_expires_at.isoformat() if agent.api_key_expires_at else None,
     )
 
 

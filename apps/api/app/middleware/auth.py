@@ -74,8 +74,18 @@ def get_current_user_or_api_key(
     else:
         user = get_current_user(token, db)
 
+    if x_api_key or (token and token.credentials.startswith(API_KEY_PREFIX)):
+        _guard_key(request, db, user)
     _enforce_agent_scope(request, db, user)
     return user
+
+
+def _guard_key(request: Request, db: Session, user: User) -> None:
+    """Key lifetime, retirement and rate limits for an API-key request (services/key_guard)."""
+    from ..services import key_guard
+    key_guard.check_key(db, user, request)
+    route = (getattr(request, "scope", None) or {}).get("route")
+    key_guard.rate_limit(user, getattr(request, "method", "GET"), getattr(route, "path", None) or request.url.path)
 
 
 logger = logging.getLogger(__name__)
@@ -117,8 +127,12 @@ def _enforce_agent_scope(request: Request, db: Session, user: User) -> None:
                             target_workspace_id=target_ws, target_repository_id=target_repo)
     except HTTPException:
         raise
-    except Exception:  # pragma: no cover - enforcement must never take auth down
-        logger.exception("agent scope enforcement failed; failing open")
+    except Exception:  # pragma: no cover - exercised via test monkeypatch
+        # Reads fail open (enforcement must never take auth down); WRITES fail closed — an agent
+        # must not get an unchecked write because the checker broke (agent-readiness M3.3).
+        logger.exception("agent scope enforcement failed")
+        if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            raise HTTPException(status_code=503, detail="Agent permission check unavailable — retry shortly")
 
 
 def get_current_user_optional(

@@ -8,6 +8,7 @@ from .issue import Issue, Label, Milestone, Comment
 from .issue_plan import IssuePlanStep, PLAN_STEP_STATUSES
 from .progress_sink import ProgressSink, SINK_KINDS, SINK_EVENTS
 from .notification import Notification
+from .orchestration import CommandSchedule, EventOutbox, IdempotencyKey
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -166,6 +167,9 @@ __all__ = [
     "IssuePlanStep",
     "IssueFileRead",
     "Notification",
+    "EventOutbox",
+    "CommandSchedule",
+    "IdempotencyKey",
     "WorkInput",
     "ProgressSink",
     "IssueDependency",

@@ -56,6 +56,7 @@ import {
   Loader2,
   X,
   Shield,
+  Bot,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -63,11 +64,11 @@ import Link from 'next/link';
 
 const TRIGGERS = [
   { event: 'issue_created', name: 'Issue Created', icon: GitBranch, color: '#10B981',
-    fields: ['issue.title', 'issue.priority', 'issue.state', 'actor.username'] },
+    fields: ['issue.title', 'issue.priority', 'issue.state', 'actor.username', 'actor.user_type'] },
   { event: 'issue_closed', name: 'Issue Closed', icon: CheckCircle, color: '#8B5CF6',
     fields: ['issue.title', 'issue.number', 'actor.username'] },
   { event: 'issue_state_changed', name: 'Issue State Changed', icon: GitBranch, color: '#3B82F6',
-    fields: ['issue.title', 'old_state', 'new_state', 'actor.username'] },
+    fields: ['issue.title', 'old_state', 'new_state', 'actor.username', 'actor.user_type'] },
   { event: 'issue_labeled', name: 'Label Added', icon: Tag, color: '#F59E0B',
     fields: ['issue.title', 'label.name', 'actor.username'] },
   { event: 'card_moved', name: 'Card Moved', icon: Kanban, color: '#EC4899',
@@ -75,7 +76,7 @@ const TRIGGERS = [
   { event: 'file_uploaded', name: 'File Uploaded', icon: Upload, color: '#06B6D4',
     fields: ['file.name', 'file.mime_type', 'file.folder.name', 'actor.username'] },
   { event: 'comment_added', name: 'Comment Added', icon: MessageSquare, color: '#64748B',
-    fields: ['comment.body', 'issue.title', 'actor.username'] },
+    fields: ['comment.body', 'issue.title', 'actor.username', 'actor.user_type'] },
   { event: 'release_shipped', name: 'Release Shipped', icon: Package, color: '#EF4444',
     fields: ['release.name', 'release.state', 'actor.username'] },
   { event: 'milestone_closed', name: 'Milestone Closed', icon: Target, color: '#6366F1',
@@ -124,6 +125,13 @@ const ACTIONS = [
     ] },
   { type: 'send_release_notes', name: 'Send Release Notes', icon: Package,
     params: [{ key: 'channel', label: 'Slack channel (optional; defaults to workspace)', type: 'text' }] },
+  // Runs a workspace command — and the agent bound to it — with the event as input (agent-readiness M4).
+  // An event made by that command's own agent never re-runs it.
+  { type: 'run_agent', name: 'Run Agent', icon: Bot,
+    params: [
+      { key: 'command', label: 'Command (slug)', type: 'text' },
+      { key: 'input', label: 'Extra instructions (optional, supports {{variables}})', type: 'textarea' },
+    ] },
 ];
 
 interface Condition {

@@ -121,6 +121,8 @@ class AutomationEngine:
                 return {"status": "sent", "message": f"Notification: {resolved_params}"}
             elif action_type == "send_release_notes":
                 return self._action_send_release_notes(resolved_params, event_data, db)
+            elif action_type == "run_agent":
+                return self._action_run_agent(resolved_params, event_data, db)
             elif action_type == "webhook":
                 return {"status": "skipped", "message": "Webhook execution not implemented yet"}
             else:
@@ -149,6 +151,29 @@ class AutomationEngine:
         if not repo_id and issue is not None:
             repo_id = issue.repository_id
         return repo_id
+
+    def _action_run_agent(self, params: dict, event_data: dict, db) -> dict:
+        """Run a workspace command — and so the agent bound to it — with this event as its input
+        (agent-readiness M4.2). ``params.command`` is the command slug; ``params.input`` is optional
+        extra input. An event caused by that command's own agent never re-runs it (loop guard)."""
+        from ..models.command import Command
+        from . import command_dispatch
+        slug = (params.get("command") or "").strip()
+        if not slug:
+            return {"status": "error", "error": "run_agent needs a command"}
+        ws_id = command_dispatch._resolve_workspace_id(db, event_data or {})
+        if ws_id is None:
+            return {"status": "skipped", "message": "event has no workspace"}
+        cmd = (db.query(Command).filter(Command.workspace_id == ws_id, Command.slug == slug,
+                                        Command.enabled.is_(True)).first())
+        if cmd is None:
+            return {"status": "error", "error": f"no enabled command '{slug}' in this workspace"}
+        if command_dispatch.is_self_trigger(cmd, event_data):
+            return {"status": "skipped", "message": "event came from this command's own agent"}
+        inv = command_dispatch.create_invocation(
+            db, cmd, {"event": (event_data or {}).get("event_type") or "automation", "data": event_data,
+                      "input": params.get("input")}, invoked_by_id=None)
+        return {"status": "queued", "invocation_id": str(inv.id), "command": slug}
 
     def _action_change_issue_state(self, params, event_data, db):
         issue_id = event_data.get("issue", {}).get("id")
