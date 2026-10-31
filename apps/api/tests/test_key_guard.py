@@ -128,6 +128,7 @@ def test_per_tool_write_limit(keyed, db, repo, owner, make_issue, monkeypatch):
     monkeypatch.setattr(settings, "AGENT_KEY_RATE_LIMIT_RPM", 0)
     monkeypatch.setattr(settings, "AGENT_TOOL_WRITE_RPM", 2)
     issue = make_issue()
+    issue.is_locked, issue.locked_by_id = True, owner.id   # key callers report only on work they hold
     h = _key(db, owner)
     codes = [keyed.post(_progress_url(repo, issue), headers=h, json={"summary": f"step {i}"}).status_code
              for i in range(3)]

@@ -776,10 +776,20 @@ def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str 
 
 
 @mcp.tool()
+def get_issue_team(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """For a lead agent: the state of every subtask of an issue — who's on it, plan step, latest
+    progress, whether it's waiting on a person, blocked or stuck (no update for 30 min), and its PRs —
+    plus a rollup. Use it to coordinate several agents working one parent issue."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/team")
+
+
+@mcp.tool()
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or
-    {"title", "body"?, "type"?, "priority"?, "key"?}. Safe to repeat: an item whose `key` already
+    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?}. ``assignee`` (a username) routes the
+    subtask: an agent assignee reserves it — other agents won't see or claim it. Safe to repeat: an item whose `key` already
     exists, or whose title matches an open subtask, comes back under `existing` instead of being
     created again. With inherit, subtasks get the parent's spec link, release, milestone and
     labels. Sends one notification for the whole batch."""

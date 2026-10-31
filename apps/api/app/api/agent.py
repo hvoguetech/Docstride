@@ -675,6 +675,12 @@ async def claim_issue(
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
 
+    # Routed work (agent-readiness M5): a subtask assigned to another agent is reserved for it.
+    from ..services import agent_team as _agent_team
+    _reserved_for = _agent_team.reserved_for_other_agent(issue, current_user)
+    if _reserved_for:
+        raise HTTPException(status_code=409, detail=f"Issue #{issue.number} is assigned to {_reserved_for} — pick other work")
+
     # Spec readiness gate (F13): if this issue is spec-driven (has linked spec docs),
     # an agent may only claim it once EVERY linked spec is agent_ready AND locked.
     # Issues with no linked spec are not spec-gated and remain freely claimable.

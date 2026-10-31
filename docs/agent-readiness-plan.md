@@ -52,6 +52,18 @@ failure is documented as environmental).
 
 ---
 
+## M5 — several agents on one piece of work
+
+The pattern: a lead agent splits a parent issue into subtasks (routing each to a named agent), each
+agent claims one subtask and reports there, and the parent shows the whole team.
+
+| # | Work |
+|---|---|
+| 5.1 | **Team view** — `GET /issues/{n}/team` + MCP `get_issue_team` + a Team card on the parent: one lane per subtask (agent, plan step, latest progress, run state, questions both ways, PRs, built-from-older-input, stuck after 30 min without an update) and a rollup. Refreshes every 15 s. |
+| 5.2 | **Routing** — `create_subtasks` items take `assignee`; an agent assignee reserves the subtask (other agents don't see it in their ready queue and get 409 on claim); routed work comes first in the assignee's queue (`assigned_to_you`). |
+| 5.3 | **Progress gate** — agents may post progress only on issues they've claimed or are assigned to (same rule as the plan); the error names the holder. |
+| 5.4 | **Lanes** — the issue returns `agent_lanes` (latest update per agent); the Work card shows a lane per agent when several reported. |
+
 ## Order and status
 
 M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at baseline, deploy.
@@ -83,3 +95,4 @@ agent); the confined role is `customer` (`user` is a project-access role); Slack
 needs a mapped channel; `/spec` prompt wording (c5219233); planner "not configured" reason wording.
 Made environment-independent: the two "disabled without key" tests clear the key themselves; the
 builder refine test stubs the Celery dispatcher (no Redis needed).
+| 5.1–5.4 Several agents | done — team view + Team card, routed/reserved subtasks, progress gate, per-agent lanes (no migration) |

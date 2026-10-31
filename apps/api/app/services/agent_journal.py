@@ -50,16 +50,19 @@ def queue_event(db: Session, event: str, issue: Issue, actor, data: dict) -> Non
 # ── A. plan ────────────────────────────────────────────────────────────────────
 
 
-def ensure_may_write_plan(issue: Issue, user) -> None:
-    """Agents may plan only work they hold (claim lock) or are assigned to; people with repo access
-    (already checked by the route) may always."""
+def ensure_may_write_plan(issue: Issue, user, action: str = "writing its plan") -> None:
+    """Agents may plan — and report progress on — only work they hold (claim lock) or are assigned
+    to; people with repo access (already checked by the route) may always. Keeps an issue's status
+    line to the agents actually doing it when several agents share a repo (agent-readiness M5)."""
     if not acts_as_agent(user):
         return
     holds = bool(issue.is_locked and issue.locked_by_id == user.id)
     assigned = any(a.id == user.id for a in (issue.assignees or []))
     if not (holds or assigned):
-        raise HTTPException(status_code=403,
-                            detail=f"Claim issue #{issue.number} (or be assigned to it) before writing its plan")
+        holder = issue.locked_by.username if issue.is_locked and issue.locked_by else None
+        raise HTTPException(status_code=403, detail=(
+            f"Claim issue #{issue.number} (or be assigned to it) before {action}"
+            + (f" — it's claimed by {holder}; report on your own subtask instead" if holder else "")))
 
 
 def _steps(db: Session, issue: Issue) -> list[IssuePlanStep]:
@@ -191,6 +194,7 @@ def post_progress(db: Session, issue: Issue, user, *, summary: str, step=None, p
     summary = (summary or "").strip()
     if not summary:
         raise HTTPException(status_code=422, detail="summary is required")
+    ensure_may_write_plan(issue, user, "posting progress on it")
     if client_key:
         dup = (db.query(Comment)
                .filter(Comment.issue_id == issue.id, Comment.kind == "progress",
@@ -667,6 +671,15 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             issue_document_table.c.issue_id == parent.id)).fetchall()
     created, existing = [], []
     seen_keys: set = set()
+    from ..models.user import User
+    assignees: dict = {}
+    for raw in items:   # resolve every assignee first, so a bad name fails the batch before anything is created
+        name = (raw.get("assignee") or "").strip().lstrip("@")
+        if name and name not in assignees:
+            u = db.query(User).filter(User.username == name).first()
+            if u is None:
+                raise HTTPException(status_code=422, detail=f"No user '{name}' to assign a subtask to")
+            assignees[name] = u
     for raw in items:
         title = (raw.get("title") or "").strip()
         if not title:
@@ -703,6 +716,9 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             child.milestone_id = parent.milestone_id
         db.add(child)
         db.flush()
+        who = assignees.get((raw.get("assignee") or "").strip().lstrip("@"))
+        if who is not None:
+            child.assignees = [who]   # routed: an agent assignee reserves the subtask (agent_team)
         issue_graph.add_dependency(db, child.id, parent.id, type="parent", created_by=user.id)
         if inherit:
             for lab in parent.labels or []:
@@ -714,7 +730,8 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
         activity_log.record_event(db, "created", issue=child, actor=user.username, actor_id=user.id,
                                   comment=f"Subtask of #{parent.number}")
         open_by_title[norm_title(title)] = child
-        created.append({"issue_number": child.number, "title": child.title, "key": key, "id": str(child.id)})
+        created.append({"issue_number": child.number, "title": child.title, "key": key, "id": str(child.id),
+                        "assignee": who.username if who is not None else None})
     if created:
         activity_log.record_event(db, "subtasks_created", issue=parent, actor=user.username, actor_id=user.id,
                                   new_value=str(len(created)),

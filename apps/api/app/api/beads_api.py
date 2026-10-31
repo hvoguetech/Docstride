@@ -560,8 +560,15 @@ async def get_agent_queue(
     def _claimed_by_other(i) -> bool:
         return bool(i.is_locked and i.locked_by_id and i.locked_by_id != current_user.id)
 
+    # A subtask routed to another agent is reserved for it (agent-readiness M5).
+    from ..services import agent_team
+    def _reserved(i) -> bool:
+        return agent_team.reserved_for_other_agent(i, current_user) is not None
+
     if not include_claimed:
-        ready = [i for i in ready if not _claimed_by_other(i)]
+        ready = [i for i in ready if not _claimed_by_other(i) and not _reserved(i)]
+    # Work routed to the caller comes first.
+    ready.sort(key=lambda i: 0 if any(a.id == current_user.id for a in (i.assignees or [])) else 1)
     if not include_unready:
         ready = [i for i in ready if spec_ready.get(i.id, True)]
 
@@ -579,6 +586,7 @@ async def get_agent_queue(
             "position": i,
             "claimed_by_you": bool(iss.is_locked and iss.locked_by_id == current_user.id),
             "claimed_by_other": _claimed_by_other(iss),
+            "assigned_to_you": any(a.id == current_user.id for a in (iss.assignees or [])),
             "spec_ready": spec_ready.get(iss.id, True),
         }
         for i, iss in enumerate(ready)

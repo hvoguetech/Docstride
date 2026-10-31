@@ -195,6 +195,19 @@ async def answer_question(owner: str, repo: str, number: int, question_id: str, 
     return out
 
 
+# ── team: several agents on one parent (agent-readiness M5) ──────────────────────
+
+
+@router.get("/{number}/team")
+async def get_team(owner: str, repo: str, number: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user_or_api_key)):
+    """One lane per subtask — who's on it, plan step, latest progress, run state, questions, PRs, stuck —
+    plus a rollup. For the lead agent and the parent issue's Team card."""
+    _repo, issue = _issue(owner, repo, number, db, current_user)
+    from ..services import agent_team
+    return agent_team.team_view(db, issue)
+
+
 # ── D. subtasks ─────────────────────────────────────────────────────────────────
 
 
@@ -204,6 +217,9 @@ class SubtaskIn(BaseModel):
     type: Optional[str] = None
     priority: Optional[str] = None
     key: Optional[str] = Field(None, max_length=80)
+    # Route the subtask to someone (username). An agent assignee reserves it: other agents don't see
+    # it in their ready queue and can't claim it (agent-readiness M5).
+    assignee: Optional[str] = Field(None, max_length=80)
 
 
 class SubtasksIn(BaseModel):

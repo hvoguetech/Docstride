@@ -922,6 +922,8 @@ async def get_issue(
     _plan = agent_journal.plan_view(db, issue)
     resp.plan = {"version": _plan["version"], "rollup": _plan["rollup"]} if _plan["steps"] else None
     resp.agent_activity = agent_journal.agent_activity(db, issue)
+    from ..services import agent_team
+    resp.agent_lanes = agent_team.agent_lanes(db, issue)
     return resp
 
 

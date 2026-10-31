@@ -200,6 +200,8 @@ class IssueResponse(IssueBase):
     subtasks: Optional[dict] = None
     plan: Optional[dict] = None
     agent_activity: Optional[dict] = None
+    # Latest update from each agent that reported on this issue (agent-readiness M5).
+    agent_lanes: Optional[list] = None
 
     class Config:
         from_attributes = True

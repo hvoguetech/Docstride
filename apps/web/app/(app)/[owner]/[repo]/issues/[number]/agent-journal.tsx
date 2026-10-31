@@ -26,6 +26,15 @@ export interface AgentActivity {
   updated_at?: string | null;
   run_status?: string | null;
 }
+// One agent's latest update on this issue (several agents can report on one issue — agent-readiness M5).
+export interface AgentLane {
+  actor?: { username: string; type?: string } | null;
+  summary: string;
+  percent?: number | null;
+  step?: { position: number; total: number; title: string; status: string } | null;
+  updated_at?: string | null;
+  holds_claim?: boolean;
+}
 interface PlanStep { id: string; position: number; title: string; detail?: string | null; status: string; updated_at?: string | null }
 interface Plan {
   version: number;
@@ -78,9 +87,10 @@ type WorkTab = 'plan' | 'questions' | 'activity';
  * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
  * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
  */
-export function WorkCard({ owner, repo, issueNumber, activity, progress, stepComments, onChanged }: {
+export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged }: {
   owner: string; repo: string; issueNumber: number;
   activity?: AgentActivity | null;
+  lanes?: AgentLane[] | null;
   progress: JournalComment[];
   stepComments: Record<string, JournalComment[]>;
   onChanged: () => void;
@@ -110,6 +120,25 @@ export function WorkCard({ owner, repo, issueNumber, activity, progress, stepCom
             {' '}{waitingOnPerson.length} question{waitingOnPerson.length === 1 ? '' : 's'} to answer</span>
           <span className="ml-auto text-[12px] underline">Answer</span>
         </button>
+      )}
+
+      {/* One lane per agent when several reported on this issue (the status line shows the latest). */}
+      {lanes && lanes.length > 1 && (
+        <div className="space-y-1 border-b bg-muted/30 px-4 py-2">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{lanes.length} agents reporting</p>
+          {lanes.map((l) => (
+            <div key={l.actor?.username ?? l.updated_at ?? l.summary} className="flex items-center gap-2 text-[12px]">
+              <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span className="font-medium">{l.actor?.username ?? 'agent'}</span>
+              {l.holds_claim && <span className="rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">owner</span>}
+              <span className="min-w-0 truncate text-muted-foreground">
+                {l.step ? <>on <span className="text-foreground">{l.step.title}</span> (step {l.step.position}/{l.step.total})</> : l.summary}
+              </span>
+              {l.percent != null && <span className="text-muted-foreground">{l.percent}%</span>}
+              <span className="ml-auto shrink-0 text-muted-foreground">{ago(l.updated_at)}</span>
+            </div>
+          ))}
+        </div>
       )}
 
       {/* Status line */}
