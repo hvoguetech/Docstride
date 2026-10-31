@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
@@ -207,6 +207,10 @@ export default function TeamPage() {
   }
 
   const list = members ?? [];
+  // People first, then agents under their own heading (agent-readiness M6).
+  const ordered = [...list.filter((m) => m.user_type !== 'agent'), ...list.filter((m) => m.user_type === 'agent')];
+  const firstAgent = ordered.find((m) => m.user_type === 'agent')?.username;
+  const agentCount = list.filter((m) => m.user_type === 'agent').length;
   const myRole = list.find((m) => m.username === currentUser?.username)?.role;
   const canManage = myRole === 'owner' || myRole === 'admin';
 
@@ -283,13 +287,20 @@ export default function TeamPage() {
             </p>
           ) : (
             <div className="divide-y divide-border border-t border-border">
-              {list.map((m) => {
+              {ordered.map((m) => {
                 const isSelf = currentUser?.username === m.username;
                 const isAgent = m.user_type === 'agent';
                 const assignable = ROLE_META[m.role] !== undefined;
                 const busy = busyUser === m.username;
                 return (
-                  <div key={m.username} className="flex items-center gap-3 py-3">
+                  <Fragment key={m.username}>
+                  {m.username === firstAgent && (
+                    <div className="flex items-center gap-2 pt-5 pb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <Bot className="h-3.5 w-3.5" /> Agents · {agentCount}
+                      <span className="font-normal normal-case tracking-normal">— keys, expiry and last use; mint new ones in Agents &amp; skills</span>
+                    </div>
+                  )}
+                  <div className="flex items-center gap-3 py-3">
                     <div className="h-9 w-9 rounded-full bg-muted flex items-center justify-center shrink-0">
                       {isAgent ? <Bot className="h-4 w-4" /> : <Users className="h-4 w-4" />}
                     </div>
@@ -352,6 +363,7 @@ export default function TeamPage() {
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
+                  </Fragment>
                 );
               })}
             </div>

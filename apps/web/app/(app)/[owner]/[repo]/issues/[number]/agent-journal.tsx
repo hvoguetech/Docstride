@@ -87,10 +87,13 @@ type WorkTab = 'plan' | 'questions' | 'activity';
  * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
  * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
  */
-export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged }: {
+export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty }: {
   owner: string; repo: string; issueNumber: number;
   activity?: AgentActivity | null;
   lanes?: AgentLane[] | null;
+  // Parent issues coordinated through subtasks: when nobody has planned / reported / asked on the
+  // parent itself, show one line instead of an empty card (the Team card carries the work).
+  compactWhenEmpty?: boolean;
   progress: JournalComment[];
   stepComments: Record<string, JournalComment[]>;
   onChanged: () => void;
@@ -107,6 +110,19 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
   const current: WorkTab = tab ?? (waitingOnPerson.length || toAccept ? 'questions' : 'plan');
 
   const changed = () => { refetchPlan(); refetchQs(); onChanged(); };
+  const [expanded, setExpanded] = useState(false);
+  const empty = !activity && steps.length === 0 && questions.length === 0;
+  if (compactWhenEmpty && empty && !expanded && plan && qs) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border bg-card px-4 py-2 text-[13px] text-muted-foreground">
+        <Bot className="h-4 w-4" />
+        <span>No one is working on this issue directly — its subtasks are tracked in the Team card above.</span>
+        <button type="button" onClick={() => setExpanded(true)} className="ml-auto text-[12px] underline hover:text-foreground">
+          Plan or ask here
+        </button>
+      </div>
+    );
+  }
   const r = plan?.rollup;
   const pct = r && r.total ? Math.round(((r.done + r.skipped) / r.total) * 100) : 0;
 
@@ -142,22 +158,22 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
       )}
 
       {/* Status line */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-[13px]">
-        <Bot className={cn('h-4 w-4', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
+      <div className="flex min-w-0 flex-nowrap items-center gap-x-2 px-4 py-2.5 text-[13px]">
+        <Bot className={cn('h-4 w-4 shrink-0', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
         {activity ? (
           <>
-            <span className="font-medium">{activity.actor?.username ?? 'agent'}</span>
+            <span className="shrink-0 font-medium">{activity.actor?.username ?? 'agent'}</span>
             <span className="min-w-0 truncate text-muted-foreground">
               {activity.step ? <>· on <span className="text-foreground">{activity.step.title}</span> (step {activity.step.position} of {activity.step.total})</> : <>· {activity.summary}</>}
               {' '}· updated {ago(activity.updated_at)}
             </span>
-            {activity.run_status && <span className={cn('text-[12px]', RUN_TONE[activity.run_status] ?? 'text-muted-foreground')}>· run {activity.run_status}</span>}
+            {activity.run_status && <span className={cn('shrink-0 text-[12px]', RUN_TONE[activity.run_status] ?? 'text-muted-foreground')}>· run {activity.run_status}</span>}
           </>
         ) : (
           <span className="text-muted-foreground">No agent has reported progress on this yet.</span>
         )}
         {r && r.total > 0 && (
-          <span className="ml-auto flex items-center gap-2">
+          <span className="ml-auto flex shrink-0 items-center gap-2">
             <span className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
               <span className="block h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
             </span>

@@ -38,11 +38,13 @@ def _repo_ids(db: Session, ws: Workspace, user: User) -> list:
 async def list_agent_changes(slug: str, repository_id: Optional[str] = Query(None), agent: Optional[str] = Query(None),
                              kind: Optional[str] = Query(None, description="issue | document"),
                              since: Optional[datetime] = Query(None), limit: int = Query(100, le=500),
+                             include_routine: bool = Query(False, description="Also list bookkeeping events (created, plan updated…)"),
                              db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """Changes agents made in this workspace's projects, newest first, plus pending agent drafts."""
     ws = _ws(slug, db, current_user)
     out = agent_changes.list_changes(db, _repo_ids(db, ws, current_user), repository_id=repository_id,
-                                     agent=agent, kind=kind, since=since, limit=limit)
+                                     agent=agent, kind=kind, since=since, limit=limit,
+                                     include_routine=include_routine)
     out["agent_edits_as_drafts"] = bool(ws.agent_edits_as_drafts)
     return out
 
@@ -57,6 +59,15 @@ async def undo_agent_change(slug: str, event_id: str, db: Session = Depends(get_
     if ev is None or ev.repository_id not in _repo_ids(db, ws, current_user):
         raise HTTPException(status_code=404, detail="Change not found")
     return agent_changes.undo(db, event_id, current_user)
+
+
+@router.get("/live")
+async def agents_live(slug: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Agents live (agent-readiness M6): every active agent and what it's on, questions waiting on you,
+    work handed off for review, and what shipped in the last day — across the projects you can see."""
+    ws = _ws(slug, db, current_user)
+    from ..services import agent_live
+    return agent_live.live(db, _repo_ids(db, ws, current_user), current_user)
 
 
 class SettingsIn(BaseModel):

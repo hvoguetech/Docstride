@@ -491,7 +491,8 @@ export default function IssuePage() {
       const commentEvents: TimelineEvent[] = (comments || []).map((c: any) => ({
         id: c.id,
         type: 'comment',
-        user: { username: usernameForId(c.author_id), avatarUrl: null },
+        user: { username: c.author?.username ?? usernameForId(c.author_id), avatarUrl: c.author?.avatar_url ?? null },
+        actorType: c.author?.user_type === 'agent' ? 'agent' : undefined,
         body: c.body,
         attachments: c.attachments,
         kind: c.kind || 'comment',
@@ -1016,14 +1017,16 @@ export default function IssuePage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
           {/* Main content */}
           <div className="space-y-4 min-w-0">
-            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card. */}
-            <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
-              activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal} />
-
-            {/* Several agents on one parent: a lane per subtask (agent-readiness M5). */}
+            {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (
               <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} />
             )}
+
+            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card.
+                On a parent coordinated through subtasks it shrinks to one line until used. */}
+            <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+              activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
+              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} />
 
             {/* Issue files with versions, and what each PR / hand-off was built from. */}
             <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />

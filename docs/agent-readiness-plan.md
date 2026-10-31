@@ -64,6 +64,18 @@ agent claims one subtask and reports there, and the parent shows the whole team.
 | 5.3 | **Progress gate** — agents may post progress only on issues they've claimed or are assigned to (same rule as the plan); the error names the holder. |
 | 5.4 | **Lanes** — the issue returns `agent_lanes` (latest update per agent); the Work card shows a lane per agent when several reported. |
 
+## M6 — UX pass for agent work
+
+Reviewed on real screens (headless screenshots), then:
+
+| # | Work |
+|---|---|
+| 6.1 | **Author bug** — issues and comments now carry `author` (name + person/agent); the page showed "unknown" for every issue before. |
+| 6.2 | **Issue layout** — Assistant pane closed by default (persisted choice still wins) so the content column has room; on a parent the Team card comes first and an empty Work card shrinks to one line; Work card status line stays on one line; the "Latest changes" banner no longer repeats plan / question / run events. |
+| 6.3 | **Agents live** (`/workspaces/{slug}/agents-live`, nav) — questions waiting on you with one-click answers, a card per active agent (state, issue, step, progress, latest update, PRs, key expiry), work handed off for review, what shipped in the last day; refreshes every 15 s. API: `GET /workspaces/{slug}/agent-changes/live`. |
+| 6.4 | **Agent changes** — routine events (created, plan updates, runs…) hidden unless asked, filter by agent, grouped by issue / document, undoable changes highlighted. |
+| 6.5 | **Team page** — agents listed in their own section under the people. |
+
 ## Order and status
 
 M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at baseline, deploy.
@@ -96,3 +108,4 @@ needs a mapped channel; `/spec` prompt wording (c5219233); planner "not configur
 Made environment-independent: the two "disabled without key" tests clear the key themselves; the
 builder refine test stubs the Celery dispatcher (no Redis needed).
 | 5.1–5.4 Several agents | done — team view + Team card, routed/reserved subtasks, progress gate, per-agent lanes (no migration) |
+| 6.1–6.5 UX pass | done — author fix, issue layout, Agents live, Agent changes cleanup, agents section on Team |

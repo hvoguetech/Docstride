@@ -22,6 +22,10 @@ from ..models.issue_event import IssueEvent
 from . import activity_log
 
 AGENT_ACTOR_TYPES = ("agent", "api_key")
+# Bookkeeping events that are shown elsewhere (Work card, Team card) — hidden from the feed unless asked.
+ROUTINE_EVENTS = ("created", "plan_updated", "plan_step_updated", "question_asked", "question_answered",
+                  "question_resolved", "question_follow_up", "run_started", "run_completed", "subtasks_created",
+                  "claim_released", "claimed", "file_uploaded", "pr_linked", "commit_linked")
 _NONE = "(none)"
 
 
@@ -148,20 +152,21 @@ def ensure_may_publish(db: Session, document, repository, user) -> None:
 # ── feed ────────────────────────────────────────────────────────────────────────
 
 
-def _event_item(ev: IssueEvent, issue_number, repo) -> dict:
+def _event_item(ev: IssueEvent, issue_number, repo, issue_title=None) -> dict:
     p = ev.payload or {}
     owner, repo_name = repo or (None, None)
     return {"kind": "issue_change", "id": str(ev.id), "event_type": ev.event_type,
             "actor": ev.actor_name, "actor_type": ev.actor_type,
             "run_id": str(ev.run_id) if ev.run_id else None,
-            "owner": owner, "repository": repo_name, "issue_number": issue_number,
+            "owner": owner, "repository": repo_name, "issue_number": issue_number, "issue_title": issue_title,
             "old_value": p.get("old_value"), "new_value": p.get("new_value"), "comment": p.get("comment"),
             "at": _iso(ev.created_at), "undoable": undoable(ev),
             "undone_at": _iso(ev.undone_at)}
 
 
 def list_changes(db: Session, repo_ids: list, *, repository_id=None, agent: Optional[str] = None,
-                 kind: Optional[str] = None, since: Optional[datetime] = None, limit: int = 100) -> dict:
+                 kind: Optional[str] = None, since: Optional[datetime] = None, limit: int = 100,
+                 include_routine: bool = False) -> dict:
     """Agent-made changes across the given repos, newest first."""
     from ..models.document import Document, DocumentRevision
     from ..models.repository import Repository
@@ -176,15 +181,17 @@ def list_changes(db: Session, repo_ids: list, *, repository_id=None, agent: Opti
              .join(User, User.id == Repository.owner_id).filter(Repository.id.in_(repo_ids)).all()}
 
     if kind in (None, "", "issue"):
-        q = (db.query(IssueEvent, Issue.number)
+        q = (db.query(IssueEvent, Issue.number, Issue.title)
              .outerjoin(Issue, Issue.id == IssueEvent.issue_id)
              .filter(IssueEvent.repository_id.in_(repo_ids), IssueEvent.actor_type.in_(AGENT_ACTOR_TYPES)))
+        if not include_routine:
+            q = q.filter(IssueEvent.event_type.notin_(ROUTINE_EVENTS))
         if agent:
             q = q.filter(IssueEvent.actor_name == agent)
         if since is not None:
             q = q.filter(IssueEvent.created_at >= since)
-        for ev, number in q.order_by(IssueEvent.created_at.desc()).limit(limit).all():
-            items.append(_event_item(ev, number, names.get(ev.repository_id)))
+        for ev, number, title in q.order_by(IssueEvent.created_at.desc()).limit(limit).all():
+            items.append(_event_item(ev, number, names.get(ev.repository_id), title))
 
     pending: list[dict] = []
     if kind in (None, "", "document"):
@@ -210,4 +217,7 @@ def list_changes(db: Session, repo_ids: list, *, repository_id=None, agent: Opti
                 if is_draft:
                     pending.append(item)
     items.sort(key=lambda x: x["at"] or "", reverse=True)
-    return {"items": items[:limit], "pending_drafts": pending}
+    agents_seen = sorted({n for (n,) in db.query(IssueEvent.actor_name)
+                          .filter(IssueEvent.repository_id.in_(repo_ids), IssueEvent.actor_type.in_(AGENT_ACTOR_TYPES),
+                                  IssueEvent.actor_name.isnot(None)).distinct().all()})
+    return {"items": items[:limit], "pending_drafts": pending, "agents": agents_seen}

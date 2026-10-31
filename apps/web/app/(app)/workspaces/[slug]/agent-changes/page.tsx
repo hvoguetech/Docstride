@@ -26,6 +26,7 @@ interface Change {
   owner?: string | null;
   repository: string | null;
   issue_number?: number | null;
+  issue_title?: string | null;
   old_value?: string | null;
   new_value?: string | null;
   comment?: string | null;
@@ -38,7 +39,7 @@ interface Change {
   undone_at?: string | null;
 }
 
-interface Feed { items: Change[]; pending_drafts: Change[]; agent_edits_as_drafts: boolean }
+interface Feed { items: Change[]; pending_drafts: Change[]; agent_edits_as_drafts: boolean; agents?: string[] }
 
 const KINDS: { key: string; label: string }[] = [
   { key: '', label: 'All' },
@@ -55,9 +56,40 @@ function clip(v?: string | null) {
   return v.length > 80 ? `${v.slice(0, 80)}…` : v;
 }
 
+interface Group { key: string; label: string; href: string | null; items: Change[] }
+
+// One group per issue / document, in order of each target's most recent change.
+function groupByTarget(items: Change[]): Group[] {
+  const groups: Group[] = [];
+  const byKey = new Map<string, Group>();
+  for (const c of items) {
+    const isIssue = c.kind === 'issue_change';
+    const key = isIssue ? `i:${c.repository}#${c.issue_number}` : `d:${c.document_id}`;
+    let g = byKey.get(key);
+    if (!g) {
+      g = {
+        key,
+        label: isIssue
+          ? `${c.repository ?? ''} #${c.issue_number ?? '?'}${c.issue_title ? ` · ${c.issue_title}` : ''}`
+          : `Document · ${c.title ?? ''}`,
+        href: isIssue
+          ? (c.owner && c.repository && c.issue_number != null ? `/${c.owner}/${c.repository}/issues/${c.issue_number}` : null)
+          : null,
+        items: [],
+      };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    g.items.push(c);
+  }
+  return groups;
+}
+
 export default function AgentChangesPage() {
   const { slug } = useParams<{ slug: string }>();
   const [kind, setKind] = useState('');
+  const [agent, setAgent] = useState('');
+  const [routine, setRoutine] = useState(false);
   const [feed, setFeed] = useState<Feed | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,9 +99,13 @@ export default function AgentChangesPage() {
     if (!slug) return;
     setLoading(true);
     try {
-      setFeed(await apiFetch<Feed>(`${base}${kind ? `?kind=${kind}` : ''}`));
+      const qs = new URLSearchParams();
+      if (kind) qs.set('kind', kind);
+      if (agent) qs.set('agent', agent);
+      if (routine) qs.set('include_routine', 'true');
+      setFeed(await apiFetch<Feed>(`${base}${qs.toString() ? `?${qs}` : ''}`));
     } catch { setFeed(null); } finally { setLoading(false); }
-  }, [base, slug, kind]);
+  }, [base, slug, kind, agent, routine]);
   useEffect(() => { load(); }, [load]);
 
   const undo = async (c: Change) => {
@@ -145,6 +181,15 @@ export default function AgentChangesPage() {
             {k.label}
           </button>
         ))}
+        <select value={agent} onChange={(e) => setAgent(e.target.value)}
+          className="ml-2 h-7 rounded-full border bg-background px-2 text-xs">
+          <option value="">All agents</option>
+          {(feed?.agents ?? []).map((a) => <option key={a} value={a}>{a}</option>)}
+        </select>
+        <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+          <input type="checkbox" checked={routine} onChange={(e) => setRoutine(e.target.checked)} />
+          Show routine events (created, plan updates, runs)
+        </label>
       </div>
 
       {loading ? (
@@ -152,13 +197,23 @@ export default function AgentChangesPage() {
           <Loader2 className="h-4 w-4 animate-spin" /> Loading…
         </div>
       ) : !feed || feed.items.length === 0 ? (
-        <p className="py-12 text-center text-sm text-muted-foreground">No agent changes yet.</p>
+        <p className="py-12 text-center text-sm text-muted-foreground">
+          {routine ? 'No agent changes yet.' : 'No changes beyond routine updates (created, plan updates, runs). Tick “Show routine events” to see those.'}
+        </p>
       ) : (
-        <div className="space-y-2">
-          {feed.items.map((c) => {
+        <div className="space-y-3">
+          {groupByTarget(feed.items).map((g) => (
+          <div key={g.key} className="overflow-hidden rounded-lg border">
+            <div className="flex items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs">
+              {g.href ? <Link href={g.href} className="font-medium hover:underline">{g.label}</Link> : <span className="font-medium">{g.label}</span>}
+              <span className="text-muted-foreground">· {g.items.length} change{g.items.length === 1 ? '' : 's'}</span>
+              {g.items.some((x) => x.undoable) && <span className="ml-auto rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">can undo</span>}
+            </div>
+            <div className="divide-y">
+          {g.items.map((c) => {
             const href = issueHref(c);
             return (
-              <div key={`${c.kind}-${c.id}`} className={`rounded-lg border p-3 text-sm ${c.undone_at ? 'opacity-60' : ''}`}>
+              <div key={`${c.kind}-${c.id}`} className={`p-3 text-sm ${c.undone_at ? 'opacity-60' : ''} ${c.undoable ? 'bg-indigo-50/30 dark:bg-indigo-950/10' : ''}`}>
                 <div className="flex flex-wrap items-center gap-2">
                   {c.kind === 'issue_change' ? (
                     <CircleDot className="h-4 w-4 shrink-0 text-muted-foreground" />
@@ -203,6 +258,9 @@ export default function AgentChangesPage() {
               </div>
             );
           })}
+            </div>
+          </div>
+          ))}
         </div>
       )}
     </div>
