@@ -174,6 +174,7 @@ from .api.attachments import router as attachments_router
 from .api.agent_journal import router as agent_journal_router
 from .api.issue_files import router as issue_files_router
 from .api.agent_changes import router as agent_changes_router
+from .api.issue_next import router as issue_next_router
 from .api.progress_sinks import router as progress_sinks_router
 from .api.notes import router as notes_router
 from .api.gates import router as gates_router
@@ -245,6 +246,7 @@ app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{ow
 app.include_router(agent_journal_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["agent-journal"])
 app.include_router(issue_files_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-files"])
 app.include_router(agent_changes_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-changes", tags=["agent-changes"])
+app.include_router(issue_next_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-next"])
 app.include_router(progress_sinks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/progress-sinks", tags=["progress-sinks"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])

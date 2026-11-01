@@ -87,13 +87,16 @@ type WorkTab = 'plan' | 'questions' | 'activity';
  * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
  * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
  */
-export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty }: {
+export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty, headerless }: {
   owner: string; repo: string; issueNumber: number;
   activity?: AgentActivity | null;
   lanes?: AgentLane[] | null;
   // Parent issues coordinated through subtasks: when nobody has planned / reported / asked on the
   // parent itself, show one line instead of an empty card (the Team card carries the work).
   compactWhenEmpty?: boolean;
+  // The redesigned page shows whose turn it is in its own Next-up ledger: hide this card's banner
+  // and status line and keep the plan / questions / activity tabs.
+  headerless?: boolean;
   progress: JournalComment[];
   stepComments: Record<string, JournalComment[]>;
   onChanged: () => void;
@@ -128,7 +131,7 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
 
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
-      {waitingOnPerson.length > 0 && (
+      {!headerless && waitingOnPerson.length > 0 && (
         <button type="button" onClick={() => setTab('questions')}
           className="flex w-full items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-[13px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <HelpCircle className="h-4 w-4 shrink-0" />
@@ -158,7 +161,7 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
       )}
 
       {/* Status line */}
-      <div className="flex min-w-0 flex-nowrap items-center gap-x-2 px-4 py-2.5 text-[13px]">
+      {!headerless && <div className="flex min-w-0 flex-nowrap items-center gap-x-2 px-4 py-2.5 text-[13px]">
         <Bot className={cn('h-4 w-4 shrink-0', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
         {activity ? (
           <>
@@ -180,7 +183,7 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
             <span className="text-[12px] text-muted-foreground">{r.done}/{r.total}</span>
           </span>
         )}
-      </div>
+      </div>}
 
       {/* Tabs */}
       <div className="flex gap-1 border-y bg-muted/30 px-3">

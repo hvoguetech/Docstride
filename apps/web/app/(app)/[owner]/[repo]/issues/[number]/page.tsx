@@ -970,6 +970,10 @@ export default function IssuePage() {
 
           {/* Meta line */}
           <div className="flex items-center gap-3 flex-wrap">
+            {/* The redesigned page (docs/issue-details-redesign.md) lives beside this one for comparison. */}
+            <Link href={`/${owner}/${repo}/issues/${issueNumber}/v2`} className="order-last ml-auto text-[12px] text-muted-foreground underline hover:text-foreground">
+              Try the new issue page
+            </Link>
             <IssueTypeBadge type={issue?.type} className="px-2 py-1 text-xs" />
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${

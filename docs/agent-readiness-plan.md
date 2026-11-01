@@ -76,6 +76,13 @@ Reviewed on real screens (headless screenshots), then:
 | 6.4 | **Agent changes** — routine events (created, plan updates, runs…) hidden unless asked, filter by agent, grouped by issue / document, undoable changes highlighted. |
 | 6.5 | **Team page** — agents listed in their own section under the people. |
 
+## M7 — Issue Details, redesigned
+
+See `docs/issue-details-redesign.md`: the page answers *who is on the hook, for what, and what unblocks
+the next person* from a server-side derivation (`GET /issues/{n}/next`, MCP `get_issue_next`) — stage
+rail with owner, the "you first" ledger with inline actions, the definition of done, people and agents
+kept apart. Built as `/issues/{n}/v2` beside the classic page.
+
 ## Order and status
 
 M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at baseline, deploy.
@@ -109,3 +116,4 @@ Made environment-independent: the two "disabled without key" tests clear the key
 builder refine test stubs the Celery dispatcher (no Redis needed).
 | 5.1–5.4 Several agents | done — team view + Team card, routed/reserved subtasks, progress gate, per-agent lanes (no migration) |
 | 6.1–6.5 UX pass | done — author fix, issue layout, Agents live, Agent changes cleanup, agents section on Team |
+| 7 Issue Details v2 | done 2026-11-01 — derived stage / ledger / done gate / people + route, nudge, send-back, unblock actions; new page beside the classic one (not yet the default) |

@@ -776,6 +776,16 @@ def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str 
 
 
 @mcp.tool()
+def get_issue_next(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Whose turn it is on an issue and for what — the same derived view people see: the stage (Spec →
+    Ready → Routed → Building → Waiting → Hand-off → Done), a to-do ledger where every line is tagged
+    with its owner (you / a person / an agent / nobody), what must be true before it can close, and
+    who is accountable. Check it to know whether the next move is yours."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/next")
+
+
+@mcp.tool()
 def get_issue_team(issue_number: int, owner: str = "", repo: str = "") -> Any:
     """For a lead agent: the state of every subtask of an issue — who's on it, plan step, latest
     progress, whether it's waiting on a person, blocked or stuck (no update for 30 min), and its PRs —

@@ -1,0 +1,78 @@
+"""Issue Details, derived (docs/issue-details-redesign.md). Mounted at /repos/{owner}/{repo}/issues.
+
+``GET /{n}/next`` is what the new issue page (and agents, via ``get_issue_next``) read: the stage,
+the owner-tagged to-do ledger, the close gate and the people. The actions a person takes from the
+ledger that don't already have a route live here too: route to an agent, nudge, send back, unblock.
+(Answer / pick up / release / close reuse the questions, lock, unlock and update routes.)"""
+
+from typing import Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
+from ..models.user import User
+from ..services import issue_next
+
+router = APIRouter()
+
+
+def _issue(owner: str, repo: str, number: int, db: Session, user: User):
+    from .issues import _get_issue_or_404
+    return _get_issue_or_404(owner, repo, number, db, user)
+
+
+@router.get("/{number}/next")
+async def get_next(owner: str, repo: str, number: int, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user_or_api_key)):
+    """Whose turn it is, for what, and what unblocks the next person — derived, nothing hand-maintained."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
+class RouteIn(BaseModel):
+    agent: Optional[str] = Field(None, max_length=80, description="agent username; null to un-route")
+
+
+class SendBackIn(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=4000)
+
+
+@router.post("/{number}/next/route")
+async def route_issue(owner: str, repo: str, number: int, data: RouteIn, db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user)):
+    """Route the issue to an agent (it's reserved for that agent) — or un-route it."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    issue_next.route(db, issue, repository, current_user, data.agent)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
+@router.post("/{number}/next/nudge")
+async def nudge_agent(owner: str, repo: str, number: int, db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user)):
+    """Ask the holding agent for a status update."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    issue_next.nudge(db, repository, issue, current_user)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
+@router.post("/{number}/next/send-back")
+async def send_back(owner: str, repo: str, number: int, data: SendBackIn, db: Session = Depends(get_db),
+                    current_user: User = Depends(get_current_user)):
+    """Return a hand-off to the agent with what needs to change."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    out = issue_next.send_back(db, repository, issue, current_user, data.reason)
+    from .agent_journal import _status_event
+    await _status_event(issue, "dev_done", "in_progress", current_user, repository)
+    out.pop("old_status", None)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
+@router.post("/{number}/next/unblock")
+async def unblock(owner: str, repo: str, number: int, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    issue_next.unblock(db, issue, current_user)
+    return issue_next.next_view(db, issue, repository, current_user)
