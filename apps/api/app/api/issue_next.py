@@ -36,6 +36,10 @@ class RouteIn(BaseModel):
     agent: Optional[str] = Field(None, max_length=80, description="agent username; null to un-route")
 
 
+class HandToIn(BaseModel):
+    username: Optional[str] = Field(None, max_length=80, description="a person or an agent; null to un-route")
+
+
 class SendBackIn(BaseModel):
     reason: str = Field(..., min_length=1, max_length=4000)
 
@@ -46,6 +50,15 @@ async def route_issue(owner: str, repo: str, number: int, data: RouteIn, db: Ses
     """Route the issue to an agent (it's reserved for that agent) — or un-route it."""
     repository, issue = _issue(owner, repo, number, db, current_user)
     issue_next.route(db, issue, repository, current_user, data.agent)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
+@router.post("/{number}/next/hand-to")
+async def hand_to(owner: str, repo: str, number: int, data: HandToIn, db: Session = Depends(get_db),
+                  current_user: User = Depends(get_current_user)):
+    """Hand the issue to someone: an agent (routed, reserved for it) or a person (accountable)."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    issue_next.hand_to(db, issue, repository, current_user, data.username)
     return issue_next.next_view(db, issue, repository, current_user)
 
 

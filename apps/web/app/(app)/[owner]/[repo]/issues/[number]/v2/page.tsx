@@ -34,6 +34,7 @@ import { DonePanel } from './done-panel';
 import { WhoPanel } from './who-panel';
 import { PropertiesPanel } from './properties-panel';
 import { Conversation } from './conversation';
+import { SplitDialog } from './split-dialog';
 import { ago, type Issue, type NextView } from './types';
 
 const PRIORITY_TONE: Record<string, string> = {
@@ -173,14 +174,21 @@ export default function IssueDetailsV2() {
         </div>
       </header>
 
-      <NextUp owner={owner} repo={repo} next={next} onChanged={refresh} />
+      <NextUp owner={owner} repo={repo} next={next} onChanged={refresh}
+        extra={!closed && (
+          <SplitDialog owner={owner} repo={repo} issueNumber={issueNumber} onCreated={refresh}
+            targets={{ people: next.people.people, agents: next.people.routable_agents }} />
+        )} />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         {/* Main */}
         <div className="min-w-0 space-y-5">
           {!closed && <DonePanel done={next.done} stage={next.stage.key} />}
 
-          {isParent && <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} />}
+          {isParent && (
+            <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={refresh}
+              targets={{ people: next.people.people, agents: next.people.routable_agents }} />
+          )}
 
           <WorkCard key={`work-${tick}`} owner={owner} repo={repo} issueNumber={issueNumber}
             activity={issue.agent_activity} lanes={issue.agent_lanes ?? []} progress={progressItems} stepComments={stepComments}

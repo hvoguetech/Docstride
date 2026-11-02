@@ -85,6 +85,34 @@ def routable_agents(db: Session, repository) -> list[dict]:
     return [a for a in out if not a["repo_scoped"]]
 
 
+def people_with_access(db: Session, repository) -> list[dict]:
+    """People an issue can be handed to: the repo owner, the workspace's team, and repo-confined
+    members (the same sourcing as the assignee picker), people only."""
+    from sqlalchemy import or_
+    from ..models.repository import RepositoryMember
+    from ..models.user import User
+    from ..models.workspace import Workspace
+    from ..rbac.enforcer import get_workspace_members
+    user_ids = {repository.owner_id}
+    usernames: set = set()
+    if repository.workspace_id:
+        ws = db.get(Workspace, repository.workspace_id)
+        if ws is not None:
+            if ws.owner_id:
+                user_ids.add(ws.owner_id)
+            try:
+                usernames.update(m["username"] for m in get_workspace_members(ws.slug) if m.get("username"))
+            except Exception:  # pragma: no cover - RBAC store unavailable → owner + confined members only
+                pass
+    user_ids.update(uid for (uid,) in db.query(RepositoryMember.user_id).filter(RepositoryMember.repository_id == repository.id))
+    conds = [User.id.in_(user_ids)]
+    if usernames:
+        conds.append(User.username.in_(usernames))
+    users = db.query(User).filter(or_(*conds)).order_by(User.username).all()
+    return [{"id": str(u.id), "username": u.username, "avatar_url": u.avatar_url}
+            for u in users if not is_agent_account(u)]
+
+
 # ── done gate ──────────────────────────────────────────────────────────────────────
 
 
@@ -206,7 +234,9 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         elif lane_states <= {"closed", "dev_done"}:
             stage, stage_owner = "handoff", person
         elif "assigned" in lane_states:
-            stage, stage_owner = "routed", None
+            routed = [l for l in lanes if l["state"] == "assigned"]
+            stage = "routed"
+            stage_owner = _agent_user(db, routed[0]["agent"]) if len(routed) == 1 else _many_agents(len(routed))
         else:
             stage, stage_owner = "ready", None
     elif issue.status == "dev_done":
@@ -322,6 +352,7 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
                        "key_expires_in_days": _days(agent.api_key_expires_at, now)} if agent is not None else None),
             "holder": _ref(holder),
             "routable_agents": routable_agents(db, repository),
+            "people": people_with_access(db, repository),
         },
         "spec": spec,
         "activity": activity,
@@ -395,6 +426,31 @@ def route(db: Session, issue: Issue, repository, user, agent_username: Optional[
     activity_log.record_event(db, "routed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=", ".join(before) or "(none)", new_value=target.username if target else "(none)",
                               comment=f"Routed to {target.username}" if target else "Un-routed")
+    db.commit()
+
+
+def hand_to(db: Session, issue: Issue, repository, user, username: Optional[str]) -> None:
+    """One control for "who gets this": an agent → route it (reserved for that agent); a person →
+    they become the accountable person and any agent routing is cleared; None → un-route."""
+    from fastapi import HTTPException
+    from ..core.actors import require_human
+    from ..models.user import User
+    from . import activity_log
+    require_human(user, "Only a person can hand work to someone")
+    if not username:
+        return route(db, issue, repository, user, None)
+    target = db.query(User).filter(User.username == username.lstrip("@")).first()
+    if target is None:
+        raise HTTPException(status_code=422, detail=f"No user named '{username}'")
+    if is_agent_account(target):
+        return route(db, issue, repository, user, target.username)
+    if target.username not in {p["username"] for p in people_with_access(db, repository)}:
+        raise HTTPException(status_code=422, detail=f"{target.username} doesn't have access to this project")
+    before = [a.username for a in (issue.assignees or [])]
+    issue.assignees = [target]
+    activity_log.record_event(db, "assigned", issue=issue, actor=user.username, actor_id=user.id,
+                              old_value=", ".join(before) or "(none)", new_value=target.username,
+                              comment=f"Handed to {target.username}")
     db.commit()
 
 

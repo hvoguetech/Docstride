@@ -54,9 +54,18 @@ per subtask ("agent-web is waiting on you — #21 → Open #21"). A parent is ne
 | agent | routed, waiting to claim | Route elsewhere |
 | nobody | nobody has picked this up | **Pick up**, **Route to agent** |
 
-Routes: `POST …/next/route {agent}` · `…/next/nudge` · `…/next/send-back {reason}` ·
-`…/next/unblock`; answer / pick up / release / close reuse the questions, lock, unlock and update
-routes.
+Routes: `POST …/next/route {agent}` · `…/next/hand-to {username}` · `…/next/nudge` ·
+`…/next/send-back {reason}` · `…/next/unblock`; answer / pick up / release / close reuse the
+questions, lock, unlock and update routes.
+
+### Handing work out
+
+One control, **Hand to…**, everywhere a task is shown: on the Who panel, on each Team lane and on
+each per-subtask ledger line. It lists the workspace's agents and the people with access to the
+project (`people.routable_agents` / `people.people` on `/next`). Choosing an agent routes the issue
+(reserved for that agent); choosing a person makes them accountable and clears any agent routing.
+**Split into subtasks** (in the Next-up header) lets a person do what a lead agent does with
+`create_subtasks`: one row per subtask, each with a title and who gets it.
 
 ## 2. The page
 
@@ -95,6 +104,6 @@ main                                        │ side
 ## 4. Status
 
 Built 2026-11-01: endpoint + actions + MCP tool (tests: `tests/test_issue_next.py`), the v2 page and
-its parts (`issues/[number]/v2/`), links both ways. Not yet: making v2 the default route (after
+its parts (`issues/[number]/v2/`), links both ways. 2026-11-02: Hand to… + Split into subtasks. Not yet: making v2 the default route (after
 comparing), keyboard shortcuts for the ledger actions, and a compact mode for the Team card on
 very large parents.

@@ -6,13 +6,14 @@
  * and their order come from GET /issues/{n}/next; this component just renders and wires actions.
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, FileText, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ago, type LedgerAction, type LedgerItem, type NextView, type Owner } from './types';
+import { HandTo } from './hand-to';
 
 function OwnerTag({ owner }: { owner: Owner }) {
   if (owner.kind === 'you') {
@@ -42,8 +43,10 @@ const KIND_ICON: Record<string, JSX.Element> = {
   done: <CheckCircle2 className="h-4 w-4 text-emerald-600" />,
 };
 
-export function NextUp({ owner, repo, next, onChanged }: {
+export function NextUp({ owner, repo, next, onChanged, extra }: {
   owner: string; repo: string; next: NextView; onChanged: () => void;
+  // Page-level controls that belong with the ledger (e.g. "Split into subtasks").
+  extra?: ReactNode;
 }) {
   const base = `/repos/${owner}/${repo}/issues/${next.issue_number}`;
   const [busy, setBusy] = useState<string | null>(null);
@@ -99,15 +102,15 @@ export function NextUp({ owner, repo, next, onChanged }: {
   const route = () => run('route', () => apiFetch(`${base}/next/route`, { method: 'POST', body: JSON.stringify({ agent: routeTo || null }) }),
     routeTo ? `Routed to ${routeTo}` : 'Un-routed').then(() => { setRouting(false); setRouteTo(''); });
 
-  if (next.ledger.length === 0) return null;
-
   return (
     <section className="overflow-hidden rounded-xl border bg-card">
-      <div className="flex items-center gap-2 border-b px-4 py-2">
+      <div className="flex items-center gap-2 px-4 py-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Next up</span>
         <span className="text-[12px] text-muted-foreground">· who’s on the hook, and for what</span>
+        {extra && <span className="ml-auto">{extra}</span>}
       </div>
-      <ul className="divide-y">
+      {next.ledger.length === 0 && <p className="border-t px-4 py-3 text-[13px] text-muted-foreground">Nothing is waiting on anyone.</p>}
+      <ul className="divide-y border-t">
         {next.ledger.map((item, idx) => {
           const mine = item.owner.kind === 'you';
           return (
@@ -157,7 +160,16 @@ export function NextUp({ owner, repo, next, onChanged }: {
                           ));
                         }
                         if (a.key === 'open_issue') {
-                          return <Link key={k + a.number} href={`/${owner}/${repo}/issues/${a.number}/v2`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>;
+                          return (
+                            <span key={k + a.number} className="inline-flex items-center gap-1.5">
+                              <Link href={`/${owner}/${repo}/issues/${a.number}/v2`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
+                              {item.kind.startsWith('child_') && (
+                                <HandTo owner={owner} repo={repo} issueNumber={a.number!} onChanged={onChanged}
+                                  targets={{ people: next.people.people, agents: next.people.routable_agents }}
+                                  current={{ agent: item.owner.kind === 'agent' ? item.owner.username : null }} />
+                              )}
+                            </span>
+                          );
                         }
                         const primary = a.key === 'close' || a.key === 'pick_up';
                         return (

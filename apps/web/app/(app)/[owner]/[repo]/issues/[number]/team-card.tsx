@@ -10,6 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, GitPullRequest, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
+import { HandTo, type HandoffTargets } from './v2/hand-to';
 
 interface Lane {
   issue_number: number;
@@ -52,7 +53,11 @@ function ago(iso?: string | null) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 
-export function TeamCard({ owner, repo, issueNumber }: { owner: string; repo: string; issueNumber: number }) {
+export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
+  owner: string; repo: string; issueNumber: number;
+  // When given (the redesigned page), each lane gets a "Hand to…" control.
+  targets?: HandoffTargets; onChanged?: () => void;
+}) {
   const [team, setTeam] = useState<Team | null>(null);
   const load = useCallback(async () => {
     try { setTeam(await apiFetch<Team>(`/repos/${owner}/${repo}/issues/${issueNumber}/team`)); } catch { /* keep last */ }
@@ -99,10 +104,15 @@ export function TeamCard({ owner, repo, issueNumber }: { owner: string; repo: st
                   #{l.issue_number} {l.title}
                 </Link>
                 <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${st.tone}`}>{st.icon}{st.label}</span>
-                <span className="ml-auto inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+                <span className="ml-auto inline-flex items-center gap-2 text-[12px] text-muted-foreground">
                   {l.agent ? (
                     <>{l.agent.type === 'agent' ? <Bot className="h-3.5 w-3.5" /> : <User className="h-3.5 w-3.5" />}{l.agent.username}</>
                   ) : 'no one yet'}
+                  {targets && !['closed', 'dev_done'].includes(l.state) && (
+                    <HandTo owner={owner} repo={repo} issueNumber={l.issue_number} targets={targets}
+                      current={{ agent: l.agent?.type === 'agent' ? l.agent.username : null, person: l.agent?.type === 'human' ? l.agent.username : null }}
+                      onChanged={() => { load(); onChanged?.(); }} placeholder={l.agent ? 'Hand to…' : 'Hand to…'} />
+                  )}
                 </span>
               </div>
               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted-foreground">

@@ -13,7 +13,7 @@ export function StageRail({ stage }: { stage: NextView['stage'] }) {
   const ownerText =
     owner.kind === 'you' ? 'your turn'
       : owner.kind === 'person' ? `${owner.username}'s turn`
-        : owner.kind === 'agent' ? `${owner.username} (agent)`
+        : owner.kind === 'agent' ? (owner.username?.endsWith(' agents') ? owner.username : `${owner.username} (agent)`)
           : stage.key === 'done' ? '' : 'nobody yet';
   return (
     <ol className="flex items-start gap-0">

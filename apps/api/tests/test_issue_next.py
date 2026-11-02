@@ -165,3 +165,23 @@ def test_parent_stage_and_ledger_come_from_subtasks(client, db, ws_repo, support
     n = _next(client, ws_repo, parent)
     assert n["stage"]["key"] == "handoff" and n["ledger"][0]["kind"] == "child_review"
     assert any(l["kind"] == "review" and l["actions"][0]["key"] == "close" for l in n["ledger"])
+
+
+def test_hand_to_person_or_agent(client, db, ws_repo, make_issue, ws_agent, owner, make_user):
+    from app.models.repository import RepositoryMember
+    bob = make_user(user_type="human")
+    db.add(RepositoryMember(repository_id=ws_repo.id, user_id=bob.id))
+    db.flush()
+    issue = make_issue()
+    url = f"{_base(ws_repo, issue)}/next/hand-to"
+    n = client.post(url, json={"username": ws_agent.username}).json()
+    assert n["stage"]["key"] == "routed" and n["people"]["agent"]["username"] == ws_agent.username
+    assert bob.username in {p["username"] for p in n["people"]["people"]}
+
+    n = client.post(url, json={"username": bob.username}).json()          # a person: accountable, agent cleared
+    assert n["people"]["accountable"]["username"] == bob.username and n["people"]["agent"] is None
+    assert n["stage"]["key"] == "ready"
+
+    outsider = make_user(user_type="human")
+    assert client.post(url, json={"username": outsider.username}).status_code == 422
+    assert client.post(url, json={"username": "nobody-here"}).status_code == 422

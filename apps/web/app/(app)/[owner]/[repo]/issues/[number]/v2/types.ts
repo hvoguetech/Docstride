@@ -40,6 +40,7 @@ export interface NextView {
     agent: (UserRef & { claimed: boolean; claimed_at: string | null; key_expires_in_days: number | null }) | null;
     holder: UserRef | null;
     routable_agents: { username: string; display_name: string; role: string | null }[];
+    people: { id: string; username: string; avatar_url?: string | null }[];
   };
   spec: { linked: { id: string; title: string; readiness: string; locked: boolean }[]; ready: boolean; not_ready: string[] };
   activity: any;
