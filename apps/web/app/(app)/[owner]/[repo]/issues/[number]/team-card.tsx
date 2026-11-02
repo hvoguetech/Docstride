@@ -10,7 +10,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, GitPullRequest, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
-import { HandTo, type HandoffTargets } from './v2/hand-to';
+import { HandTo, type HandoffTargets } from './hand-to';
 
 interface Lane {
   issue_number: number;

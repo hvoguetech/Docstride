@@ -162,7 +162,7 @@ export function NextUp({ owner, repo, next, onChanged, extra }: {
                         if (a.key === 'open_issue') {
                           return (
                             <span key={k + a.number} className="inline-flex items-center gap-1.5">
-                              <Link href={`/${owner}/${repo}/issues/${a.number}/v2`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
+                              <Link href={`/${owner}/${repo}/issues/${a.number}`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
                               {item.kind.startsWith('child_') && (
                                 <HandTo owner={owner} repo={repo} issueNumber={a.number!} onChanged={onChanged}
                                   targets={{ people: next.people.people, agents: next.people.routable_agents }}
