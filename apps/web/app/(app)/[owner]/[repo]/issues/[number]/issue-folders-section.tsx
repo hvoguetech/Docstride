@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
+import { SideAction, SideSection } from './side-section';
 import { Plus, Folder as FolderIcon, FileText, X, Loader2, ChevronRight, ChevronDown } from 'lucide-react';
 
 // Attach a whole folder to an issue (atlas #255). The folder's docs — including nested
@@ -75,13 +76,17 @@ export function IssueFoldersSection({
   const attachedIds = new Set(folders.map((f) => f.id));
 
   return (
-    <div className="py-4 border-b">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Folders</h3>
-        <button className="p-1 rounded hover:bg-muted transition-colors" onClick={openPicker} title="Attach a folder">
-          <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-        </button>
-      </div>
+    <SideSection
+      icon={FolderIcon}
+      title="Folders"
+      count={folders.length}
+      action={
+        <SideAction label="Attach a folder" expanded={picking} onClick={openPicker}>
+          <Plus aria-hidden className="h-4 w-4" />
+        </SideAction>
+      }
+    >
+      {(error || picking || folders.length > 0) && (<>
 
       {error && <p className="mb-2 text-xs text-red-600">{error}</p>}
 
@@ -154,9 +159,8 @@ export function IssueFoldersSection({
             </div>
           ))}
         </div>
-      ) : (
-        !picking && <p className="text-sm text-muted-foreground">No folders attached</p>
-      )}
-    </div>
+      ) : null}
+      </>)}
+    </SideSection>
   );
 }

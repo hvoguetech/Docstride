@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 
 import { useState, useMemo, useEffect, Fragment } from 'react';
-import { useParams, useSearchParams } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
@@ -12,8 +12,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { ProjectSwitcher } from '@/components/navigation/project-switcher';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { AssistantSlot } from '@/components/workspace/assistant-shell';
+import { useCurrentUser } from '@/lib/use-current-user';
+import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -46,6 +49,14 @@ import {
   Inbox,
   Boxes,
   X,
+  Table,
+  LayoutGrid,
+  SquareKanban,
+  RotateCcw,
+  Circle,
+  XOctagon,
+  CheckCircle2,
+  MessageCircle,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -141,6 +152,93 @@ function PriorityIcon({ priority }: { priority: Priority }) {
   }
 }
 
+const PRIORITY_LABEL: Record<string, string> = { critical: 'Critical', high: 'High', normal: 'Normal', low: 'Low' };
+
+/** Priority as its arrow plus the word, so it reads without a legend. */
+function PriorityLabel({ priority }: { priority: Priority }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[12.5px] text-foreground/75">
+      <PriorityIcon priority={priority} />
+      {PRIORITY_LABEL[priority] ?? priority}
+    </span>
+  );
+}
+
+/** A label as a pill in its own colour (.issue-label darkens the text so it stays readable). */
+function LabelPill({ label, onClick }: {
+  label: { name: string; color: string; description?: string };
+  onClick?: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <span
+      onClick={onClick}
+      title={label.description || (onClick ? `Filter by ${label.name}` : undefined)}
+      style={{ '--lc': label.color } as React.CSSProperties}
+      className={cn('issue-label inline-flex h-[19px] shrink-0 items-center rounded-full border px-2 text-[11px] font-semibold leading-none', onClick && 'cursor-pointer')}
+    >
+      {label.name}
+    </span>
+  );
+}
+
+const initials = (name: string) => name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 2).toUpperCase() || '?';
+
+/** Assignee avatars in the theme colours — you in the accent colour, everyone else in its tint
+ *  (the same as the Documents list). In dark mode you get the tint with an accent ring. */
+function AssigneeStack({ people, me, size = 24 }: { people: { username: string }[]; me: string | null; size?: number }) {
+  if (people.length === 0) return null;
+  return (
+    <span role="img" aria-label={`Assigned to ${people.map((p) => p.username).join(', ')}`} className="flex items-center">
+      {people.slice(0, 3).map((a, i) => (
+        <span
+          key={a.username}
+          title={a.username}
+          // The first avatar sits on top, so each one's initials stay readable in the overlap.
+          style={{ width: size, height: size, marginLeft: i ? -4 : 0, zIndex: people.length - i }}
+          className={cn(
+            'relative inline-flex shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold shadow-[0_0_0_2px_hsl(var(--card))]',
+            a.username === me
+              ? 'bg-primary text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary'
+              : 'bg-accent text-accent-foreground',
+          )}
+        >
+          {initials(a.username)}
+        </span>
+      ))}
+      {people.length > 3 && (
+        <span
+          style={{ width: size, height: size, marginLeft: -4 }}
+          className="inline-flex shrink-0 items-center justify-center rounded-full bg-muted text-[9.5px] font-semibold text-muted-foreground shadow-[0_0_0_2px_hsl(var(--card))]"
+        >
+          +{people.length - 3}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// Table / Cards / Board — switched from the headline's view group and remembered, like Documents.
+type IssuesView = 'table' | 'cards' | 'board';
+const VIEW_KEY = 'settings.issuesView';
+const VIEWS = [['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by status']] as const;
+
+// Board columns = the issue's status (state open/closed is the canonical axis; status adds the
+// in-progress / waiting / blocked / dev-done steps). Read-only: the status changes on the issue page.
+const BOARD_COLUMNS = [
+  { key: 'open', label: 'To do', Icon: Circle, tone: 'text-muted-foreground' },
+  { key: 'in_progress', label: 'In progress', Icon: Loader2, tone: 'text-blue-600 dark:text-blue-400' },
+  { key: 'waiting', label: 'Waiting', Icon: MessageCircle, tone: 'text-amber-600 dark:text-amber-400' },
+  { key: 'blocked', label: 'Blocked', Icon: XOctagon, tone: 'text-red-600 dark:text-red-400' },
+  { key: 'dev_done', label: 'Dev done', Icon: CheckCircle2, tone: 'text-violet-600 dark:text-violet-400' },
+  { key: 'closed', label: 'Closed', Icon: CheckCircle, tone: 'text-purple-600 dark:text-purple-400' },
+] as const;
+const boardColumnOf = (i: Issue): string =>
+  i.state === 'closed'
+    ? 'closed'
+    : i.status && i.status !== 'closed' && BOARD_COLUMNS.some((c) => c.key === i.status)
+      ? i.status
+      : 'open';
+
 type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented';
 
 const sortLabels: Record<SortKey, string> = {
@@ -204,6 +302,22 @@ export default function IssuesPage() {
       next.has(n) ? next.delete(n) : next.add(n);
       return next;
     });
+
+  const router = useRouter();
+  const { user: currentUser } = useCurrentUser();
+  const me = currentUser?.username ?? null;
+  const [view, setView] = useState<IssuesView>('table');
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem(VIEW_KEY);
+      if (v === 'table' || v === 'cards' || v === 'board') setView(v);
+    } catch { /* ignore */ }
+  }, []);
+  const changeView = (v: IssuesView) => {
+    setView(v);
+    setPage(1);
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ }
+  };
 
   // Fetch real issues from the API. A failed fetch leaves apiIssues null so the
   // loading skeleton stays until the request settles; empty data is a real
@@ -480,13 +594,31 @@ export default function IssuesPage() {
     );
   }, [filteredAndSorted, presentNumbers, treeMode]);
 
-  // Pagination pages over top-level rows; children ride along under their parent.
-  const totalPages = Math.max(1, Math.ceil(roots.length / pageSize));
+  // Pagination: the table pages over top-level rows (children ride along under their parent); the
+  // cards page over every issue; the board shows them all, grouped by status.
+  const pageSource = view === 'cards' ? filteredAndSorted : roots;
+  const totalPages = Math.max(1, Math.ceil(pageSource.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const paginatedRoots = roots.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize
-  );
+  const paginatedRoots = roots.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const pageItems = pageSource.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  // The table reserves its expand / collapse column only when an epic on this page has children.
+  const hasTree = treeMode && view === 'table' && paginatedRoots.some((r) => childrenByParent.has(r.number));
+
+  // Board columns, each with its issues. Closed shows under the Closed / All tabs.
+  const boardColumns = useMemo(() => {
+    const by = new Map<string, Issue[]>();
+    for (const i of filteredAndSorted) {
+      const k = boardColumnOf(i);
+      const arr = by.get(k);
+      if (arr) arr.push(i);
+      else by.set(k, [i]);
+    }
+    const showClosed = !readyMode && !devDoneMode && stateFilter !== 'open';
+    const showOpen = readyMode || devDoneMode || stateFilter !== 'closed';
+    return BOARD_COLUMNS
+      .filter((c) => (c.key === 'closed' ? showClosed : showOpen))
+      .map((c) => ({ ...c, items: by.get(c.key) ?? [] }));
+  }, [filteredAndSorted, readyMode, devDoneMode, stateFilter]);
 
   // Reset page when filters change
   const handleFilterChange = (setter: (val: any) => void, val: any) => {
@@ -494,197 +626,187 @@ export default function IssuesPage() {
     setPage(1);
   };
 
-  // A single issue row. `depth` indents nested children; a chevron toggles an epic/parent's
-  // children (a spacer keeps leaf rows aligned). Children ride under their parent via renderNode.
-  const renderIssueRow = (issue: Issue, depth: number, childCount: number, isCollapsed: boolean) => (
-    <Link
-      key={issue.id}
-      href={`/${owner}/${repo}/issues/${issue.number}`}
-      className="flex items-start gap-3 py-3 pr-4 transition-colors hover:bg-muted/60 cursor-pointer"
-      style={{ paddingLeft: 16 + depth * 24 }}
-    >
-      {/* Expand/collapse toggle for parents; alignment spacer for leaves */}
-      {childCount > 0 ? (
+  // Rows and cards open their issue on click; the title inside is the real link (keyboard, new tab).
+  // Clicks on the controls inside them — release menu, labels, expand — handle themselves.
+  const issueHref = (n: number) => `/${owner}/${repo}/issues/${n}`;
+  const openIssue = (e: React.MouseEvent, href: string) => {
+    if (e.defaultPrevented || (e.target as HTMLElement).closest('a, button, [role="menuitem"]')) return;
+    if (e.metaKey || e.ctrlKey) { window.open(href, '_blank', 'noopener'); return; }
+    router.push(href);
+  };
+
+  const stateIcon = (issue: Issue, size = 'h-4 w-4') =>
+    issue.state === 'open' ? (
+      <AlertCircle role="img" aria-label="Open" className={cn(size, 'shrink-0 text-green-600')} />
+    ) : (
+      <CheckCircle role="img" aria-label="Closed" className={cn(size, 'shrink-0 text-purple-600')} />
+    );
+
+  const labelPill = (label: Issue['labels'][number]) => (
+    <LabelPill
+      key={label.name}
+      label={label}
+      onClick={(e) => { e.preventDefault(); handleFilterChange(setLabelFilter, label.name); }}
+    />
+  );
+
+  // Child count (epics), created-by-agent and claimed markers, shown next to the title.
+  const issueBadges = (issue: Issue, childCount = 0) => (
+    <>
+      {childCount > 0 && (
+        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]" title="Child issues">
+          {childCount} {childCount === 1 ? 'child' : 'children'}
+        </Badge>
+      )}
+      {issue.createdVia === 'agent' && (
+        <Badge
+          variant="outline"
+          className="gap-1 border-violet-300 px-1.5 py-0 text-[10px] text-violet-700 dark:border-violet-700 dark:text-violet-300"
+          title="Created by an agent (via the API / MCP)"
+        >
+          🤖 agent
+        </Badge>
+      )}
+      {issue.isLocked && (
+        <Badge
+          variant="outline"
+          className="gap-1 border-amber-300 px-1.5 py-0 text-[10px] text-amber-700 dark:border-amber-700 dark:text-amber-300"
+          title={issue.lockedAt ? `Claimed ${relativeTime(issue.lockedAt)}` : 'Claimed'}
+        >
+          <Lock aria-hidden className="h-3 w-3" />
+          Claimed
+        </Badge>
+      )}
+    </>
+  );
+
+  // Claim action — only in Ready mode, only for unclaimed issues.
+  const claimButton = (issue: Issue) =>
+    readyMode && !issue.isLocked ? (
+      <Button
+        variant="outline"
+        size="sm"
+        className="h-7"
+        disabled={claimingNum === issue.number}
+        onClick={(e) => handleClaim(e, issue.number)}
+      >
+        {claimingNum === issue.number ? <Loader2 className="h-3 w-3 animate-spin" /> : 'Claim'}
+      </Button>
+    ) : null;
+
+  // Release / backlog — inline promote (backlog → release) or demote (→ backlog).
+  const renderRelease = (issue: Issue) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={isCollapsed ? 'Expand child issues' : 'Collapse child issues'}
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleExpand(issue.number); }}
-          className="mt-1 flex-shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          title={issue.releaseId ? 'Release — click to move' : 'In the backlog — click to schedule'}
+          className={cn(
+            'inline-flex h-[22px] max-w-full items-center gap-1 rounded-full border px-2 text-[11.5px] font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring',
+            issue.releaseId ? 'text-foreground/80' : 'border-dashed text-muted-foreground',
+          )}
         >
-          {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          {movingNum === issue.number ? (
+            <Loader2 aria-hidden className="h-3 w-3 shrink-0 animate-spin" />
+          ) : issue.releaseId ? (
+            <Rocket aria-hidden className="h-3 w-3 shrink-0" />
+          ) : (
+            <Inbox aria-hidden className="h-3 w-3 shrink-0" />
+          )}
+          <span className="truncate">
+            {issue.releaseId ? releaseNameById.get(issue.releaseId) ?? 'Release' : 'Backlog'}
+          </span>
         </button>
-      ) : (
-        <span className="mt-1 h-5 w-5 flex-shrink-0" aria-hidden />
-      )}
-
-      {/* State icon */}
-      <div className="mt-1 flex-shrink-0">
-        {issue.state === 'open' ? (
-          <AlertCircle className="h-5 w-5 text-green-600" />
-        ) : (
-          <CheckCircle className="h-5 w-5 text-purple-600" />
-        )}
-      </div>
-
-      {/* Content */}
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <IssueTypeBadge type={issue.type} hideTask />
-          <span className="text-base font-semibold text-foreground hover:text-primary hover:underline leading-tight">
-            {issue.title}
-          </span>
-          {childCount > 0 && (
-            <Badge variant="secondary" className="text-[10px] px-1.5 py-0" title="Child issues">
-              {childCount} {childCount === 1 ? 'child' : 'children'}
-            </Badge>
-          )}
-          {issue.createdVia === 'agent' && (
-            <Badge
-              variant="outline"
-              className="gap-1 text-[10px] px-1.5 py-0 border-violet-300 text-violet-600 dark:border-violet-700 dark:text-violet-300"
-              title="Created by an agent (via the API / MCP)"
-            >
-              🤖 agent
-            </Badge>
-          )}
-          {issue.labels.map((label) => (
-            <Badge
-              key={label.name}
-              variant="outline"
-              className="cursor-pointer text-[11px] px-2 py-0"
-              style={{
-                backgroundColor: `${label.color}18`,
-                borderColor: label.color,
-                color: label.color,
-              }}
-              onClick={(e) => { e.preventDefault(); handleFilterChange(setLabelFilter, label.name); }}
-            >
-              {label.name}
-            </Badge>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-2 mt-1 text-xs text-muted-foreground">
-          <span>#{issue.number}</span>
-          <span>opened {relativeTime(issue.createdAt)}</span>
-          <span>by {issue.author.username}</span>
-          {issue.milestone && (
-            <>
-              <span className="hidden sm:inline">-</span>
-              <span className="hidden sm:inline">{issue.milestone.title}</span>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Right-side indicators */}
-      <div className="flex items-center gap-4 flex-shrink-0 mt-0.5">
-        {/* Lock state */}
-        {issue.isLocked && (
-          <Badge
-            variant="outline"
-            className="gap-1 text-[10px] px-1.5 py-0 border-amber-300 text-amber-600 dark:border-amber-700 dark:text-amber-300"
-            title={issue.lockedAt ? `Claimed ${relativeTime(issue.lockedAt)}` : 'Claimed'}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+        <DropdownMenuItem
+          className="cursor-pointer"
+          disabled={issue.releaseId == null}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, null); }}
+        >
+          <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+        </DropdownMenuItem>
+        {allReleases.length > 0 && <DropdownMenuSeparator />}
+        {allReleases.map((r) => (
+          <DropdownMenuItem
+            key={r.id}
+            className={`cursor-pointer ${issue.releaseId === r.id ? 'font-semibold' : ''}`}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, r.id); }}
           >
-            <Lock className="h-3 w-3" />
-            Claimed
-          </Badge>
-        )}
-
-        {/* Claim action — only in Ready mode, only for unclaimed issues */}
-        {readyMode && !issue.isLocked && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7"
-            disabled={claimingNum === issue.number}
-            onClick={(e) => handleClaim(e, issue.number)}
-          >
-            {claimingNum === issue.number ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              'Claim'
-            )}
-          </Button>
-        )}
-
-        {/* Release / backlog — inline promote (backlog → release) or demote (→ backlog) */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); }}
-              title={issue.releaseId ? 'Release — click to move' : 'In the backlog — click to schedule'}
-              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors hover:bg-accent ${
-                issue.releaseId ? 'text-foreground' : 'text-muted-foreground border-dashed'
-              }`}
-            >
-              {movingNum === issue.number ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : issue.releaseId ? (
-                <Rocket className="h-3 w-3" />
-              ) : (
-                <Inbox className="h-3 w-3" />
-              )}
-              <span className="max-w-[110px] truncate">
-                {issue.releaseId ? releaseNameById.get(issue.releaseId) ?? 'Release' : 'Backlog'}
-              </span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
-            <DropdownMenuItem
-              className="cursor-pointer"
-              disabled={issue.releaseId == null}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, null); }}
-            >
-              <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
-            </DropdownMenuItem>
-            {allReleases.length > 0 && <DropdownMenuSeparator />}
-            {allReleases.map((r) => (
-              <DropdownMenuItem
-                key={r.id}
-                className={`cursor-pointer ${issue.releaseId === r.id ? 'font-semibold' : ''}`}
-                onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleSetIssueRelease(issue.number, r.id); }}
-              >
-                <Rocket className="mr-2 h-3.5 w-3.5" /> {r.name}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {/* Priority */}
-        <div title={`Priority: ${issue.priority}`}>
-          <PriorityIcon priority={issue.priority} />
-        </div>
-
-        {/* Assignees */}
-        {issue.assignees.length > 0 && (
-          <div className="flex -space-x-1.5">
-            {issue.assignees.slice(0, 3).map((a, idx) => (
-              <Avatar key={idx} className="h-6 w-6 border-2 border-background" title={a.username}>
-                <AvatarFallback className="text-[10px]">
-                  {a.username.charAt(0).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-            ))}
-            {issue.assignees.length > 3 && (
-              <span className="flex items-center justify-center h-6 w-6 rounded-full bg-muted border-2 border-background text-[10px] font-medium text-muted-foreground">
-                +{issue.assignees.length - 3}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Comments */}
-        {issue.comments > 0 && (
-          <span className="flex items-center gap-1 text-xs text-muted-foreground">
-            <MessageSquare className="h-4 w-4" />
-            <span>{issue.comments}</span>
-          </span>
-        )}
-      </div>
-    </Link>
+            <Rocket className="mr-2 h-3.5 w-3.5" /> {r.name}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
+
+  // A table row. `depth` indents nested children; a chevron toggles an epic/parent's children (that
+  // column only shows when this page has epics). Children ride under their parent via renderNode.
+  const renderIssueRow = (issue: Issue, depth: number, childCount: number, isCollapsed: boolean) => {
+    const href = issueHref(issue.number);
+    return (
+      <div
+        key={issue.id}
+        onClick={(e) => openIssue(e, href)}
+        className="flex cursor-pointer items-center gap-3.5 border-t border-border/70 py-2.5 pr-3 transition-colors first:border-t-0 hover:bg-primary/[0.04]"
+        style={{ paddingLeft: 12 + depth * 24 }}
+      >
+        {hasTree && (childCount > 0 ? (
+          <button
+            type="button"
+            aria-label={isCollapsed ? `Expand child issues of #${issue.number}` : `Collapse child issues of #${issue.number}`}
+            aria-expanded={!isCollapsed}
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleExpand(issue.number); }}
+            className="grid h-5 w-5 shrink-0 place-items-center rounded text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {isCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+          </button>
+        ) : (
+          <span className="h-5 w-5 shrink-0" aria-hidden />
+        ))}
+        {stateIcon(issue, 'h-[18px] w-[18px]')}
+
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <IssueTypeBadge type={issue.type} hideTask />
+            <Link
+              href={href}
+              className="min-w-0 rounded-sm text-[14px] font-semibold leading-snug text-foreground outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {issue.title}
+            </Link>
+            {issueBadges(issue, childCount)}
+            {issue.labels.map(labelPill)}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+            <span>#{issue.number}</span>
+            <span aria-hidden>·</span>
+            <span className="truncate">by {issue.author.username}</span>
+            {issue.milestone && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="truncate">{issue.milestone.title}</span>
+              </>
+            )}
+            <span aria-hidden className="lg:hidden">·</span>
+            <span className="shrink-0 lg:hidden">{relativeTime(issue.createdAt)}</span>
+          </div>
+        </div>
+
+        {readyMode && <span className="flex w-[68px] shrink-0 justify-end">{claimButton(issue)}</span>}
+        <span className="hidden w-[112px] shrink-0 md:block">{renderRelease(issue)}</span>
+        <span className="hidden w-[92px] shrink-0 md:block"><PriorityLabel priority={issue.priority} /></span>
+        <span className="w-[76px] shrink-0"><AssigneeStack people={issue.assignees} me={me} /></span>
+        <span
+          className="hidden w-[92px] shrink-0 text-right text-[12.5px] text-muted-foreground lg:block"
+          title={formatDateTime(issue.createdAt)}
+        >
+          {relativeTime(issue.createdAt)}
+        </span>
+      </div>
+    );
+  };
 
   // Recursively render an issue and (unless collapsed) its children, indented one level deeper.
   const renderNode = (issue: Issue, depth: number) => {
@@ -698,274 +820,258 @@ export default function IssuesPage() {
     );
   };
 
-  const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Issues', isCurrentPage: true },
-  ];
-
   const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || specDocId || searchQuery.trim();
+  const clearFilters = () => {
+    setSearchQuery('');
+    setLabelFilter(null);
+    setAssigneeFilter(null);
+    setMilestoneFilter(null);
+    setReleaseFilter(null);
+    setSpecDocId(null);
+    setSpecTitle(null);
+    setSpecNumbers(null);
+    setPage(1);
+  };
+
+  // The named filters sit in one pressed-in group; the one in use rises (white) and turns indigo.
+  const filterBtn = (active: boolean) => cn(
+    'inline-flex h-[26px] max-w-[180px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+    active
+      ? 'inset-well-thumb text-primary'
+      : 'inset-well-item text-foreground/75 data-[state=open]:bg-card data-[state=open]:text-foreground',
+  );
+  const wellDivider = <span aria-hidden className="h-4 w-px shrink-0 bg-foreground/15" />;
+  const releaseFilterName = releaseFilter === '__backlog__'
+    ? 'Backlog'
+    : releaseFilter ? releaseNameById.get(releaseFilter) ?? 'Release' : null;
+
+  // Open / Closed / All · Ready to work / Dev Done — tabs under the search; the selected one is
+  // underlined in indigo. Counts come from the full list (Ready's once its queue has loaded).
+  const activeTab = readyMode ? 'ready' : devDoneMode ? 'devdone' : stateFilter;
+  const loaded = apiIssues !== null;
+  const stateTab = (key: string, icon: React.ReactNode, label: string, count: number | null, onClick: () => void, title?: string) => {
+    const on = activeTab === key;
+    return (
+      <button
+        key={key}
+        type="button"
+        aria-pressed={on}
+        onClick={onClick}
+        title={title}
+        className={cn(
+          'relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-2.5 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          on
+            ? 'font-semibold text-foreground after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:bg-primary'
+            : 'font-medium text-foreground/70 hover:text-foreground',
+        )}
+      >
+        {icon}
+        {label}
+        {count != null && (
+          <span
+            className={cn(
+              'inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold tabular-nums',
+              on ? 'bg-primary/10 text-primary' : 'bg-foreground/[0.07] text-foreground/70',
+            )}
+          >
+            {count}
+          </span>
+        )}
+      </button>
+    );
+  };
+  const tabIcon = (Icon: typeof AlertCircle, key: string) => (
+    <Icon aria-hidden className={cn('h-4 w-4', activeTab === key && 'text-primary')} />
+  );
+
+  // Cards view: one card per issue.
+  const renderCard = (issue: Issue) => {
+    const href = issueHref(issue.number);
+    const hasTags = issue.labels.length > 0 || issue.isLocked || issue.createdVia === 'agent' || (issue.type && issue.type !== 'task');
+    return (
+      <div
+        key={issue.id}
+        onClick={(e) => openIssue(e, href)}
+        className="flex cursor-pointer flex-col gap-2.5 rounded-[13px] border border-border bg-card p-4 transition-shadow hover:shadow-md"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
+          {stateIcon(issue)}
+          <span>#{issue.number}</span>
+          {issue.milestone && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="truncate">{issue.milestone.title}</span>
+            </>
+          )}
+          <span className="ml-auto shrink-0" title={formatDateTime(issue.createdAt)}>{relativeTime(issue.createdAt)}</span>
+        </div>
+        <Link
+          href={href}
+          className="line-clamp-2 min-h-[38px] rounded-sm text-[14px] font-semibold leading-[19px] text-foreground outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {issue.title}
+        </Link>
+        {hasTags && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <IssueTypeBadge type={issue.type} hideTask />
+            {issueBadges(issue)}
+            {issue.labels.map(labelPill)}
+          </div>
+        )}
+        <div className="mt-auto flex min-w-0 items-center gap-2.5 border-t border-border/70 pt-2.5">
+          <span className="min-w-0">{renderRelease(issue)}</span>
+          <span className="shrink-0"><PriorityLabel priority={issue.priority} /></span>
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            {claimButton(issue)}
+            <AssigneeStack people={issue.assignees} me={me} />
+          </span>
+        </div>
+      </div>
+    );
+  };
+
+  // Board view: a compact card in its status column.
+  const renderBoardCard = (issue: Issue) => {
+    const href = issueHref(issue.number);
+    const extra = issue.labels.length - 2;
+    return (
+      <div
+        key={issue.id}
+        onClick={(e) => openIssue(e, href)}
+        className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(16,18,29,0.05)] transition-shadow hover:shadow-md"
+      >
+        <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <IssueTypeBadge type={issue.type} hideTask />
+          <span>#{issue.number}</span>
+          {issue.isLocked && <Lock role="img" aria-label="Claimed" className="h-3 w-3 text-amber-700 dark:text-amber-300" />}
+          <span className="ml-auto" title={`Priority: ${PRIORITY_LABEL[issue.priority] ?? issue.priority}`}>
+            <PriorityIcon priority={issue.priority} />
+            <span className="sr-only">Priority: {PRIORITY_LABEL[issue.priority] ?? issue.priority}</span>
+          </span>
+        </div>
+        <Link
+          href={href}
+          className="rounded-sm text-[13px] font-semibold leading-[18px] text-foreground outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {issue.title}
+        </Link>
+        {issue.labels.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {issue.labels.slice(0, 2).map(labelPill)}
+            {extra > 0 && (
+              <span
+                title={issue.labels.slice(2).map((l) => l.name).join(', ')}
+                className="inline-flex h-[19px] items-center rounded-full border border-border px-1.5 text-[11px] font-semibold text-muted-foreground"
+              >
+                +{extra}
+              </span>
+            )}
+          </div>
+        )}
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0">{renderRelease(issue)}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-2">
+            {claimButton(issue)}
+            <AssigneeStack people={issue.assignees} me={me} size={22} />
+          </span>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="space-y-6">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
-
-      <div className="container mx-auto px-4 py-6 space-y-4">
-        {/* Header row */}
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <h1 className="t-h1">Issues</h1>
-            <ProjectSwitcher owner={owner} repo={repo} />
-          </div>
-          <Button asChild>
-            <Link href={`/${owner}/${repo}/issues/new`}>
-              <Plus className="h-4 w-4 mr-2" />
+    // Edge to edge, like Documents: the headline, the search + filters, the tabs, then the issues
+    // (which scroll on their own) with the closed Assistant strip on the right.
+    <div className="flex min-h-0 flex-1 flex-col bg-card">
+      {/* Headline — full width: title, project switcher, view switch and New issue. */}
+      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
+        <h1 className="flex shrink-0 items-center gap-2 text-[18px] font-bold leading-none tracking-tight">
+          <CircleDot aria-hidden className="h-[18px] w-[18px] text-primary" />
+          Issues
+        </h1>
+        <ProjectSwitcher owner={owner} repo={repo} />
+        <div className="ml-auto flex items-center gap-2.5">
+          <TooltipProvider delayDuration={200}>
+            <div className="inset-well flex items-center gap-0.5 rounded-[10px] p-0.5" role="group" aria-label="View">
+              {VIEWS.map(([v, Icon, t]) => (
+                <Tooltip key={v}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label={t}
+                      aria-pressed={view === v}
+                      onClick={() => changeView(v)}
+                      className={cn(
+                        'flex h-[26px] w-7 items-center justify-center rounded-[7px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                        view === v ? 'inset-well-thumb' : 'text-muted-foreground hover:bg-card/50 hover:text-foreground',
+                      )}
+                    >
+                      <Icon aria-hidden className="h-3.5 w-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{t}</TooltipContent>
+                </Tooltip>
+              ))}
+            </div>
+          </TooltipProvider>
+          <span aria-hidden className="h-5 w-px bg-foreground/15" />
+          <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
+            <Link
+              href={`/${owner}/${repo}/issues/new`}
+              className="inline-flex h-[26px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Plus aria-hidden className="h-4 w-4" />
               New issue
             </Link>
-          </Button>
-        </div>
-
-        {/* Loading State */}
-        {isLoading && (
-          <>
-            {/* Toolbar skeleton */}
-            <div className="flex flex-wrap items-center gap-2">
-              <Skeleton className="h-9 w-28" />
-              <Skeleton className="h-9 w-28" />
-              <Skeleton className="h-9 w-28" />
-              <Skeleton className="h-9 w-28" />
-            </div>
-            {/* Issue-row skeletons */}
-            <div className="rounded-xl border border-border divide-y divide-border overflow-hidden">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <Skeleton key={i} className="h-14 w-full rounded-none" />
-              ))}
-            </div>
-          </>
-        )}
-
-        {!isLoading && (<>
-        {/* Filter bar */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          {/* State tabs */}
-          <div className="flex items-center gap-1 border rounded-lg p-1 bg-muted/40 self-start">
-            <button
-              onClick={() => selectState('open')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                !readyMode && stateFilter === 'open'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <AlertCircle className="h-4 w-4" />
-              {openCount} Open
-            </button>
-            <button
-              onClick={() => selectState('closed')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                !readyMode && stateFilter === 'closed'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <CheckCircle className="h-4 w-4" />
-              {closedCount} Closed
-            </button>
-            <button
-              onClick={() => selectState('all')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                !readyMode && stateFilter === 'all'
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <CircleDot className="h-4 w-4" />
-              All
-            </button>
-            <div className="w-px self-stretch bg-border mx-0.5" />
-            <button
-              onClick={selectReady}
-              title="Ready to work: open issues with no open blockers, priority-ordered — claimable by an agent."
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                readyMode
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <Zap className="h-4 w-4 text-amber-500" />
-              Ready to work
-            </button>
-            <button
-              onClick={selectDevDone}
-              title="Dev Done: agent-finished work awaiting human review and close."
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
-                devDoneMode
-                  ? 'bg-background text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-            >
-              <CheckCircle className="h-4 w-4 text-violet-500" />
-              {devDoneCount} Dev Done
-            </button>
-          </div>
-
-          {/* Search */}
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground h-4 w-4" />
-            <Input
-              placeholder="Search issues..."
-              className="pl-9"
-              value={searchQuery}
-              onChange={(e) => handleFilterChange(setSearchQuery, e.target.value)}
-            />
           </div>
         </div>
+      </header>
 
-        {/* Secondary filters */}
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Label filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
-              <Tag className="h-3.5 w-3.5" />
-              {labelFilter || 'Label'}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                className="cursor-pointer"
-                onClick={() => handleFilterChange(setLabelFilter, null)}
-              >
-                All labels
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {allLabels.map((label) => (
-                <DropdownMenuItem
-                  key={label.name}
-                  className="cursor-pointer"
-                  onClick={() => handleFilterChange(setLabelFilter, label.name)}
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="h-3 w-3 rounded-full inline-block"
-                      style={{ backgroundColor: label.color }}
-                    />
-                    <span>{label.name}</span>
-                  </div>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+      {/* Search on the left; the filters (with their names) and sort on the right. */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 pb-2.5 pt-3">
+        <div className="relative w-full min-w-[220px] max-w-[560px] flex-1">
+          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={searchQuery}
+            onChange={(e) => handleFilterChange(setSearchQuery, e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && searchQuery) { e.preventDefault(); handleFilterChange(setSearchQuery, ''); } }}
+            placeholder="Search issues"
+            aria-label="Search issues"
+            aria-keyshortcuts={searchQuery ? 'Escape' : undefined}
+            className={cn('h-8 w-full pl-8 text-[13px]', searchQuery && 'pr-[86px]')}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => handleFilterChange(setSearchQuery, '')}
+              aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 inline-flex -translate-y-1/2 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11.5px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              clear
+              <kbd className="rounded-[5px] border border-b-2 border-border bg-card px-1.5 font-sans text-[10.5px] leading-[16px]">Esc</kbd>
+            </button>
+          )}
+        </div>
 
-          {/* Assignee filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
-              <User className="h-3.5 w-3.5" />
-              {assigneeFilter || 'Assignee'}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                className="cursor-pointer"
-                onClick={() => handleFilterChange(setAssigneeFilter, null)}
-              >
-                All assignees
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {allAssignees.map((a) => (
-                <DropdownMenuItem
-                  key={a.username}
-                  className="cursor-pointer"
-                  onClick={() => handleFilterChange(setAssigneeFilter, a.username)}
-                >
-                  <div className="flex items-center gap-2">
-                    <Avatar className="h-5 w-5">
-                      <AvatarFallback className="text-[10px]">
-                        {a.username.charAt(0).toUpperCase()}
-                      </AvatarFallback>
-                    </Avatar>
-                    <span>{a.username}</span>
-                  </div>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Milestone filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
-              <Calendar className="h-3.5 w-3.5" />
-              {milestoneFilter || 'Milestone'}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem
-                className="cursor-pointer"
-                onClick={() => handleFilterChange(setMilestoneFilter, null)}
-              >
-                All milestones
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {allMilestones.map((m) => (
-                <DropdownMenuItem
-                  key={m.title}
-                  className="cursor-pointer"
-                  onClick={() => handleFilterChange(setMilestoneFilter, m.title)}
-                >
-                  {m.title}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Release / Backlog filter */}
-          <DropdownMenu>
-            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors">
-              <Rocket className="h-3.5 w-3.5" />
-              {releaseFilter === '__backlog__'
-                ? 'Backlog'
-                : releaseFilter
-                  ? releaseNameById.get(releaseFilter) ?? 'Release'
-                  : 'Release'}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, null)}>
-                All releases
-              </DropdownMenuItem>
-              <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, '__backlog__')}>
-                <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
-              </DropdownMenuItem>
-              {allReleases.length > 0 && <DropdownMenuSeparator />}
-              {allReleases.map((r) => (
-                <DropdownMenuItem key={r.id} className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, r.id)}>
-                  {r.name}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-
-          {/* Sort */}
-          <DropdownMenu>
-            <DropdownMenuTrigger className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-sm font-medium hover:bg-accent transition-colors ml-auto">
-              <ArrowUpDown className="h-3.5 w-3.5" />
-              Sort: {sortLabels[sortBy]}
-              <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              {(Object.keys(sortLabels) as SortKey[]).map((key) => (
-                <DropdownMenuItem
-                  key={key}
-                  className={`cursor-pointer ${sortBy === key ? 'font-semibold' : ''}`}
-                  onClick={() => setSortBy(key)}
-                >
-                  {sortLabels[key]}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {/* Clear (icon) — only while a filter or search is in use. */}
+          {hasActiveFilters && (
+            <TooltipProvider delayDuration={200}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={clearFilters}
+                    aria-label="Clear filters"
+                    className="grid h-8 w-8 place-items-center rounded-md border border-dashed border-border text-muted-foreground outline-none transition-colors hover:border-solid hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <RotateCcw aria-hidden className="h-4 w-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Clear filters</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
 
           {/* Spec scope chip (deep-linked). Clearing it drops back to the full list. */}
           {specDocId && (
@@ -973,154 +1079,320 @@ export default function IssuesPage() {
               type="button"
               onClick={() => { setSpecDocId(null); setSpecTitle(null); setSpecNumbers(null); setPage(1); }}
               title="Clear spec scope"
-              className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-medium text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+              className="inline-flex h-8 max-w-[240px] items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 px-2.5 text-[12.5px] font-medium text-indigo-700 outline-none hover:bg-indigo-100 focus-visible:ring-2 focus-visible:ring-ring dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
             >
-              <Boxes className="h-3.5 w-3.5" />
-              Spec: {specTitle || 'selected'}
-              <X className="h-3.5 w-3.5 opacity-70" />
+              <Boxes aria-hidden className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Spec: {specTitle || 'selected'}</span>
+              <X aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-70" />
             </button>
           )}
 
-          {/* Clear filters */}
-          {hasActiveFilters && (
-            <Button
-              variant="ghost"
-              size="sm"
-              className="text-muted-foreground"
-              onClick={() => {
-                setSearchQuery('');
-                setLabelFilter(null);
-                setAssigneeFilter(null);
-                setMilestoneFilter(null);
-                setReleaseFilter(null);
-                setSpecDocId(null);
-                setSpecTitle(null);
-                setSpecNumbers(null);
-                setPage(1);
-              }}
-            >
-              Clear filters
-            </Button>
-          )}
-        </div>
-
-        {/* Issues list */}
-        <div className="rounded-xl border border-border overflow-hidden">
-          {/* List header */}
-          <div className="flex items-center gap-2 px-4 py-3 bg-muted border-b border-border text-sm text-muted-foreground font-medium">
-            <span>
-              {filteredAndSorted.length} issue{filteredAndSorted.length !== 1 ? 's' : ''}
-            </span>
-            {readyMode && (
-              <span className="flex items-center gap-1 text-xs font-normal text-amber-600 dark:text-amber-300">
-                <Zap className="h-3.5 w-3.5" />
-                Ready to work — open & unblocked, priority-ordered. Blocked issues are hidden until their dependencies close.
-              </span>
-            )}
-            {!readyMode && totalAvailable > issues.length && (
-              <span className="text-xs font-normal text-amber-600 dark:text-amber-300">
-                Showing the first {issues.length.toLocaleString()} of {totalAvailable.toLocaleString()} issues — narrow with filters to see the rest.
-              </span>
-            )}
+          <div role="group" aria-label="Filters" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+            {/* Label */}
+            <DropdownMenu>
+              <DropdownMenuTrigger className={filterBtn(!!labelFilter)} aria-label={labelFilter ? `Label: ${labelFilter}` : undefined}>
+                <Tag aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{labelFilter || 'Label'}</span>
+                <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setLabelFilter, null)}>
+                  All labels
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {allLabels.map((label) => (
+                  <DropdownMenuItem
+                    key={label.name}
+                    className={cn('cursor-pointer', labelFilter === label.name && 'font-semibold')}
+                    onClick={() => handleFilterChange(setLabelFilter, label.name)}
+                  >
+                    <span aria-hidden className="mr-2 inline-block h-2.5 w-2.5 rounded-full" style={{ backgroundColor: label.color }} />
+                    {label.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {wellDivider}
+            {/* Assignee */}
+            <DropdownMenu>
+              <DropdownMenuTrigger className={filterBtn(!!assigneeFilter)} aria-label={assigneeFilter ? `Assignee: ${assigneeFilter}` : undefined}>
+                <User aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{assigneeFilter || 'Assignee'}</span>
+                <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setAssigneeFilter, null)}>
+                  All assignees
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {allAssignees.map((a) => (
+                  <DropdownMenuItem
+                    key={a.username}
+                    className={cn('cursor-pointer', assigneeFilter === a.username && 'font-semibold')}
+                    onClick={() => handleFilterChange(setAssigneeFilter, a.username)}
+                  >
+                    <span className="mr-2"><AssigneeStack people={[a]} me={me} size={20} /></span>
+                    {a.username}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {wellDivider}
+            {/* Milestone */}
+            <DropdownMenu>
+              <DropdownMenuTrigger className={filterBtn(!!milestoneFilter)} aria-label={milestoneFilter ? `Milestone: ${milestoneFilter}` : undefined}>
+                <Calendar aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{milestoneFilter || 'Milestone'}</span>
+                <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setMilestoneFilter, null)}>
+                  All milestones
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {allMilestones.map((m) => (
+                  <DropdownMenuItem
+                    key={m.title}
+                    className={cn('cursor-pointer', milestoneFilter === m.title && 'font-semibold')}
+                    onClick={() => handleFilterChange(setMilestoneFilter, m.title)}
+                  >
+                    {m.title}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {wellDivider}
+            {/* Release / Backlog */}
+            <DropdownMenu>
+              <DropdownMenuTrigger className={filterBtn(!!releaseFilter)} aria-label={releaseFilterName ? `Release: ${releaseFilterName}` : undefined}>
+                <Rocket aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{releaseFilterName || 'Release'}</span>
+                <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-h-80 overflow-y-auto">
+                <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, null)}>
+                  All releases
+                </DropdownMenuItem>
+                <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(setReleaseFilter, '__backlog__')}>
+                  <Inbox className="mr-2 h-3.5 w-3.5" /> Backlog (no release)
+                </DropdownMenuItem>
+                {allReleases.length > 0 && <DropdownMenuSeparator />}
+                {allReleases.map((r) => (
+                  <DropdownMenuItem
+                    key={r.id}
+                    className={cn('cursor-pointer', releaseFilter === r.id && 'font-semibold')}
+                    onClick={() => handleFilterChange(setReleaseFilter, r.id)}
+                  >
+                    {r.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
 
-          {/* Claim error */}
-          {claimError && (
-            <div className="px-4 py-2 bg-red-50 dark:bg-red-950/30 border-b border-red-200 dark:border-red-900 text-sm text-red-700 dark:text-red-300">
-              {claimError}
+          {/* Sort */}
+          <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
+            <DropdownMenu>
+              <DropdownMenuTrigger className={filterBtn(false)} aria-label={`Sort: ${sortLabels[sortBy]}`}>
+                <ArrowUpDown aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{sortLabels[sortBy]}</span>
+                <ChevronDown aria-hidden className="h-3 w-3 shrink-0 opacity-60" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {(Object.keys(sortLabels) as SortKey[]).map((key) => (
+                  <DropdownMenuItem
+                    key={key}
+                    className={cn('cursor-pointer', sortBy === key && 'font-semibold')}
+                    onClick={() => setSortBy(key)}
+                  >
+                    {sortLabels[key]}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+      </div>
+
+      {/* Open / Closed / All · Ready to work / Dev Done */}
+      <div role="group" aria-label="Show issues" className="flex h-[42px] shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-border px-3">
+        {stateTab('open', tabIcon(AlertCircle, 'open'), 'Open', loaded ? openCount : null, () => selectState('open'))}
+        {stateTab('closed', tabIcon(CheckCircle, 'closed'), 'Closed', loaded ? closedCount : null, () => selectState('closed'))}
+        {stateTab('all', tabIcon(CircleDot, 'all'), 'All', loaded ? issues.length : null, () => selectState('all'))}
+        <span aria-hidden className="mx-1.5 h-[18px] w-px shrink-0 self-center bg-foreground/15" />
+        {stateTab(
+          'ready',
+          <Zap aria-hidden className="h-4 w-4 text-amber-600 dark:text-amber-400" />,
+          'Ready to work',
+          readyMode && readyIssues ? readyIssues.length : null,
+          selectReady,
+          'Ready to work: open issues with no open blockers, priority-ordered — claimable by an agent.',
+        )}
+        {stateTab(
+          'devdone',
+          <CheckCircle aria-hidden className="h-4 w-4 text-violet-600 dark:text-violet-400" />,
+          'Dev Done',
+          loaded ? devDoneCount : null,
+          selectDevDone,
+          'Dev Done: agent-finished work awaiting human review and close.',
+        )}
+      </div>
+
+      <div className="flex min-h-0 flex-1">
+        <div className={cn('relative min-w-0 flex-1 px-4 pb-4 pt-3', view === 'board' && !isLoading ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
+          {/* Notes: the Ready queue's rule, a capped list, a failed claim. */}
+          {!isLoading && (readyMode || totalAvailable > issues.length || claimError) && (
+            <div className="mb-3 space-y-1.5 text-[12.5px]">
+              {readyMode && (
+                <p className="flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                  <Zap aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                  Ready to work — open & unblocked, priority-ordered. Blocked issues are hidden until their dependencies close.
+                </p>
+              )}
+              {!readyMode && totalAvailable > issues.length && (
+                <p className="text-amber-700 dark:text-amber-300">
+                  Showing the first {issues.length.toLocaleString()} of {totalAvailable.toLocaleString()} issues — narrow with filters to see the rest.
+                </p>
+              )}
+              {claimError && (
+                <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+                  {claimError}
+                </p>
+              )}
             </div>
           )}
 
-          {/* Issue rows */}
-          {paginatedRoots.length > 0 ? (
-            <div className="divide-y divide-border">
-              {paginatedRoots.map((root) => renderNode(root, 0))}
+          {isLoading ? (
+            <div className="overflow-hidden rounded-xl border border-border">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <Skeleton key={i} className="h-14 w-full rounded-none border-t border-border/70 first:border-t-0" />
+              ))}
             </div>
-          ) : (
-            <div className="py-16 text-center">
-              <CircleDot className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-              <h3 className="text-lg font-semibold mb-1">No issues found</h3>
-              <p className="text-muted-foreground text-sm mb-4">
+          ) : filteredAndSorted.length === 0 ? (
+            <div className="rounded-xl border border-border py-16 text-center">
+              <CircleDot aria-hidden className="mx-auto mb-4 h-12 w-12 text-muted-foreground" />
+              <h2 className="mb-1 text-lg font-semibold">No issues found</h2>
+              <p className="mb-4 text-sm text-muted-foreground">
                 {hasActiveFilters
                   ? 'Try adjusting your filters or search query.'
                   : readyMode
                   ? 'Nothing is ready to work right now — issues are either closed, already claimed, or blocked by open dependencies.'
+                  : devDoneMode
+                  ? 'Nothing is waiting for review.'
                   : stateFilter === 'open'
                   ? 'There are no open issues. Great job!'
                   : stateFilter === 'closed'
                   ? 'No closed issues yet.'
                   : 'No issues have been created yet.'}
               </p>
-              {!hasActiveFilters && (
+              {!hasActiveFilters && !readyMode && !devDoneMode && (
                 <Button asChild>
                   <Link href={`/${owner}/${repo}/issues/new`}>
-                    <Plus className="h-4 w-4 mr-2" />
+                    <Plus className="mr-2 h-4 w-4" />
                     Create an issue
                   </Link>
                 </Button>
               )}
             </div>
+          ) : view === 'table' ? (
+            // Table — full width; the Issue column takes the extra space, the others keep fixed widths.
+            <div>
+              <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+                {hasTree && <span aria-hidden className="w-5 shrink-0" />}
+                <span aria-hidden className="w-[18px] shrink-0" />
+                <span className="flex-1">Issue</span>
+                {readyMode && <span aria-hidden className="w-[68px] shrink-0" />}
+                <span className="hidden w-[112px] shrink-0 md:block">Release</span>
+                <span className="hidden w-[92px] shrink-0 md:block">Priority</span>
+                <span className="w-[76px] shrink-0">Assignees</span>
+                <span className="hidden w-[92px] shrink-0 text-right lg:block">Opened</span>
+              </div>
+              <div className="overflow-hidden rounded-xl border border-border">
+                {paginatedRoots.map((root) => renderNode(root, 0))}
+              </div>
+            </div>
+          ) : view === 'cards' ? (
+            <div className="grid gap-3.5 [grid-template-columns:repeat(auto-fill,minmax(276px,1fr))]">
+              {pageItems.map(renderCard)}
+            </div>
+          ) : (
+            // Board — one column per status (read-only); each column scrolls on its own.
+            <div className="grid min-h-0 flex-1 auto-cols-[minmax(184px,1fr)] grid-flow-col gap-3 overflow-x-auto pb-1">
+              {boardColumns.map((c) => (
+                <section
+                  key={c.key}
+                  aria-label={`${c.label}: ${c.items.length} issue${c.items.length === 1 ? '' : 's'}`}
+                  className="flex min-h-0 flex-col rounded-xl bg-foreground/[0.035] p-2"
+                >
+                  <h2 className="flex items-center gap-1.5 px-1 pb-2 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <c.Icon aria-hidden className={cn('h-3.5 w-3.5', c.tone)} />
+                    {c.label}
+                    <span className="ml-auto text-[11px] font-medium normal-case tracking-normal tabular-nums">{c.items.length}</span>
+                  </h2>
+                  {/* relative: keeps the cards' screen-reader text inside this scroll area (it is
+                      absolutely positioned and would otherwise stretch the window). */}
+                  <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
+                    {c.items.length ? (
+                      c.items.map(renderBoardCard)
+                    ) : (
+                      <div className="grid h-16 shrink-0 place-items-center rounded-[10px] border border-dashed border-border text-[12px] text-muted-foreground">
+                        No issues
+                      </div>
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+
+          {/* Pagination + rows per page (table and cards), on the right under the list. */}
+          {!isLoading && view !== 'board' && pageSource.length > 0 && (
+            <div className="flex flex-col items-end gap-3 pt-3 sm:flex-row sm:items-center sm:justify-end sm:gap-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-[12.5px] text-muted-foreground">
+                  Showing {(currentPage - 1) * pageSize + 1}–{Math.min(currentPage * pageSize, pageSource.length)} of{' '}
+                  {pageSource.length}
+                  {view === 'table' && treeMode && roots.length !== filteredAndSorted.length &&
+                    ` top-level (${filteredAndSorted.length} total)`}
+                </p>
+                <DropdownMenu>
+                  <DropdownMenuTrigger className="inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[12.5px] font-medium outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+                    {pageSize} / page
+                    <ChevronDown aria-hidden className="h-3.5 w-3.5 opacity-60" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start">
+                    {PAGE_SIZE_OPTIONS.map((n) => (
+                      <DropdownMenuItem
+                        key={n}
+                        className={cn('cursor-pointer', n === pageSize && 'font-semibold')}
+                        onClick={() => { setPageSize(n); setPage(1); }}
+                      >
+                        {n} per page
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" size="sm" className="h-8" disabled={currentPage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                    <ChevronLeft className="h-4 w-4" />
+                    Previous
+                  </Button>
+                  <span className="px-1 text-[12.5px] text-muted-foreground">
+                    Page {currentPage} of {totalPages}
+                  </span>
+                  <Button variant="outline" size="sm" className="h-8" disabled={currentPage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                    Next
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
+            </div>
           )}
         </div>
-
-        {/* Pagination + per-page selector (shown whenever there are results) */}
-        {roots.length > 0 && (
-          <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="text-sm text-muted-foreground">
-                Showing {(currentPage - 1) * pageSize + 1}-
-                {Math.min(currentPage * pageSize, roots.length)} of{' '}
-                {roots.length}
-                {treeMode && roots.length !== filteredAndSorted.length &&
-                  ` top-level (${filteredAndSorted.length} total)`}
-              </p>
-              {/* Rows per page */}
-              <DropdownMenu>
-                <DropdownMenuTrigger className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium hover:bg-accent transition-colors">
-                  {pageSize} / page
-                  <ChevronDown className="h-3.5 w-3.5 opacity-50" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  {PAGE_SIZE_OPTIONS.map((n) => (
-                    <DropdownMenuItem
-                      key={n}
-                      className={`cursor-pointer ${n === pageSize ? 'font-semibold' : ''}`}
-                      onClick={() => { setPageSize(n); setPage(1); }}
-                    >
-                      {n} per page
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-            {totalPages > 1 && (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={currentPage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  Previous
-                </Button>
-                <span className="px-1 text-sm text-muted-foreground">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={currentPage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  Next
-                  <ChevronRight className="h-4 w-4" />
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-        </>)}
+        {/* The Assistant: a slim strip, or (once opened) the pane — in this row, below the tabs. */}
+        <AssistantSlot />
       </div>
     </div>
   );

@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
-import { CheckCircle2, AlertTriangle, Circle, Loader2, Dot } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Circle, Loader2, Dot, ChevronDown, ChevronRight } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { SideHeading } from './side-section';
 
 // Sprint / Lifecycle rail (atlas #384): renders this issue as the gstack 7-phase sprint
 // (Think → Plan → Build → Review → Test → Ship → Reflect), mapped onto the atlas primitives
@@ -52,6 +54,7 @@ export function LifecycleSection({
   const [data, setData] = useState<Lifecycle | null>(null);
   const [loading, setLoading] = useState(true);
   const [wf, setWf] = useState<string>('');  // '' = the project's active workflow (server default)
+  const [showSteps, setShowSteps] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -64,38 +67,51 @@ export function LifecycleSection({
     return () => { alive = false; };
   }, [owner, repo, issueNumber, wf]);
 
+  const current = data?.phases.find((p) => p.key === data.current) ?? null;
+  const cols = { gridTemplateColumns: `repeat(${data?.phases.length || 7}, minmax(0, 1fr))` };
+
+  // Compact: a bar per phase with its name under it, the current phase in a line, and every phase's
+  // detail one click away ("All steps").
   return (
-    <div className="rounded-lg border border-border p-4 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium">Sprint lifecycle</span>
-        {data?.available && data.available.length > 0 ? (
+    <section className="space-y-2">
+      <SideHeading
+        right={data?.available && data.available.length > 0 ? (
           <select
             value={data.workflow}
             onChange={(e) => setWf(e.target.value)}
-            className="rounded border bg-transparent px-1 py-0.5 text-[10px] text-muted-foreground"
+            aria-label="Methodology / workflow"
             title="Methodology / workflow"
+            className="h-6 rounded-md border border-border bg-transparent px-1 text-[11.5px] text-muted-foreground"
           >
             {data.available.map((w) => (
               <option key={w.slug} value={w.slug}>{w.name}</option>
             ))}
           </select>
         ) : (
-          <span className="text-[10px] text-muted-foreground/70">advisory</span>
+          <span className="text-[11px] text-muted-foreground">advisory</span>
         )}
-      </div>
+      >
+        Lifecycle
+      </SideHeading>
 
-      {/* Phase rail */}
       {data && (
-        <div className="flex items-center gap-1">
-          {data.phases.map((p, i) => (
-            <div key={p.key} className="flex flex-1 items-center">
-              <div
-                className={`h-1.5 flex-1 rounded-full ${DOT[p.status]} ${p.key === data.current ? 'ring-1 ring-amber-400' : ''}`}
+        <div>
+          <div className="grid gap-1" style={cols}>
+            {data.phases.map((p) => (
+              <span
+                key={p.key}
                 title={`${p.label}: ${p.detail}`}
+                className={cn('h-1.5 rounded-full', p.key === data.current ? 'bg-primary' : DOT[p.status])}
               />
-              {i < data.phases.length - 1 && <span className="w-0.5" />}
-            </div>
-          ))}
+            ))}
+          </div>
+          <div className="mt-1 grid gap-1 text-center text-[10.5px]" style={cols}>
+            {data.phases.map((p) => (
+              <span key={p.key} className={cn('truncate', p.key === data.current ? 'font-semibold text-primary dark:text-accent-foreground' : 'text-muted-foreground')}>
+                {p.label}
+              </span>
+            ))}
+          </div>
         </div>
       )}
 
@@ -104,32 +120,51 @@ export function LifecycleSection({
           <Loader2 className="h-3 w-3 animate-spin" /> Loading…
         </div>
       ) : data ? (
-        <ul className="space-y-1.5">
-          {data.phases.map((p) => (
-            <li key={p.key} className="flex items-start gap-2">
-              <PhaseIcon status={p.status} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className={`text-xs font-medium ${p.status === 'pending' ? 'text-muted-foreground' : ''}`}>
-                    {p.label}
-                  </span>
-                  {p.key === data.current && (
-                    <span className="rounded bg-amber-100 px-1 text-[9px] font-medium text-amber-700 dark:bg-amber-950 dark:text-amber-400">
-                      now
-                    </span>
-                  )}
-                </div>
-                <p className="text-[10px] text-muted-foreground">
-                  {p.detail}
-                  {p.cta && <span className="ml-1 text-muted-foreground/70">· {p.cta.label}</span>}
-                </p>
-              </div>
-            </li>
-          ))}
-        </ul>
+        <>
+          {current && (
+            <p className="text-[12.5px] leading-[18px] text-muted-foreground">
+              <span className="font-semibold text-foreground">Now: {current.label}</span> — {current.detail}
+              {current.cta && <span> · {current.cta.label}</span>}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowSteps((v) => !v)}
+            aria-expanded={showSteps}
+            className="inline-flex items-center gap-1 rounded text-[12px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {showSteps ? <ChevronDown aria-hidden className="h-3.5 w-3.5" /> : <ChevronRight aria-hidden className="h-3.5 w-3.5" />}
+            {showSteps ? 'Hide steps' : 'All steps'}
+          </button>
+          {showSteps && (
+            <ul className="space-y-1.5">
+              {data.phases.map((p) => (
+                <li key={p.key} className="flex items-start gap-2">
+                  <PhaseIcon status={p.status} />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className={`text-xs font-medium ${p.status === 'pending' ? 'text-muted-foreground' : ''}`}>
+                        {p.label}
+                      </span>
+                      {p.key === data.current && (
+                        <span className="rounded bg-amber-100 px-1 text-[9px] font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                          now
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {p.detail}
+                      {p.cta && <span> · {p.cta.label}</span>}
+                    </p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       ) : (
-        <p className="text-[10px] text-muted-foreground/70">Lifecycle unavailable.</p>
+        <p className="text-[11px] text-muted-foreground">Lifecycle unavailable.</p>
       )}
-    </div>
+    </section>
   );
 }

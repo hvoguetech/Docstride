@@ -263,6 +263,11 @@
   /* A flat item inside a well that rises like a thumb on hover (e.g. the document's Discard / Share). */
   .inset-well-item:hover { background-color: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: var(--thumb-shadow), 0 0 0 1px var(--well-edge); }
 
+  /* Issue labels: a pill tinted with the label's own colour (--lc, set inline). The text is that colour
+     mixed toward black (white in dark mode) so even light label colours stay readable at 4.5:1. */
+  .issue-label { background-color: color-mix(in srgb, var(--lc) 11%, transparent); border-color: color-mix(in srgb, var(--lc) 45%, transparent); color: color-mix(in srgb, var(--lc) 58%, #000); }
+  .dark .issue-label { color: color-mix(in srgb, var(--lc) 68%, #fff); }
+
   /* Full-height nav rail (208px wide ↔ 60px narrow). */
   .rail { @apply border-r border-border bg-card text-foreground; }
   .rail-item { @apply flex items-center rounded-[10px] border-none bg-transparent text-left text-muted-foreground transition-colors; }

@@ -91,12 +91,16 @@ export function AssetManager({
   ownerType,
   ownerRef,
   repoIsPublic = false,
+  compact = false,
 }: {
   owner: string;
   repo: string;
   ownerType: 'release' | 'issue' | 'milestone';
   ownerRef: string | number;
   repoIsPublic?: boolean;
+  /** One row (icon · Artifacts · count · upload) for a side panel; the list shows only when there
+   *  are artifacts (the issue page). */
+  compact?: boolean;
 }) {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -267,6 +271,71 @@ export function AssetManager({
     </div>
   );
 
+  // The latest build, then the older ones (collapsed) — shared by both layouts. A function, so it
+  // only renders once there are assets.
+  const renderAssetList = () => (
+    <div className="space-y-2">
+      {/* Latest build (default). */}
+      <div className="divide-y divide-border rounded-md border border-border">
+        {renderRow(assets[0], true)}
+      </div>
+      {/* Older builds — full history, collapsed by default. */}
+      {assets.length > 1 && (
+        <div>
+          <button
+            type="button"
+            className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => setShowHistory((v) => !v)}
+          >
+            {showHistory ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            Build history ({assets.length - 1})
+          </button>
+          {showHistory && (
+            <div className="mt-1 divide-y divide-border rounded-md border border-border">
+              {assets.slice(1).map((a) => renderRow(a, false))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  if (compact) {
+    return (
+      <section>
+        <div className="flex h-8 items-center gap-2.5">
+          <Package aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <h3 className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title="Upload an APK, build, or binary to attach it here.">
+            Artifacts
+          </h3>
+          <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{isLoading ? '…' : assets.length}</span>
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => handleFiles(e.target.files)}
+          />
+          <button
+            type="button"
+            aria-label="Upload artifact"
+            title="Upload artifact"
+            disabled={uploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          >
+            {uploading ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : <Upload aria-hidden className="h-4 w-4" />}
+          </button>
+        </div>
+        {(uploading || (!isLoading && assets.length > 0)) && (
+          <div className="space-y-2 pb-2 pl-[26px]">
+            {uploading && <Progress value={progress} className="h-1.5" />}
+            {!isLoading && assets.length > 0 && renderAssetList()}
+          </div>
+        )}
+      </section>
+    );
+  }
+
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between">
@@ -294,30 +363,7 @@ export function AssetManager({
           No artifacts yet. Upload an APK, build, or binary to attach it here.
         </p>
       ) : (
-        <div className="space-y-2">
-          {/* Latest build (default). */}
-          <div className="divide-y divide-border rounded-md border border-border">
-            {renderRow(assets[0], true)}
-          </div>
-          {/* Older builds — full history, collapsed by default. */}
-          {assets.length > 1 && (
-            <div>
-              <button
-                type="button"
-                className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-                onClick={() => setShowHistory((v) => !v)}
-              >
-                {showHistory ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                Build history ({assets.length - 1})
-              </button>
-              {showHistory && (
-                <div className="mt-1 divide-y divide-border rounded-md border border-border">
-                  {assets.slice(1).map((a) => renderRow(a, false))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+        renderAssetList()
       )}
     </div>
   );

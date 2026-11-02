@@ -6,7 +6,6 @@ import { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/markdown';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { AssetManager } from '@/components/artifacts/asset-manager';
 import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
 import { AttachmentList } from '@/components/attachments/attachment-list';
@@ -26,6 +25,10 @@ import { WorkCard, AddressedMark, type AgentActivity, type AgentLane, type Journ
 import { TeamCard } from './team-card';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
+import { SideAction, SideHeading, SideSection } from './side-section';
+import { AssistantSlot } from '@/components/workspace/assistant-shell';
+import { useCurrentUser } from '@/lib/use-current-user';
+import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -68,7 +71,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot } from 'lucide-react';
+import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot, ChevronLeft, ChevronRight, Github, Link2, Link as LinkIcon, Target, Rocket } from 'lucide-react';
 
 // ---------- Types ----------
 
@@ -98,8 +101,8 @@ interface TimelineEvent {
   assignee?: UserData;
   labels?: LabelData[];
   milestone?: string;
-  oldPriority?: Priority;
-  newPriority?: Priority;
+  oldPriority?: Priority | null;
+  newPriority?: Priority | null;
   summary?: string;  // pre-rendered description for server audit events
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
@@ -158,7 +161,7 @@ function stateDisplayLabel(state: string): string {
   return labels[state] || state;
 }
 
-function PriorityBadge({ priority }: { priority: Priority }) {
+function PriorityBadge({ priority }: { priority?: Priority | string | null }) {
   const config: Record<Priority, { label: string; className: string; icon: React.ReactNode }> = {
     critical: {
       label: 'Critical',
@@ -182,7 +185,12 @@ function PriorityBadge({ priority }: { priority: Priority }) {
     },
   };
 
-  const { label, className, icon } = config[priority];
+  // Unknown or missing values (e.g. no priority before the first change) get a neutral badge.
+  const { label, className, icon } = (priority && config[priority as Priority]) || {
+    label: priority ? String(priority).charAt(0).toUpperCase() + String(priority).slice(1) : 'None',
+    className: 'bg-muted text-muted-foreground border-border',
+    icon: null,
+  };
 
   return (
     <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border ${className}`}>
@@ -335,6 +343,9 @@ export default function IssuePage() {
   const [editTitle, setEditTitle] = useState(title);
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
+  // The comment box starts as one line ("Leave a comment…") and opens into the full editor.
+  const [composerOpen, setComposerOpen] = useState(false);
+  const { user: currentUser } = useCurrentUser();
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   // Description attachments: those already on the issue body, plus new ones picked while editing.
   const [bodyAttachments, setBodyAttachments] = useState<any[]>([]);
@@ -520,6 +531,7 @@ export default function IssuePage() {
         // into the summary text.
         const isPrLink = e.event_type === 'pr_linked';
         const isCommitLink = e.event_type === 'commit_linked';
+        const isPriority = e.event_type === 'priority_changed';
         // Run events carry the run id in their comment ("run <uuid>" / "run <uuid> <status>").
         // Pull it out so we can deep-link to the run page instead of printing a raw uuid.
         const isRunEvent = e.event_type === 'run_started' || e.event_type === 'run_completed';
@@ -538,7 +550,9 @@ export default function IssuePage() {
           id: e.id || `act-${i}`,
           type: e.event_type || 'event',
           user: { username: e.actor || 'system', avatarUrl: null },
-          summary: suppressExtra ? base : base + extra,
+          summary: isPriority ? undefined : suppressExtra ? base : base + extra,
+          oldPriority: isPriority ? (e.old_value || null) : undefined,
+          newPriority: isPriority ? (e.new_value || null) : undefined,
           linkUrl: isPrLink ? (e.new_value || undefined) : undefined,
           linkRef: isPrLink ? (e.comment || 'pull request')
                  : isCommitLink ? String(e.new_value || '').slice(0, 8)
@@ -879,23 +893,117 @@ export default function IssuePage() {
     );
   };
 
-  const breadcrumbs = [
-    { title: 'Projects', href: '/repositories' },
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Issues', href: `/${owner}/${repo}/issues` },
-    { title: `#${number}`, isCurrentPage: true },
-  ];
+  // ── Layout A: a slim top bar · the issue (title, description, work, activity) · a properties panel.
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.success('Link copied');
+    } catch {
+      toast.error('Could not copy the link');
+    }
+  };
+  const openDocDialog = async () => {
+    setShowDocDialog(true);
+    setLoadingDocs(true);
+    try {
+      const data = await apiFetch<any>(wsSlug ? `/workspaces/${wsSlug}/documents` : `/repos/${owner}/${repo}/documents`);
+      setAvailableDocs(Array.isArray(data) ? data : data.documents || []);
+    } catch { setAvailableDocs([]); }
+    finally { setLoadingDocs(false); }
+  };
+  const startEditBody = () => {
+    setEditBody(body);
+    setIsEditingBody(true);
+  };
+  const me = currentUser?.username ?? null;
+
+  // Flat items inside the top bar's pressed-in group (they rise on hover, like the Documents header).
+  const wellItem = 'inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-card data-[state=open]:text-foreground';
+  const wellIcon = 'inset-well-item grid h-[26px] w-[30px] place-items-center rounded-[7px] text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-card data-[state=open]:text-foreground';
+
+  // Top bar: back to Issues and where you are; the issue's actions (copy link · edit · more) with
+  // Close / Reopen as the main button.
+  const topBar = (
+    <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-4">
+      <Link
+        href={`/${owner}/${repo}/issues`}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md pl-1 pr-2 text-[13px] font-medium text-foreground/75 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ChevronLeft aria-hidden className="h-4 w-4" />
+        Issues
+      </Link>
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+        <span aria-hidden>/</span>
+        <Link href={`/${owner}/${repo}`} className="truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          {repo}
+        </Link>
+        <span aria-hidden>/</span>
+        <span aria-current="page" className="shrink-0 font-semibold text-foreground">#{number}</span>
+      </nav>
+      {issue && (
+        <div className="ml-auto flex shrink-0 items-center gap-2.5">
+          <div role="group" aria-label="Issue actions" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+            <button type="button" onClick={copyLink} aria-label="Copy link" title="Copy link" className={wellIcon}>
+              <LinkIcon aria-hidden className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditTitle(title);
+                setIsEditingTitle(true);
+              }}
+              title="Edit the title"
+              className={wellItem}
+            >
+              <Pencil aria-hidden className="h-3.5 w-3.5" />
+              Edit
+            </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger aria-label="More actions" title="More actions" className={wellIcon}>
+                <MoreHorizontal aria-hidden className="h-4 w-4" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem className="cursor-pointer" onClick={startEditBody}>
+                  <Pencil className="mr-2 h-4 w-4" /> Edit description
+                </DropdownMenuItem>
+                <DropdownMenuItem className="cursor-pointer" onClick={copyLink}>
+                  <LinkIcon className="mr-2 h-4 w-4" /> Copy link
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <span aria-hidden className="h-5 w-px bg-foreground/15" />
+          <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
+            <button
+              type="button"
+              onClick={toggleIssueState}
+              disabled={checkingGates}
+              className="inline-flex h-[26px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+            >
+              {checkingGates ? (
+                <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
+              ) : issueState === 'open' ? (
+                <CheckCircle aria-hidden className="h-4 w-4" />
+              ) : (
+                <RotateCcw aria-hidden className="h-4 w-4" />
+              )}
+              {issueState === 'open' ? 'Close issue' : 'Reopen issue'}
+            </button>
+          </div>
+        </div>
+      )}
+    </header>
+  );
 
   // No mock fallback: if the issue couldn't be loaded, show a not-found state.
   if (notFound && !apiIssue) {
     return (
-      <div className="space-y-6">
-        <Breadcrumb items={breadcrumbs} />
+      <div className="flex min-h-0 flex-1 flex-col bg-card">
+        {topBar}
         <div className="flex flex-col items-center justify-center py-24 text-center">
-          <h2 className="text-lg font-semibold mb-1">Issue not found</h2>
-          <p className="text-sm text-muted-foreground mb-4">Issue #{number} doesn&apos;t exist or was removed.</p>
-          <Link href={`/${owner}/${repo}/issues`} className="text-sm rounded-md border px-3 py-1.5 hover:bg-muted transition-colors">
+          <h1 className="mb-1 text-lg font-semibold">Issue not found</h1>
+          <p className="mb-4 text-sm text-muted-foreground">Issue #{number} doesn&apos;t exist or was removed.</p>
+          <Link href={`/${owner}/${repo}/issues`} className="rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-muted">
             Back to Issues
           </Link>
         </div>
@@ -906,121 +1014,181 @@ export default function IssuePage() {
   // Still fetching the real issue — show a loading state, never fabricated data.
   if (!issue) {
     return (
-      <div className="space-y-6">
-        <div className="container mx-auto px-4 py-4">
-          <Breadcrumb items={breadcrumbs} />
-        </div>
+      <div className="flex min-h-0 flex-1 flex-col bg-card">
+        {topBar}
         <div className="flex flex-col items-center justify-center py-24 text-center">
-          <Loader2 className="h-6 w-6 animate-spin text-muted-foreground mb-3" />
+          <Loader2 className="mb-3 h-6 w-6 animate-spin text-muted-foreground" />
           <p className="text-sm text-muted-foreground">Loading issue #{number}…</p>
         </div>
       </div>
     );
   }
 
+  const statusPill = (
+    <span
+      className={cn(
+        'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold',
+        issueState === 'open'
+          ? 'bg-green-100 text-green-800 dark:bg-green-950/60 dark:text-green-300'
+          : 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300',
+      )}
+    >
+      {issueState === 'open' ? <AlertCircle aria-hidden className="h-3.5 w-3.5" /> : <CheckCircle aria-hidden className="h-3.5 w-3.5" />}
+      {issueState === 'open' ? 'Open' : 'Closed'}
+    </span>
+  );
+  const PRIORITY_META: Record<Priority, { label: string; icon: React.ReactNode }> = {
+    critical: { label: 'Critical', icon: <Flame aria-hidden className="h-4 w-4 text-red-600" /> },
+    high: { label: 'High', icon: <ArrowUp aria-hidden className="h-4 w-4 text-orange-600" /> },
+    normal: { label: 'Normal', icon: <Minus aria-hidden className="h-4 w-4 text-blue-600" /> },
+    low: { label: 'Low', icon: <ArrowDown aria-hidden className="h-4 w-4 text-muted-foreground" /> },
+  };
+  // A property row: its name, and its value — which is also the button that changes it (no gear icons).
+  const propValue = 'flex min-h-[30px] w-full min-w-0 flex-wrap items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-[13px] outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted';
+  const propRow = (label: string, control: React.ReactNode) => (
+    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-2">
+      <span aria-hidden className="text-[12.5px] text-muted-foreground">{label}</span>
+      <div className="-ml-1.5 min-w-0">{control}</div>
+    </div>
+  );
+  const srName = (label: string) => <span className="sr-only">{label}: </span>;
+  const addHint = (text: string) => (
+    <span className="inline-flex items-center gap-1 text-muted-foreground">
+      <Plus aria-hidden className="h-3.5 w-3.5" />
+      {text}
+    </span>
+  );
+  const milestoneDue = milestones.find((m) => m.id === milestoneId)?.due_date;
+  const releaseName = availableReleases.find((r) => r.id === releaseId)?.name;
+
   return (
-    <div className="space-y-6">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col bg-card">
+      {topBar}
 
-      <div className="container mx-auto px-4 py-6 space-y-6">
-        {/* Issue header */}
-        <div className="space-y-3">
-          {/* Title */}
-          {isEditingTitle ? (
-            <div className="flex items-center gap-2">
-              <Input
-                value={editTitle}
-                onChange={(e) => setEditTitle(e.target.value)}
-                className="text-xl font-bold flex-1"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') saveTitle();
-                  if (e.key === 'Escape') cancelTitleEdit();
-                }}
-              />
-              <Button size="sm" onClick={saveTitle}>
-                <Check className="h-4 w-4" />
-              </Button>
-              <Button variant="outline" size="sm" onClick={cancelTitleEdit}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-          ) : (
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-baseline gap-2 flex-wrap">
-                <h1 className="t-h1">{title}</h1>
-                <span className="text-2xl text-muted-foreground font-light">#{issueNumber}</span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="flex-shrink-0"
-                onClick={() => {
-                  setEditTitle(title);
-                  setIsEditingTitle(true);
-                }}
-              >
-                <Edit3 className="h-4 w-4 mr-1.5" />
-                Edit
-              </Button>
-            </div>
-          )}
-
-          {/* Meta line */}
-          <div className="flex items-center gap-3 flex-wrap">
-            {/* The redesigned page (docs/issue-details-redesign.md) lives beside this one for comparison. */}
-            <Link href={`/${owner}/${repo}/issues/${issueNumber}/v2`} className="order-last ml-auto text-[12px] text-muted-foreground underline hover:text-foreground">
-              Try the new issue page
-            </Link>
-            <IssueTypeBadge type={issue?.type} className="px-2 py-1 text-xs" />
-            <span
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${
-                issueState === 'open'
-                  ? 'bg-green-100 text-green-800'
-                  : 'bg-purple-100 text-purple-800'
-              }`}
-            >
-              {issueState === 'open' ? (
-                <AlertCircle className="h-4 w-4" />
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
+        {/* The issue: title, description, the agent's work, then the activity and a comment box. */}
+        <div className="min-w-0 flex-1 lg:overflow-y-auto">
+          <div className="mx-auto w-full max-w-[980px] space-y-6 px-6 pb-10 pt-6 lg:px-8">
+            <div>
+              {isEditingTitle ? (
+                <div className="flex items-center gap-2">
+                  <Input
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="text-xl font-bold flex-1"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') saveTitle();
+                      if (e.key === 'Escape') cancelTitleEdit();
+                    }}
+                  />
+                  <Button size="sm" onClick={saveTitle}>
+                    <Check className="h-4 w-4" />
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={cancelTitleEdit}>
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
               ) : (
-                <CheckCircle className="h-4 w-4" />
+                <h1 className="text-[22px] font-bold leading-7 tracking-tight">
+                  {title}
+                  <span className="ml-2 font-normal text-muted-foreground">#{issueNumber}</span>
+                </h1>
               )}
-              {issueState === 'open' ? 'Open' : 'Closed'}
-            </span>
-            <span className="text-sm text-muted-foreground">
-              <strong>{issue.author.username}</strong> opened this issue{' '}
-              {relativeTime(issue.createdAt)}
-            </span>
-            <span className="text-sm text-muted-foreground">
-              - {commentCount} comment{commentCount !== 1 ? 's' : ''}
-            </span>
-          </div>
-
-          {fieldError && (
-            <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
-              <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
-              <span className="min-w-0">{fieldError}</span>
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+                {statusPill}
+                <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
+                <span>
+                  <strong className="font-semibold text-foreground">{issue.author.username}</strong> opened this{' '}
+                  {relativeTime(issue.createdAt)}
+                </span>
+                <span aria-hidden>·</span>
+                <span>
+                  {commentCount} comment{commentCount !== 1 ? 's' : ''}
+                </span>
+                {/* The redesigned page (docs/issue-details-redesign.md) lives beside this one for comparison. */}
+                <Link href={`/${owner}/${repo}/issues/${issueNumber}/v2`} className="ml-auto text-[12px] text-muted-foreground underline hover:text-foreground">
+                  Try the new issue page
+                </Link>
+              </div>
+              {fieldError && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border bg-red-50/50 p-3 text-sm text-red-800">
+                  <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-500" />
+                  <span className="min-w-0">{fieldError}</span>
+                </div>
+              )}
+              {stateError && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border bg-red-50/50 p-3 text-sm text-red-800">
+                  <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-500" />
+                  <span className="min-w-0">{stateError}</span>
+                </div>
+              )}
             </div>
-          )}
 
-          {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
-          <WhatsChangedBanner
-            viewPath={`/repos/${owner}/${repo}/issues/${issueNumber}/view`}
-            storageKey={`${owner}/${repo}#${issueNumber}`}
-            events={timeline}
-            staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
-            onUpdateDoc={(docId, n) => void linkDocument(docId, n)}
-          />
+            {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
+            <WhatsChangedBanner
+              viewPath={`/repos/${owner}/${repo}/issues/${issueNumber}/view`}
+              storageKey={`${owner}/${repo}#${issueNumber}`}
+              events={timeline}
+              staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
+              onUpdateDoc={(docId, n) => void linkDocument(docId, n)}
+            />
 
-          <Separator />
-        </div>
+            {/* Description — the issue's own text (edit it from the pencil on hover, or "⋯ → Edit description"). */}
+            <section aria-label="Description" className="group relative">
+              {isEditingBody ? (
+                <div className="space-y-3">
+                  <RichTextEditor
+                    value={editBody}
+                    onChange={setEditBody}
+                    minHeight="min-h-[240px]"
+                    className="rounded-md border"
+                  />
+                  <AttachmentList attachments={bodyAttachments} />
+                  <AttachmentUploader
+                    owner={owner}
+                    repo={repo}
+                    issueNumber={Number(issueNumber)}
+                    value={editBodyAttachments}
+                    onChange={setEditBodyAttachments}
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" onClick={cancelBodyEdit}>
+                      Cancel
+                    </Button>
+                    <Button size="sm" onClick={saveBody}>
+                      Update
+                    </Button>
+                  </div>
+                </div>
+              ) : body.trim() ? (
+                <>
+                  <div
+                    className="prose prose-sm max-w-none pr-8 text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5"
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }}
+                  />
+                  <button
+                    type="button"
+                    onClick={startEditBody}
+                    aria-label="Edit description"
+                    title="Edit description"
+                    className="absolute right-0 top-0 grid h-7 w-7 place-items-center rounded-md text-muted-foreground opacity-0 outline-none transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover:opacity-100"
+                  >
+                    <Pencil aria-hidden className="h-3.5 w-3.5" />
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startEditBody}
+                  className="inline-flex items-center gap-1.5 rounded-md text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <Plus aria-hidden className="h-3.5 w-3.5" /> Add a description
+                </button>
+              )}
+              {!isEditingBody && <AttachmentList attachments={bodyAttachments} />}
+            </section>
 
-        {/* Content grid */}
-        <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
-          {/* Main content */}
-          <div className="space-y-4 min-w-0">
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (
               <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} />
@@ -1035,728 +1203,547 @@ export default function IssuePage() {
             {/* Issue files with versions, and what each PR / hand-off was built from. */}
             <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
-            {/* Issue body */}
-            <div className="relative">
-              {/* Connector line */}
-              <div className="absolute left-5 top-12 bottom-0 w-px bg-border" />
-
-              <Card className="relative">
-                <CardHeader className="pb-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-3">
-                      <Avatar className="h-8 w-8">
-                        <AvatarFallback className="text-sm">
-                          {issue.author.username.charAt(0).toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <div className="flex items-center gap-2 text-sm">
-                        <span className="font-semibold">{issue.author.username}</span>
-                        <span className="text-muted-foreground">
-                          commented {relativeTime(issue.createdAt)}
-                        </span>
-                      </div>
-                    </div>
-                    {!isEditingBody && (
-                      <DropdownMenu>
-                        <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                          <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem
-                            className="cursor-pointer"
-                            onClick={() => {
-                              setEditBody(body);
-                              setIsEditingBody(true);
-                            }}
-                          >
-                            <Pencil className="h-4 w-4 mr-2" />
-                            Edit
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    )}
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  {isEditingBody ? (
-                    <div className="space-y-3">
-                      <RichTextEditor
-                        value={editBody}
-                        onChange={setEditBody}
-                        minHeight="min-h-[240px]"
-                        className="rounded-md border"
-                      />
-                      <AttachmentList attachments={bodyAttachments} />
-                      <AttachmentUploader
-                        owner={owner}
-                        repo={repo}
-                        issueNumber={Number(issueNumber)}
-                        value={editBodyAttachments}
-                        onChange={setEditBodyAttachments}
-                      />
-                      <div className="flex items-center justify-end gap-2">
-                        <Button variant="outline" size="sm" onClick={cancelBodyEdit}>
-                          Cancel
-                        </Button>
-                        <Button size="sm" onClick={saveBody}>
-                          Update
-                        </Button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className="prose prose-sm max-w-none text-foreground"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }}
-                    />
-                  )}
-                  {!isEditingBody && <AttachmentList attachments={bodyAttachments} />}
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Timeline */}
-            <div className="space-y-0">
-              {timelineView.map((item) => ((event: TimelineEvent) => (
-                <div key={event.id} className="relative">
-                  {/* Connector line */}
-                  <div className="absolute left-5 top-0 bottom-0 w-px bg-border" />
-
-                  {event.type === 'comment' ? (
-                    <Card className="relative ml-0 mb-4">
-                      <CardHeader className="pb-3">
-                        <div className="flex items-center gap-3">
-                          <Avatar className="h-8 w-8">
-                            <AvatarFallback className="text-sm">
-                              {event.user.username.charAt(0).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
-                          <div className="flex items-center gap-2 text-sm">
-                            <span className="font-semibold">{event.user.username}</span>
-                            <span className="text-muted-foreground">
-                              commented {relativeTime(event.createdAt)}
-                            </span>
-                            {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
-                          </div>
+            {/* Activity — comments and changes, then the comment box. */}
+            <section aria-labelledby="issue-activity">
+              <h2 id="issue-activity" className="mb-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                Activity
+              </h2>
+              <div className="space-y-3">
+                {timelineView.map((item) => ((event: TimelineEvent) => (
+                  event.type === 'comment' ? (
+                    <div key={event.id} className="flex gap-3">
+                      <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent text-[10.5px] font-semibold text-accent-foreground">
+                        {event.user.username.slice(0, 2).toUpperCase()}
+                      </span>
+                      <div className="min-w-0 flex-1 rounded-xl border border-border px-4 py-3">
+                        <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
+                          <span className="font-semibold text-foreground">{event.user.username}</span>
+                          <span>commented {relativeTime(event.createdAt)}</span>
+                          {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
                         </div>
-                      </CardHeader>
-                      <CardContent>
                         <div
-                          className="prose prose-sm max-w-none text-foreground"
+                          className="prose prose-sm max-w-none text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5"
                           dangerouslySetInnerHTML={{ __html: renderMarkdown(event.body || '') }}
                         />
                         <AttachmentList attachments={event.attachments as any} />
-                      </CardContent>
-                    </Card>
+                      </div>
+                    </div>
                   ) : (
-                    <div className="flex items-center gap-3 py-3 pl-2 text-sm text-muted-foreground relative">
-                      <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center flex-shrink-0 z-10">
-                        {event.type === 'assigned' && <UserPlus className="h-3.5 w-3.5" />}
-                        {event.type === 'unassigned' && <User className="h-3.5 w-3.5" />}
-                        {event.type === 'labeled' && <Tag className="h-3.5 w-3.5" />}
-                        {event.type === 'unlabeled' && <Tag className="h-3.5 w-3.5" />}
-                        {event.type === 'closed' && <XCircle className="h-3.5 w-3.5 text-purple-600" />}
-                        {event.type === 'reopened' && <RotateCcw className="h-3.5 w-3.5 text-green-600" />}
-                        {event.type === 'milestoned' && <Calendar className="h-3.5 w-3.5" />}
-                        {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
-                        {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
-                        {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
-                        {(event.type === 'run_started' || event.type === 'run_completed') && <Bot className="h-3.5 w-3.5 text-indigo-600" />}
-                      </div>
-                      <div className="flex-1 flex items-center gap-1 flex-wrap">
-                        <strong className="text-foreground">{event.user.username}</strong>
-                        {(event.actorType === 'agent' || event.actorType === 'api_key') && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
-                            title={event.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}>
-                            <Bot className="h-3 w-3" />{event.actorType === 'api_key' ? 'API key' : 'agent'}
-                          </span>
-                        )}
-                        {event.summary && <span className={event.undoneAt ? 'line-through' : undefined}>{event.summary}</span>}
-                        {event.undoneAt && <span className="text-xs">(undone)</span>}
-                        {!event.summary && event.type === 'assigned' && event.assignee && (
-                          <>
-                            <span>assigned</span>
-                            <strong className="text-foreground">{event.assignee.username}</strong>
-                          </>
-                        )}
-                        {event.type === 'labeled' && event.labels && (
-                          <>
-                            <span>added</span>
-                            {event.labels.map((l) => (
-                              <Badge
-                                key={l.name}
-                                variant="outline"
-                                className="text-[11px] px-1.5 py-0"
-                                style={{
-                                  backgroundColor: `${l.color}18`,
-                                  borderColor: l.color,
-                                  color: l.color,
-                                }}
-                              >
-                                {l.name}
-                              </Badge>
-                            ))}
-                            <span>label</span>
-                          </>
-                        )}
-                        {event.type === 'milestoned' && (
-                          <>
-                            <span>added this to the</span>
-                            <strong className="text-foreground">{event.milestone}</strong>
-                            <span>milestone</span>
-                          </>
-                        )}
-                        {event.type === 'priority_changed' && (
-                          <>
-                            <span>changed priority from</span>
-                            <PriorityBadge priority={event.oldPriority!} />
-                            <span>to</span>
-                            <PriorityBadge priority={event.newPriority!} />
-                          </>
-                        )}
-                        {!event.summary && event.type === 'closed' && <span>closed this issue</span>}
-                        {!event.summary && event.type === 'reopened' && <span>reopened this issue</span>}
-                        {event.type === 'pr_linked' && event.linkUrl && (
-                          <a
-                            href={event.linkUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-primary hover:underline inline-flex items-center gap-1"
-                          >
-                            {event.linkRef}
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        {event.type === 'commit_linked' && event.linkRef && (
-                          <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
-                        )}
-                        {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
-                          <code className="text-[11px]" title={`Agent run ${event.runId}`}>{event.runId.slice(0, 8)}</code>
-                        )}
-                      </div>
-                      <span className="text-xs flex-shrink-0">{relativeTime(event.createdAt)}</span>
+                    <div key={event.id} className="flex items-center gap-3 text-[13px] text-muted-foreground">
+                      <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-muted">
+                                              {event.type === 'assigned' && <UserPlus className="h-3.5 w-3.5" />}
+                                              {event.type === 'unassigned' && <User className="h-3.5 w-3.5" />}
+                                              {event.type === 'labeled' && <Tag className="h-3.5 w-3.5" />}
+                                              {event.type === 'unlabeled' && <Tag className="h-3.5 w-3.5" />}
+                                              {event.type === 'closed' && <XCircle className="h-3.5 w-3.5 text-purple-600" />}
+                                              {event.type === 'reopened' && <RotateCcw className="h-3.5 w-3.5 text-green-600" />}
+                                              {event.type === 'milestoned' && <Calendar className="h-3.5 w-3.5" />}
+                                              {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
+                                              {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
+                                              {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
+                                              {(event.type === 'run_started' || event.type === 'run_completed') && <Bot className="h-3.5 w-3.5 text-indigo-600" />}
+                                            </div>
+                                            <div className="flex-1 flex items-center gap-1 flex-wrap">
+                                              <strong className="text-foreground">{event.user.username}</strong>
+                                              {(event.actorType === 'agent' || event.actorType === 'api_key') && (
+                                                <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                                  title={event.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}>
+                                                  <Bot className="h-3 w-3" />{event.actorType === 'api_key' ? 'API key' : 'agent'}
+                                                </span>
+                                              )}
+                                              {event.summary && <span className={event.undoneAt ? 'line-through' : undefined}>{event.summary}</span>}
+                                              {event.undoneAt && <span className="text-xs">(undone)</span>}
+                                              {!event.summary && event.type === 'assigned' && event.assignee && (
+                                                <>
+                                                  <span>assigned</span>
+                                                  <strong className="text-foreground">{event.assignee.username}</strong>
+                                                </>
+                                              )}
+                                              {event.type === 'labeled' && event.labels && (
+                                                <>
+                                                  <span>added</span>
+                                                  {event.labels.map((l) => (
+                                                    <Badge
+                                                      key={l.name}
+                                                      variant="outline"
+                                                      className="text-[11px] px-1.5 py-0"
+                                                      style={{
+                                                        backgroundColor: `${l.color}18`,
+                                                        borderColor: l.color,
+                                                        color: l.color,
+                                                      }}
+                                                    >
+                                                      {l.name}
+                                                    </Badge>
+                                                  ))}
+                                                  <span>label</span>
+                                                </>
+                                              )}
+                                              {event.type === 'milestoned' && (
+                                                <>
+                                                  <span>added this to the</span>
+                                                  <strong className="text-foreground">{event.milestone}</strong>
+                                                  <span>milestone</span>
+                                                </>
+                                              )}
+                                              {event.type === 'priority_changed' && (
+                                                <>
+                                                  <span>changed priority from</span>
+                                                  <PriorityBadge priority={event.oldPriority} />
+                                                  <span>to</span>
+                                                  <PriorityBadge priority={event.newPriority} />
+                                                </>
+                                              )}
+                                              {!event.summary && event.type === 'closed' && <span>closed this issue</span>}
+                                              {!event.summary && event.type === 'reopened' && <span>reopened this issue</span>}
+                                              {event.type === 'pr_linked' && event.linkUrl && (
+                                                <a
+                                                  href={event.linkUrl}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="text-primary hover:underline inline-flex items-center gap-1"
+                                                >
+                                                  {event.linkRef}
+                                                  <ExternalLink className="h-3 w-3" />
+                                                </a>
+                                              )}
+                                              {event.type === 'commit_linked' && event.linkRef && (
+                                                <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
+                                              )}
+                                              {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
+                                                <code className="text-[11px]" title={`Agent run ${event.runId}`}>{event.runId.slice(0, 8)}</code>
+                                              )}
+                                            </div>
+                                            <span className="shrink-0 text-xs">{relativeTime(event.createdAt)}</span>
                     </div>
-                  )}
-                </div>
-              ))(item.event))}
-            </div>
+                  )
+                ))(item.event))}
+              </div>
 
-            {/* Add comment */}
-            <div className="relative">
-              <div className="absolute left-5 top-0 h-4 w-px bg-border" />
-            </div>
-
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center gap-3">
-                  <Avatar className="h-8 w-8">
-                    <AvatarFallback className="text-sm">Y</AvatarFallback>
-                  </Avatar>
-                  <span className="text-sm font-medium">Add a comment</span>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  <RichTextEditor
-                    value={commentText}
-                    onChange={setCommentText}
-                    minHeight="min-h-[120px]"
-                    className="rounded-md border"
-                  />
-
-                  <p className="text-xs text-muted-foreground">
-                    Rich text — headings, lists, bold, code. Type @username to mention someone.
-                  </p>
-
-                  <AttachmentUploader
-                    owner={owner}
-                    repo={repo}
-                    issueNumber={Number(issueNumber)}
-                    value={commentAttachments}
-                    onChange={setCommentAttachments}
-                  />
-
-                  {stateError && (
-                    <div className="flex items-start gap-2 p-3 border rounded-lg bg-red-50/50 text-sm text-red-800">
-                      <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0 text-red-500" />
-                      <span className="min-w-0">{stateError}</span>
+              <div className="mt-4 flex gap-3">
+                <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary text-[10.5px] font-semibold text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary">
+                  {(me || 'Y').slice(0, 2).toUpperCase()}
+                </span>
+                {composerOpen ? (
+                  <div className="min-w-0 flex-1 space-y-3 rounded-xl border border-border p-3">
+                    <RichTextEditor
+                      value={commentText}
+                      onChange={setCommentText}
+                      minHeight="min-h-[120px]"
+                      className="rounded-md border"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Rich text — headings, lists, bold, code. Type @username to mention someone.
+                    </p>
+                    <AttachmentUploader
+                      owner={owner}
+                      repo={repo}
+                      issueNumber={Number(issueNumber)}
+                      value={commentAttachments}
+                      onChange={setCommentAttachments}
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      <Button variant="ghost" size="sm" onClick={() => setComposerOpen(false)}>
+                        Cancel
+                      </Button>
+                      <Button size="sm" disabled={!commentText.trim()} onClick={addComment}>
+                        <MessageSquare className="mr-1.5 h-4 w-4" />
+                        Comment
+                      </Button>
                     </div>
-                  )}
-
-                  <div className="flex items-center justify-between">
-                    <div>
-                      {issueState === 'open' ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={toggleIssueState}
-                          disabled={checkingGates}
-                          className="text-purple-700 border-purple-200 hover:bg-purple-50"
-                        >
-                          {checkingGates ? (
-                            <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-                          ) : (
-                            <CheckCircle className="h-4 w-4 mr-1.5" />
-                          )}
-                          Close issue
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={toggleIssueState}
-                          disabled={checkingGates}
-                          className="text-green-700 border-green-200 hover:bg-green-50"
-                        >
-                          {checkingGates ? (
-                            <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-                          ) : (
-                            <AlertCircle className="h-4 w-4 mr-1.5" />
-                          )}
-                          Reopen issue
-                        </Button>
-                      )}
-                    </div>
-                    <Button
-                      size="sm"
-                      disabled={!commentText.trim()}
-                      onClick={addComment}
-                    >
-                      <MessageSquare className="h-4 w-4 mr-1.5" />
-                      Comment
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Sidebar */}
-          <div className="space-y-1">
-            {/* Assignees */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Assignees
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {availableAssignees.length === 0 && (
-                      <DropdownMenuItem className="text-muted-foreground opacity-60">
-                        No assignable users
-                      </DropdownMenuItem>
-                    )}
-                    {availableAssignees.map((a) => (
-                      <DropdownMenuItem
-                        key={a.username}
-                        className="cursor-pointer"
-                        onClick={() => toggleAssignee(a)}
-                      >
-                        <div className="flex items-center gap-2 w-full">
-                          <Avatar className="h-5 w-5">
-                            <AvatarFallback className="text-[10px]">
-                              {a.username.charAt(0).toUpperCase()}
-                            </AvatarFallback>
-                          </Avatar>
-                          <span className="flex-1">{a.username}</span>
-                          {assignees.some((x) => x.username === a.username) && (
-                            <Check className="h-4 w-4 text-primary" />
-                          )}
-                        </div>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              {assignees.length > 0 ? (
-                <div className="space-y-2">
-                  {assignees.map((a) => (
-                    <div key={a.username} className="flex items-center gap-2">
-                      <Avatar className="h-6 w-6">
-                        <AvatarFallback className="text-xs">
-                          {a.username.charAt(0).toUpperCase()}
-                        </AvatarFallback>
-                      </Avatar>
-                      <span className="text-sm font-medium">{a.username}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  No one -- <button className="text-primary hover:underline">assign yourself</button>
-                </p>
-              )}
-            </div>
-
-            {/* Labels */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Labels
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {availableLabels.length === 0 && (
-                      <DropdownMenuItem className="text-muted-foreground opacity-60">
-                        No labels in this repo
-                      </DropdownMenuItem>
-                    )}
-                    {availableLabels.map((l) => (
-                      <DropdownMenuItem
-                        key={l.name}
-                        className="cursor-pointer"
-                        onClick={() => toggleLabel(l)}
-                      >
-                        <div className="flex items-center gap-2 w-full">
-                          <span
-                            className="h-3 w-3 rounded-full inline-block flex-shrink-0"
-                            style={{ backgroundColor: l.color }}
-                          />
-                          <span className="flex-1">{l.name}</span>
-                          {labels.some((x) => x.name === l.name) && (
-                            <Check className="h-4 w-4 text-primary" />
-                          )}
-                        </div>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              {labels.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
-                  {labels.map((l) => (
-                    <Badge
-                      key={l.name}
-                      variant="outline"
-                      className="text-[11px]"
-                      style={{
-                        backgroundColor: `${l.color}18`,
-                        borderColor: l.color,
-                        color: l.color,
-                      }}
-                    >
-                      {l.name}
-                    </Badge>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">None yet</p>
-              )}
-            </div>
-
-            {/* Priority */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Priority
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {(['critical', 'high', 'normal', 'low'] as Priority[]).map((p) => (
-                      <DropdownMenuItem
-                        key={p}
-                        className="cursor-pointer"
-                        onClick={() => handleSetPriority(p)}
-                      >
-                        <div className="flex items-center gap-2 w-full">
-                          <PriorityBadge priority={p} />
-                          {priority === p && (
-                            <Check className="h-4 w-4 text-primary ml-auto" />
-                          )}
-                        </div>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <PriorityBadge priority={priority} />
-            </div>
-
-            {/* Milestone */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Milestone
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      className="cursor-pointer text-muted-foreground"
-                      onClick={() => handleSetMilestone(null)}
-                    >
-                      No milestone
-                    </DropdownMenuItem>
-                    {milestones.length > 0 && <DropdownMenuSeparator />}
-                    {milestones.map((m) => (
-                      <DropdownMenuItem
-                        key={m.id}
-                        className={`cursor-pointer ${m.id === milestoneId ? 'font-semibold' : 'font-medium'}`}
-                        onClick={() => handleSetMilestone(m.id)}
-                      >
-                        {m.id === milestoneId ? '✓ ' : ''}{m.title}
-                      </DropdownMenuItem>
-                    ))}
-                    {milestones.length === 0 && (
-                      <DropdownMenuItem className="text-muted-foreground opacity-60">
-                        No milestones in this repo
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              {milestoneTitle ? (
-                <div className="space-y-1">
-                  <p className="text-sm font-medium">{milestoneTitle}</p>
-                  {(() => {
-                    const due = milestones.find((m) => m.id === milestoneId)?.due_date;
-                    return due ? (
-                      <p className="text-xs text-muted-foreground">Due {formatDate(due)}</p>
-                    ) : null;
-                  })()}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No milestone</p>
-              )}
-            </div>
-
-            {/* Release */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Release
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      className="cursor-pointer text-muted-foreground"
-                      onClick={() => handleSetRelease(null)}
-                    >
-                      {releaseId === null ? '✓ ' : ''}No release
-                    </DropdownMenuItem>
-                    {availableReleases.length > 0 && <DropdownMenuSeparator />}
-                    {availableReleases.map((r) => (
-                      <DropdownMenuItem
-                        key={r.id}
-                        className={`cursor-pointer ${r.id === releaseId ? 'font-semibold' : ''}`}
-                        onClick={() => handleSetRelease(r.id)}
-                      >
-                        {r.id === releaseId ? '✓ ' : ''}{r.name}
-                      </DropdownMenuItem>
-                    ))}
-                    {availableReleases.length === 0 && (
-                      <DropdownMenuItem className="text-muted-foreground opacity-60">
-                        No releases in this repo
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              {(() => {
-                const rel = availableReleases.find((r) => r.id === releaseId);
-                return rel ? (
-                  <div className="flex items-center gap-2">
-                    <Package className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm">{rel.name}</span>
                   </div>
                 ) : (
-                  <p className="text-sm text-muted-foreground">No release</p>
-                );
-              })()}
-            </div>
-
-            {/* Groups */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Groups
-                </h3>
-                <DropdownMenu>
-                  <DropdownMenuTrigger className="p-1 rounded hover:bg-muted transition-colors">
-                    <Settings2Icon />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {availableGroups.length === 0 && (
-                      <DropdownMenuItem className="text-muted-foreground opacity-60">
-                        No groups in this repo
-                      </DropdownMenuItem>
-                    )}
-                    {availableGroups.map((g) => (
-                      <DropdownMenuItem
-                        key={g.id}
-                        className="cursor-pointer"
-                        onClick={() => toggleGroup(g.id)}
-                      >
-                        <div className="flex items-center gap-2 w-full">
-                          <FolderTree className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                          <span className="flex-1">{g.name}</span>
-                          {groupIds.includes(g.id) && (
-                            <Check className="h-4 w-4 text-primary" />
-                          )}
-                        </div>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  <button
+                    type="button"
+                    onClick={() => setComposerOpen(true)}
+                    className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-border bg-muted/40 px-3.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {commentText.trim() ? 'Continue your comment…' : 'Leave a comment…'}
+                  </button>
+                )}
               </div>
-              {groupIds.length > 0 ? (
-                <div className="space-y-1">
-                  {groupIds.map((gid) => {
-                    const g = availableGroups.find((x) => x.id === gid);
-                    return g ? (
-                      <div key={gid} className="flex items-center gap-2">
-                        <FolderTree className="h-3.5 w-3.5 text-muted-foreground" />
-                        <span className="text-sm">{g.name}</span>
-                      </div>
-                    ) : null;
-                  })}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No groups</p>
-              )}
+            </section>
+          </div>
+        </div>
+
+        {/* Properties panel: the issue's fields, its lifecycle, what it links to, and its development. */}
+        <aside aria-label="Issue details" className="shrink-0 border-t border-border lg:w-[320px] lg:overflow-y-auto lg:border-l lg:border-t-0">
+          <div className="space-y-5 px-4 py-4">
+            <div>
+              <SideHeading>Properties</SideHeading>
+              <div className="mt-1 space-y-0.5">
+                {propRow('Status', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Status')}
+                      {statusPill}
+                      <ChevronDown aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem className="cursor-pointer" disabled={issueState === 'open' || checkingGates} onClick={toggleIssueState}>
+                        <AlertCircle className="mr-2 h-4 w-4 text-green-600" /> Open
+                      </DropdownMenuItem>
+                      <DropdownMenuItem className="cursor-pointer" disabled={issueState === 'closed' || checkingGates} onClick={toggleIssueState}>
+                        <CheckCircle className="mr-2 h-4 w-4 text-purple-600" /> Closed
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Assignees', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Assignees')}
+                      {assignees.length > 0 ? assignees.map((a) => (
+                        <span key={a.username} className="inline-flex items-center gap-1.5">
+                          <span
+                            aria-hidden
+                            className={cn(
+                              'grid h-[22px] w-[22px] place-items-center rounded-full text-[9.5px] font-semibold',
+                              a.username === me
+                                ? 'bg-primary text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary'
+                                : 'bg-accent text-accent-foreground',
+                            )}
+                          >
+                            {a.username.slice(0, 2).toUpperCase()}
+                          </span>
+                          {a.username}
+                        </span>
+                      )) : addHint('Assign')}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          {availableAssignees.length === 0 && (
+                                            <DropdownMenuItem className="text-muted-foreground opacity-60">
+                                              No assignable users
+                                            </DropdownMenuItem>
+                                          )}
+                                          {availableAssignees.map((a) => (
+                                            <DropdownMenuItem
+                                              key={a.username}
+                                              className="cursor-pointer"
+                                              onClick={() => toggleAssignee(a)}
+                                            >
+                                              <div className="flex items-center gap-2 w-full">
+                                                <Avatar className="h-5 w-5">
+                                                  <AvatarFallback className="text-[10px]">
+                                                    {a.username.charAt(0).toUpperCase()}
+                                                  </AvatarFallback>
+                                                </Avatar>
+                                                <span className="flex-1">{a.username}</span>
+                                                {assignees.some((x) => x.username === a.username) && (
+                                                  <Check className="h-4 w-4 text-primary" />
+                                                )}
+                                              </div>
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Labels', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Labels')}
+                      {labels.length > 0 ? labels.map((l) => (
+                        <span
+                          key={l.name}
+                          style={{ '--lc': l.color } as React.CSSProperties}
+                          className="issue-label inline-flex h-5 items-center rounded-full border px-2 text-[11px] font-semibold"
+                        >
+                          {l.name}
+                        </span>
+                      )) : addHint('Add labels')}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          {availableLabels.length === 0 && (
+                                            <DropdownMenuItem className="text-muted-foreground opacity-60">
+                                              No labels in this repo
+                                            </DropdownMenuItem>
+                                          )}
+                                          {availableLabels.map((l) => (
+                                            <DropdownMenuItem
+                                              key={l.name}
+                                              className="cursor-pointer"
+                                              onClick={() => toggleLabel(l)}
+                                            >
+                                              <div className="flex items-center gap-2 w-full">
+                                                <span
+                                                  className="h-3 w-3 rounded-full inline-block flex-shrink-0"
+                                                  style={{ backgroundColor: l.color }}
+                                                />
+                                                <span className="flex-1">{l.name}</span>
+                                                {labels.some((x) => x.name === l.name) && (
+                                                  <Check className="h-4 w-4 text-primary" />
+                                                )}
+                                              </div>
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Priority', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Priority')}
+                      {PRIORITY_META[priority]?.icon}
+                      {PRIORITY_META[priority]?.label ?? priority}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          {(['critical', 'high', 'normal', 'low'] as Priority[]).map((p) => (
+                                            <DropdownMenuItem
+                                              key={p}
+                                              className="cursor-pointer"
+                                              onClick={() => handleSetPriority(p)}
+                                            >
+                                              <div className="flex items-center gap-2 w-full">
+                                                <PriorityBadge priority={p} />
+                                                {priority === p && (
+                                                  <Check className="h-4 w-4 text-primary ml-auto" />
+                                                )}
+                                              </div>
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Milestone', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Milestone')}
+                      {milestoneTitle ? (
+                        <>
+                          <Target aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{milestoneTitle}</span>
+                          {milestoneDue && <span className="text-[12px] text-muted-foreground">· due {formatDate(milestoneDue)}</span>}
+                        </>
+                      ) : addHint('Set milestone')}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          <DropdownMenuItem
+                                            className="cursor-pointer text-muted-foreground"
+                                            onClick={() => handleSetMilestone(null)}
+                                          >
+                                            No milestone
+                                          </DropdownMenuItem>
+                                          {milestones.length > 0 && <DropdownMenuSeparator />}
+                                          {milestones.map((m) => (
+                                            <DropdownMenuItem
+                                              key={m.id}
+                                              className={`cursor-pointer ${m.id === milestoneId ? 'font-semibold' : 'font-medium'}`}
+                                              onClick={() => handleSetMilestone(m.id)}
+                                            >
+                                              {m.id === milestoneId ? '✓ ' : ''}{m.title}
+                                            </DropdownMenuItem>
+                                          ))}
+                                          {milestones.length === 0 && (
+                                            <DropdownMenuItem className="text-muted-foreground opacity-60">
+                                              No milestones in this repo
+                                            </DropdownMenuItem>
+                                          )}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Release', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Release')}
+                      {releaseName ? (
+                        <>
+                          <Rocket aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{releaseName}</span>
+                        </>
+                      ) : addHint('Add to release')}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          <DropdownMenuItem
+                                            className="cursor-pointer text-muted-foreground"
+                                            onClick={() => handleSetRelease(null)}
+                                          >
+                                            {releaseId === null ? '✓ ' : ''}No release
+                                          </DropdownMenuItem>
+                                          {availableReleases.length > 0 && <DropdownMenuSeparator />}
+                                          {availableReleases.map((r) => (
+                                            <DropdownMenuItem
+                                              key={r.id}
+                                              className={`cursor-pointer ${r.id === releaseId ? 'font-semibold' : ''}`}
+                                              onClick={() => handleSetRelease(r.id)}
+                                            >
+                                              {r.id === releaseId ? '✓ ' : ''}{r.name}
+                                            </DropdownMenuItem>
+                                          ))}
+                                          {availableReleases.length === 0 && (
+                                            <DropdownMenuItem className="text-muted-foreground opacity-60">
+                                              No releases in this repo
+                                            </DropdownMenuItem>
+                                          )}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Groups', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Groups')}
+                      {groupIds.length > 0 ? groupIds.map((gid) => {
+                        const g = availableGroups.find((x) => x.id === gid);
+                        return g ? (
+                          <span key={gid} className="inline-flex items-center gap-1.5">
+                            <FolderTree aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
+                            {g.name}
+                          </span>
+                        ) : null;
+                      }) : addHint('Add to group')}
+                    </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                                          {availableGroups.length === 0 && (
+                                            <DropdownMenuItem className="text-muted-foreground opacity-60">
+                                              No groups in this repo
+                                            </DropdownMenuItem>
+                                          )}
+                                          {availableGroups.map((g) => (
+                                            <DropdownMenuItem
+                                              key={g.id}
+                                              className="cursor-pointer"
+                                              onClick={() => toggleGroup(g.id)}
+                                            >
+                                              <div className="flex items-center gap-2 w-full">
+                                                <FolderTree className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                                                <span className="flex-1">{g.name}</span>
+                                                {groupIds.includes(g.id) && (
+                                                  <Check className="h-4 w-4 text-primary" />
+                                                )}
+                                              </div>
+                                            </DropdownMenuItem>
+                                          ))}
+                                        </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+              </div>
             </div>
 
+            <div aria-hidden className="h-px bg-border" />
             {/* Sprint lifecycle (gstack 7-phase rail — atlas #384) */}
             <LifecycleSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
-            {/* Linked issues (blocks / blocked-by / parent / children / related) */}
-            <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
-
-            {/* Attached folders (whole-folder links, resolve recursively) */}
-            <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            {/* Linked Documents */}
-            <div className="py-4 border-b">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                  Documents
-                </h3>
-                <button
-                  className="p-1 rounded hover:bg-muted transition-colors"
-                  onClick={async () => {
-                    setShowDocDialog(true);
-                    setLoadingDocs(true);
-                    try {
-                      const data = await apiFetch<any>(wsSlug ? `/workspaces/${wsSlug}/documents` : `/repos/${owner}/${repo}/documents`);
-                      setAvailableDocs(Array.isArray(data) ? data : data.documents || []);
-                    } catch { setAvailableDocs([]); }
-                    finally { setLoadingDocs(false); }
-                  }}
+            <div aria-hidden className="h-px bg-border" />
+            <div>
+              <SideHeading>Links</SideHeading>
+              <div className="mt-1">
+                {/* Linked issues (blocks / blocked-by / parent / children / related) */}
+                <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
+                {/* Attached folders (whole-folder links, resolve recursively) */}
+                <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />
+                {/* Linked documents (each pinned to a version) */}
+                <SideSection
+                  icon={FileText}
+                  title="Documents"
+                  count={linkedDocs.length}
+                  action={
+                    <SideAction label="Link a document" onClick={() => { void openDocDialog(); }}>
+                      <Plus aria-hidden className="h-4 w-4" />
+                    </SideAction>
+                  }
                 >
-                  <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-                </button>
+                  {linkedDocs.length > 0 || (docError && !showDocDialog) ? (
+                    <>
+                      {linkedDocs.length > 0 && (
+                          <div className="space-y-1">
+                            {linkedDocs.map((doc) => (
+                              <div key={doc.id} className="group">
+                              <div className="flex items-center gap-2">
+                                <Link
+                                  href={wsSlug
+                                    ? `/workspaces/${wsSlug}/docs/${doc.id}${doc.linkedRevisionNumber != null ? `?v=${doc.linkedRevisionNumber}` : ''}`
+                                    : `/${owner}/${repo}/docs/${doc.id}`}
+                                  className="flex items-center gap-2 text-sm hover:text-primary transition-colors min-w-0 flex-1"
+                                >
+                                  <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
+                                  <span className="truncate">{doc.title}</span>
+                                  {doc.isLocked && (
+                                    <span className="flex items-center gap-1 shrink-0" title={`Locked by ${doc.lockedByUsername}`}>
+                                      <Lock className="h-3 w-3 text-amber-600" />
+                                      <span className="text-[10px] text-amber-600">
+                                        Locked by {doc.lockedByUsername}
+                                      </span>
+                                    </span>
+                                  )}
+                                </Link>
+                                <button
+                                  type="button"
+                                  title="Unlink document"
+                                  disabled={unlinkingDocId === doc.id}
+                                  className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
+                                  onClick={() => unlinkDocument(doc.id)}
+                                >
+                                  {unlinkingDocId === doc.id ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <X className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </div>
+                              {/* Version pin — which version of the document this issue refers to. */}
+                              <div className="ml-5 mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                {docVersions[doc.id]?.length ? (
+                                  <select
+                                    aria-label={`Version of ${doc.title} this issue refers to`}
+                                    value={doc.linkedRevisionNumber ?? ''}
+                                    disabled={linkingDocId === doc.id}
+                                    onChange={(e) => { if (e.target.value !== '') void linkDocument(doc.id, Number(e.target.value)); }}
+                                    className="h-5 rounded border border-border bg-background px-1 text-[11px] text-foreground"
+                                  >
+                                    {doc.linkedRevisionNumber == null && <option value="">Latest</option>}
+                                    {docVersions[doc.id].map((n) => (
+                                      <option key={n} value={n}>v{n}{n === doc.currentRevisionNumber ? ' (latest)' : ''}</option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="rounded bg-muted px-1 font-mono">
+                                    {doc.linkedRevisionNumber != null ? `v${doc.linkedRevisionNumber}` : 'Latest'}
+                                  </span>
+                                )}
+                                {doc.linkIsStale && doc.currentRevisionNumber != null && (
+                                  <button
+                                    type="button"
+                                    disabled={linkingDocId === doc.id}
+                                    title="Point this issue at the latest version"
+                                    onClick={() => void linkDocument(doc.id, doc.currentRevisionNumber)}
+                                    className="rounded px-1 text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
+                                  >
+                                    v{doc.currentRevisionNumber} available · Update
+                                  </button>
+                                )}
+                                {linkingDocId === doc.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                              </div>
+                              </div>
+                            ))}
+                          </div>
+                      )}
+                      {docError && !showDocDialog && <p className="mt-2 text-xs text-red-600">{docError}</p>}
+                    </>
+                  ) : null}
+                </SideSection>
+                {/* Artifacts */}
+                <AssetManager owner={owner} repo={repo} ownerType="issue" ownerRef={number} compact />
               </div>
-              {linkedDocs.length > 0 ? (
-                <div className="space-y-1">
-                  {linkedDocs.map((doc) => (
-                    <div key={doc.id} className="group">
-                    <div className="flex items-center gap-2">
-                      <Link
-                        href={wsSlug
-                          ? `/workspaces/${wsSlug}/docs/${doc.id}${doc.linkedRevisionNumber != null ? `?v=${doc.linkedRevisionNumber}` : ''}`
-                          : `/${owner}/${repo}/docs/${doc.id}`}
-                        className="flex items-center gap-2 text-sm hover:text-primary transition-colors min-w-0 flex-1"
-                      >
-                        <FileText className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
-                        <span className="truncate">{doc.title}</span>
-                        {doc.isLocked && (
-                          <span className="flex items-center gap-1 shrink-0" title={`Locked by ${doc.lockedByUsername}`}>
-                            <Lock className="h-3 w-3 text-amber-600" />
-                            <span className="text-[10px] text-amber-600">
-                              Locked by {doc.lockedByUsername}
-                            </span>
-                          </span>
-                        )}
-                      </Link>
-                      <button
-                        type="button"
-                        title="Unlink document"
-                        disabled={unlinkingDocId === doc.id}
-                        className="p-0.5 rounded hover:bg-muted text-muted-foreground hover:text-red-600 transition-colors flex-shrink-0 disabled:opacity-50"
-                        onClick={() => unlinkDocument(doc.id)}
-                      >
-                        {unlinkingDocId === doc.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <X className="h-3 w-3" />
-                        )}
-                      </button>
-                    </div>
-                    {/* Version pin — which version of the document this issue refers to. */}
-                    <div className="ml-5 mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      {docVersions[doc.id]?.length ? (
-                        <select
-                          aria-label={`Version of ${doc.title} this issue refers to`}
-                          value={doc.linkedRevisionNumber ?? ''}
-                          disabled={linkingDocId === doc.id}
-                          onChange={(e) => { if (e.target.value !== '') void linkDocument(doc.id, Number(e.target.value)); }}
-                          className="h-5 rounded border border-border bg-background px-1 text-[11px] text-foreground"
-                        >
-                          {doc.linkedRevisionNumber == null && <option value="">Latest</option>}
-                          {docVersions[doc.id].map((n) => (
-                            <option key={n} value={n}>v{n}{n === doc.currentRevisionNumber ? ' (latest)' : ''}</option>
-                          ))}
-                        </select>
-                      ) : (
-                        <span className="rounded bg-muted px-1 font-mono">
-                          {doc.linkedRevisionNumber != null ? `v${doc.linkedRevisionNumber}` : 'Latest'}
-                        </span>
-                      )}
-                      {doc.linkIsStale && doc.currentRevisionNumber != null && (
-                        <button
-                          type="button"
-                          disabled={linkingDocId === doc.id}
-                          title="Point this issue at the latest version"
-                          onClick={() => void linkDocument(doc.id, doc.currentRevisionNumber)}
-                          className="rounded px-1 text-amber-600 hover:bg-amber-500/10 disabled:opacity-50"
-                        >
-                          v{doc.currentRevisionNumber} available · Update
-                        </button>
-                      )}
-                      {linkingDocId === doc.id && <Loader2 className="h-3 w-3 animate-spin" />}
-                    </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No documents linked</p>
-              )}
-              {docError && !showDocDialog && (
-                <p className="mt-2 text-xs text-red-600">{docError}</p>
-              )}
             </div>
 
-            {/* Artifacts */}
-            <div className="py-4 border-b">
-              <AssetManager owner={owner} repo={repo} ownerType="issue" ownerRef={number} />
+            <div aria-hidden className="h-px bg-border" />
+            <div>
+              <SideHeading>Development</SideHeading>
+              <div className="mt-1">
+                {/* Agent Work Tree (Beads) */}
+                <BeadsWorkTree owner={owner} repo={repo} issueNumber={issueNumber} />
+                {/* GitHub: PRs & Branches */}
+                <GitHubSection owner={owner} repo={repo} issueNumber={issueNumber} issueId={issueId} />
+                {/* Linked commits (agent- or human-linked; independent of the GitHub App) */}
+                <LinkedCommitsSection owner={owner} repo={repo} issueNumber={issueNumber} />
+                {/* Linked pull requests (explicit links + webhook auto-links from #refs) */}
+                <LinkedPRsSection owner={owner} repo={repo} issueNumber={issueNumber} />
+              </div>
             </div>
-
-            {/* Agent Work Tree (Beads) */}
-            <BeadsWorkTree owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            {/* GitHub: PRs & Branches */}
-            <GitHubSection owner={owner} repo={repo} issueNumber={issueNumber} issueId={issueId} />
-
-            {/* Linked commits (agent- or human-linked; independent of the GitHub App) */}
-            <LinkedCommitsSection owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            {/* Linked pull requests (explicit links + webhook auto-links from #refs) */}
-            <LinkedPRsSection owner={owner} repo={repo} issueNumber={issueNumber} />
           </div>
-        </div>
+        </aside>
+
+        {/* The Assistant: a slim strip, or (once opened) the pane — beside the issue, under the top bar. */}
+        <AssistantSlot />
       </div>
 
       {/* Gate Blocker Dialog */}
@@ -2005,7 +1992,7 @@ export default function IssuePage() {
 function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: string; issueNumber: number }) {
   const [tree, setTree] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);  // one row ("Agent work · N tasks"); open to see them
 
   useEffect(() => {
     setLoading(true);
@@ -2016,10 +2003,7 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
   }, [owner, repo, issueNumber]);
 
   if (loading) return (
-    <div className="py-4 border-b">
-      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Agent Work</h3>
-      <div className="flex items-center gap-2 text-xs text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> Loading...</div>
-    </div>
+    <SideSection icon={Bot} title="Agent work" count={<Loader2 role="img" aria-label="Loading" className="ml-auto h-3 w-3 animate-spin" />} />
   );
 
   if (!tree || tree.tree.length === 0) return null;
@@ -2053,16 +2037,16 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
   );
 
   return (
-    <div className="py-4 border-b">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide flex items-center gap-1.5">
-          <Bot className="h-3.5 w-3.5" />
-          Agent Work ({tree.total_beads} tasks)
-        </h3>
-        <button className="text-xs text-muted-foreground hover:text-foreground" onClick={() => setExpanded(!expanded)}>
-          {expanded ? '▾' : '▸'}
-        </button>
-      </div>
+    <SideSection
+      icon={Bot}
+      title="Agent work"
+      count={`${tree.total_beads} task${tree.total_beads === 1 ? '' : 's'}`}
+      action={
+        <SideAction label={expanded ? 'Hide agent tasks' : 'Show agent tasks'} expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? <ChevronDown aria-hidden className="h-4 w-4" /> : <ChevronRight aria-hidden className="h-4 w-4" />}
+        </SideAction>
+      }
+    >
       {expanded && (
         <div className="space-y-0.5">
           {tree.tree.map((node: any) => renderNode(node))}
@@ -2085,7 +2069,7 @@ function BeadsWorkTree({ owner, repo, issueNumber }: { owner: string; repo: stri
           )}
         </div>
       )}
-    </div>
+    </SideSection>
   );
 }
 
@@ -2221,34 +2205,30 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
   // App not installed for this repo's workspace → point the owner at Settings to install it.
   if (!connected) {
     return (
-      <div className="py-4 border-b">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">GitHub</h3>
-        <p className="text-xs text-muted-foreground">
-          <Link href="/settings" className="text-primary hover:underline">Install the GitHub App</Link> to link PRs and branches.
-        </p>
-      </div>
+      <SideSection
+        icon={Github}
+        title="GitHub"
+        hint="Install the GitHub App to link PRs and branches."
+        count={<Link href="/settings" className="text-primary hover:underline dark:text-accent-foreground">Install app</Link>}
+      />
     );
   }
 
   // App installed, but this repo isn't linked to a GitHub repo yet.
   if (!linked) {
     return (
-      <div className="py-4 border-b">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">GitHub</h3>
-        <p className="text-xs text-muted-foreground">
-          Link this project to a GitHub repository in <Link href="/settings" className="text-primary hover:underline">Settings</Link> to attach PRs and branches.
-        </p>
-      </div>
+      <SideSection
+        icon={Github}
+        title="GitHub"
+        hint="Link this project to a GitHub repository in Settings to attach PRs and branches."
+        count={<Link href="/settings" className="text-primary hover:underline dark:text-accent-foreground">Link a repository</Link>}
+      />
     );
   }
 
   return (
-    <div className="py-4 border-b space-y-3">
-      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">GitHub</h3>
-
-      {ghFullName && (
-        <p className="text-xs text-muted-foreground">{ghFullName}</p>
-      )}
+    <SideSection icon={Github} title="GitHub" count={ghFullName || undefined} hint={ghFullName || undefined}>
+      <div className="space-y-3">
 
       {/* Linked PRs */}
       <div>
@@ -2408,7 +2388,8 @@ function GitHubSection({ owner, repo, issueNumber, issueId }: { owner: string; r
           </DialogContent>
         </Dialog>
       )}
-    </div>
+      </div>
+    </SideSection>
   );
 }
 
@@ -2445,20 +2426,17 @@ function LinkedCommitsSection({ owner, repo, issueNumber }: { owner: string; rep
   // learn how linking happens (a commit referencing this issue attaches automatically).
   if (commits.length === 0) {
     return (
-      <div className="py-4 border-b">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Commits</h3>
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          No linked commits yet. A commit whose message references this issue —{' '}
-          <code className="bg-muted px-1 rounded text-[11px]">{`${owner}/${repo}#${issueNumber}`}</code> or{' '}
-          <code className="bg-muted px-1 rounded text-[11px]">{`#${issueNumber}`}</code> — links here automatically.
-        </p>
-      </div>
+      <SideSection
+        icon={GitCommit}
+        title="Commits"
+        count={0}
+        hint={`No linked commits yet. A commit whose message references this issue — ${owner}/${repo}#${issueNumber} or #${issueNumber} — links here automatically.`}
+      />
     );
   }
 
   return (
-    <div className="py-4 border-b">
-      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Commits</h3>
+    <SideSection icon={GitCommit} title="Commits" count={commits.length}>
       <div className="space-y-1">
         {commits.map((c) => {
           const shortSha = String(c.commit_sha || '').slice(0, 8);
@@ -2500,7 +2478,7 @@ function LinkedCommitsSection({ owner, repo, issueNumber }: { owner: string; rep
         })}
       </div>
       {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
-    </div>
+    </SideSection>
   );
 }
 
@@ -2536,14 +2514,12 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
   // Empty state: keep the field visible (see LinkedCommitsSection).
   if (prs.length === 0) {
     return (
-      <div className="py-4 border-b">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Pull Requests</h3>
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          No linked pull requests yet. A PR whose title or body references this issue —{' '}
-          <code className="bg-muted px-1 rounded text-[11px]">{`${owner}/${repo}#${issueNumber}`}</code> or{' '}
-          <code className="bg-muted px-1 rounded text-[11px]">{`#${issueNumber}`}</code> — links here automatically.
-        </p>
-      </div>
+      <SideSection
+        icon={GitPullRequest}
+        title="Pull requests"
+        count={0}
+        hint={`No linked pull requests yet. A PR whose title or body references this issue — ${owner}/${repo}#${issueNumber} or #${issueNumber} — links here automatically.`}
+      />
     );
   }
 
@@ -2551,8 +2527,7 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
     s === 'merged' ? 'text-purple-600' : s === 'closed' ? 'text-red-600' : 'text-green-600';
 
   return (
-    <div className="py-4 border-b">
-      <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">Pull Requests</h3>
+    <SideSection icon={GitPullRequest} title="Pull requests" count={prs.length}>
       <div className="space-y-1">
         {prs.map((p) => {
           const label = `#${p.github_pr_number}`;
@@ -2608,7 +2583,7 @@ function LinkedPRsSection({ owner, repo, issueNumber }: { owner: string; repo: s
         })}
       </div>
       {error && <p className="mt-1 text-[11px] text-red-600">{error}</p>}
-    </div>
+    </SideSection>
   );
 }
 
