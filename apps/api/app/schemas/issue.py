@@ -135,6 +135,18 @@ class IssueUpdate(BaseModel):
     _v_priority = field_validator("priority", mode="before")(_priority_alias)
 
 
+class AuthorRef(BaseModel):
+    """Who wrote an issue or comment — a person or an agent (the issue page shows the name + an agent
+    badge instead of guessing from the assignee list)."""
+    id: uuid.UUID
+    username: str
+    avatar_url: Optional[str] = None
+    user_type: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class AssigneeResponse(BaseModel):
     """Minimal user schema for issue assignees."""
     id: uuid.UUID
@@ -169,6 +181,7 @@ class IssueResponse(IssueBase):
     state: IssueState
     status: Optional[str] = None  # board status: open|in_progress|dev_done|closed|blocked
     author_id: uuid.UUID
+    author: Optional[AuthorRef] = None
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     closed_at: Optional[datetime] = None
@@ -200,6 +213,8 @@ class IssueResponse(IssueBase):
     subtasks: Optional[dict] = None
     plan: Optional[dict] = None
     agent_activity: Optional[dict] = None
+    # Latest update from each agent that reported on this issue (agent-readiness M5).
+    agent_lanes: Optional[list] = None
 
     class Config:
         from_attributes = True
@@ -238,6 +253,7 @@ class CommentResponse(CommentBase):
     id: uuid.UUID
     issue_id: uuid.UUID
     author_id: uuid.UUID
+    author: Optional[AuthorRef] = None
     created_at: datetime
     updated_at: datetime
     attachments: List[dict] = []  # files attached to this comment (populated by the handler)

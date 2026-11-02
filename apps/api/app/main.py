@@ -70,6 +70,26 @@ app.add_middleware(
 # TrustedHostMiddleware removed — was blocking CORS preflight requests
 
 
+@app.middleware("http")
+async def _idempotency(request, call_next):
+    """Idempotency-Key on writes: applied once, retries get the stored response (agent-readiness M4.3)."""
+    from .services import idempotency
+    return await idempotency.middleware(request, call_next)
+
+
+@app.middleware("http")
+async def _key_deprecation_header(request, call_next):
+    """Unscoped (legacy) agent keys get a Deprecation header on every response (agent-readiness M3.4);
+    services/key_guard sets the flag during auth."""
+    response = await call_next(request)
+    note = getattr(request.state, "key_deprecation", None)
+    if note:
+        response.headers["Deprecation"] = "true"
+        safe = note.encode("ascii", "replace").decode("ascii").replace('"', "'")
+        response.headers["Warning"] = f'299 - "{safe}"'
+    return response
+
+
 # DB error handlers. Registered specific exceptions are handled by Starlette's inner
 # ExceptionMiddleware, so their responses pass back out through CORSMiddleware and carry
 # the Access-Control-Allow-Origin header — unlike unhandled 500s, which bypass CORS and
@@ -152,6 +172,9 @@ from .api.notifications import router as notifications_router
 from .api.inbox import router as inbox_router
 from .api.attachments import router as attachments_router
 from .api.agent_journal import router as agent_journal_router
+from .api.issue_files import router as issue_files_router
+from .api.agent_changes import router as agent_changes_router
+from .api.issue_next import router as issue_next_router
 from .api.progress_sinks import router as progress_sinks_router
 from .api.notes import router as notes_router
 from .api.gates import router as gates_router
@@ -221,6 +244,9 @@ app.include_router(notifications_router, prefix=f"{settings.API_V1_STR}/notifica
 app.include_router(inbox_router, prefix=f"{settings.API_V1_STR}/me/mentions", tags=["inbox"])
 app.include_router(attachments_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["attachments"])
 app.include_router(agent_journal_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["agent-journal"])
+app.include_router(issue_files_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-files"])
+app.include_router(agent_changes_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-changes", tags=["agent-changes"])
+app.include_router(issue_next_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-next"])
 app.include_router(progress_sinks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/progress-sinks", tags=["progress-sinks"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])

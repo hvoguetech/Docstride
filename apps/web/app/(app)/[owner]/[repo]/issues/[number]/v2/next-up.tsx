@@ -1,0 +1,204 @@
+'use client';
+
+/**
+ * Next up — the issue's to-do ledger, "you first". Every line is tagged with its owner (you / a
+ * named person / an agent / nobody yet) and carries only the actions that owner can take. The lines
+ * and their order come from GET /issues/{n}/next; this component just renders and wires actions.
+ */
+
+import { useState, type ReactNode } from 'react';
+import Link from 'next/link';
+import { apiFetch } from '@/lib/use-api';
+import { toast } from 'sonner';
+import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, FileText, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { ago, type LedgerAction, type LedgerItem, type NextView, type Owner } from './types';
+import { HandTo } from './hand-to';
+
+function OwnerTag({ owner }: { owner: Owner }) {
+  if (owner.kind === 'you') {
+    return <span className="inline-flex h-6 shrink-0 items-center rounded-md bg-amber-500 px-2 text-[11px] font-bold uppercase tracking-wide text-white">You</span>;
+  }
+  if (owner.kind === 'person') {
+    return <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted px-2 text-[11px] font-semibold text-foreground"><User className="h-3 w-3" />{owner.username}</span>;
+  }
+  if (owner.kind === 'agent') {
+    return <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-indigo-100 px-2 text-[11px] font-semibold text-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-300"><Bot className="h-3 w-3" />{owner.username}</span>;
+  }
+  return <span className="inline-flex h-6 shrink-0 items-center rounded-md border border-dashed px-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Nobody yet</span>;
+}
+
+const KIND_ICON: Record<string, JSX.Element> = {
+  answer: <HelpCircle className="h-4 w-4 text-amber-600" />,
+  review: <CheckCircle2 className="h-4 w-4 text-emerald-600" />,
+  blocked: <Pause className="h-4 w-4 text-red-600" />,
+  stuck: <AlertTriangle className="h-4 w-4 text-red-600" />,
+  spec: <FileText className="h-4 w-4 text-amber-600" />,
+  blocked_by: <Pause className="h-4 w-4 text-muted-foreground" />,
+  owes_answer: <HelpCircle className="h-4 w-4 text-indigo-600" />,
+  building: <CircleDot className="h-4 w-4 text-indigo-600" />,
+  routed: <Clock className="h-4 w-4 text-indigo-600" />,
+  ready: <Clock className="h-4 w-4 text-muted-foreground" />,
+  team: <Users className="h-4 w-4 text-indigo-600" />,
+  done: <CheckCircle2 className="h-4 w-4 text-emerald-600" />,
+};
+
+export function NextUp({ owner, repo, next, onChanged, extra }: {
+  owner: string; repo: string; next: NextView; onChanged: () => void;
+  // Page-level controls that belong with the ledger (e.g. "Split into subtasks").
+  extra?: ReactNode;
+}) {
+  const base = `/repos/${owner}/${repo}/issues/${next.issue_number}`;
+  const [busy, setBusy] = useState<string | null>(null);
+  const [text, setText] = useState<Record<string, string>>({});
+  const [routing, setRouting] = useState(false);
+  const [routeTo, setRouteTo] = useState('');
+
+  const run = async (key: string, fn: () => Promise<unknown>, ok?: string) => {
+    setBusy(key);
+    try {
+      await fn();
+      if (ok) toast.success(ok);
+      onChanged();
+    } catch (e: any) {
+      toast.error(e?.message || 'That didn’t work');
+    } finally { setBusy(null); }
+  };
+
+  const act = (item: LedgerItem, a: LedgerAction) => {
+    const k = `${item.kind}:${a.key}`;
+    switch (a.key) {
+      case 'pick_up':
+        return run(k, () => apiFetch(`${base}/lock`, { method: 'POST', body: JSON.stringify({}) }), 'You picked this up');
+      case 'release':
+        return run(k, () => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({}) }), 'Claim released');
+      case 'nudge':
+        return run(k, () => apiFetch(`${base}/next/nudge`, { method: 'POST' }), 'Asked the agent for a status update');
+      case 'unblock':
+        return run(k, () => apiFetch(`${base}/next/unblock`, { method: 'POST' }), 'Unblocked');
+      case 'close':
+        return run(k, () => apiFetch(base, { method: 'PATCH', body: JSON.stringify({ state: 'closed' }) }), 'Closed');
+      case 'send_back': {
+        const reason = window.prompt('What needs to change before this is done?');
+        if (!reason?.trim()) return;
+        return run(k, () => apiFetch(`${base}/next/send-back`, { method: 'POST', body: JSON.stringify({ reason: reason.trim() }) }), 'Sent back to the agent');
+      }
+      case 'ask_agent': {
+        const q = window.prompt('Ask the agent');
+        if (!q?.trim()) return;
+        return run(k, () => apiFetch(`${base}/questions`, { method: 'POST', body: JSON.stringify({ question: q.trim(), to: 'agent' }) }), 'Asked');
+      }
+      case 'route':
+        setRouting(true);
+        return;
+      default:
+        return;
+    }
+  };
+
+  const answer = (item: LedgerItem, a: LedgerAction, body: { choice?: string; text?: string }) =>
+    run(`answer:${a.question_id}`, () => apiFetch(`${base}/questions/${a.question_id}/answer`, { method: 'POST', body: JSON.stringify(body) }), 'Answered');
+
+  const route = () => run('route', () => apiFetch(`${base}/next/route`, { method: 'POST', body: JSON.stringify({ agent: routeTo || null }) }),
+    routeTo ? `Routed to ${routeTo}` : 'Un-routed').then(() => { setRouting(false); setRouteTo(''); });
+
+  return (
+    <section className="overflow-hidden rounded-xl border bg-card">
+      <div className="flex items-center gap-2 px-4 py-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Next up</span>
+        <span className="text-[12px] text-muted-foreground">· who’s on the hook, and for what</span>
+        {extra && <span className="ml-auto">{extra}</span>}
+      </div>
+      {next.ledger.length === 0 && <p className="border-t px-4 py-3 text-[13px] text-muted-foreground">Nothing is waiting on anyone.</p>}
+      <ul className="divide-y border-t">
+        {next.ledger.map((item, idx) => {
+          const mine = item.owner.kind === 'you';
+          return (
+            <li key={`${item.kind}-${idx}`} className={`px-4 py-3 ${mine ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
+              <div className="flex items-start gap-3">
+                <OwnerTag owner={item.owner} />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    {KIND_ICON[item.kind] ?? <CircleDot className="h-4 w-4 text-muted-foreground" />}
+                    <p className="text-[14px] font-medium leading-tight">{item.title}</p>
+                    {item.updated_at && <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{ago(item.updated_at)}</span>}
+                  </div>
+                  {item.detail && <p className="mt-0.5 text-[13px] text-muted-foreground">{item.detail}</p>}
+                  {item.percent != null && (
+                    <div className="mt-1.5 h-1.5 w-48 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-emerald-500" style={{ width: `${item.percent}%` }} />
+                    </div>
+                  )}
+
+                  {/* actions */}
+                  {item.actions.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {item.actions.map((a) => {
+                        const k = `${item.kind}:${a.key}`;
+                        if (a.key === 'answer') {
+                          const id = a.question_id!;
+                          return (
+                            <div key={k} className="flex w-full flex-wrap items-center gap-1.5">
+                              {(a.options ?? []).map((o) => (
+                                <Button key={o} size="sm" className="h-7 px-2.5 text-xs" disabled={busy === `answer:${id}`} onClick={() => answer(item, a, { choice: o })}>{o}</Button>
+                              ))}
+                              {a.allow_other !== false && (
+                                <form className="flex min-w-[14rem] flex-1 items-center gap-1" onSubmit={(e) => { e.preventDefault(); if (text[id]?.trim()) answer(item, a, { text: text[id].trim() }); }}>
+                                  <input value={text[id] ?? ''} onChange={(e) => setText({ ...text, [id]: e.target.value })} placeholder="Or write your own answer…"
+                                    className="h-7 flex-1 rounded-md border border-input bg-background px-2 text-xs" />
+                                  <Button type="submit" size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={!text[id]?.trim() || busy === `answer:${id}`}>Answer</Button>
+                                </form>
+                              )}
+                            </div>
+                          );
+                        }
+                        if (a.key === 'open_spec') {
+                          return (a.documents ?? []).map((d) => (
+                            <Link key={d.id} href={`/${owner}/${repo}/docs/${d.id}`} className="inline-flex h-7 items-center gap-1 rounded-md border px-2.5 text-xs hover:bg-muted">
+                              <FileText className="h-3 w-3" /> Open {d.title}
+                            </Link>
+                          ));
+                        }
+                        if (a.key === 'open_issue') {
+                          return (
+                            <span key={k + a.number} className="inline-flex items-center gap-1.5">
+                              <Link href={`/${owner}/${repo}/issues/${a.number}/v2`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
+                              {item.kind.startsWith('child_') && (
+                                <HandTo owner={owner} repo={repo} issueNumber={a.number!} onChanged={onChanged}
+                                  targets={{ people: next.people.people, agents: next.people.routable_agents }}
+                                  current={{ agent: item.owner.kind === 'agent' ? item.owner.username : null }} />
+                              )}
+                            </span>
+                          );
+                        }
+                        const primary = a.key === 'close' || a.key === 'pick_up';
+                        return (
+                          <Button key={k} size="sm" variant={primary ? 'default' : 'outline'} className="h-7 px-2.5 text-xs"
+                            disabled={busy === k || a.enabled === false} title={a.enabled === false ? 'The definition of done isn’t met yet' : undefined}
+                            onClick={() => act(item, a)}>
+                            {busy === k && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{a.label ?? a.key}
+                          </Button>
+                        );
+                      })}
+                      {routing && item.actions.some((a) => a.key === 'route') && (
+                        <div className="flex w-full items-center gap-1.5 pt-1">
+                          <select value={routeTo} onChange={(e) => setRouteTo(e.target.value)} className="h-7 rounded-md border bg-background px-2 text-xs">
+                            <option value="">— choose an agent —</option>
+                            {next.people.routable_agents.map((a) => <option key={a.username} value={a.username}>{a.display_name} · {a.role ?? 'agent'}</option>)}
+                          </select>
+                          <Button size="sm" className="h-7 px-2.5 text-xs" disabled={!routeTo || busy === 'route'} onClick={route}>Route</Button>
+                          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => setRouting(false)}>Cancel</Button>
+                          {next.people.routable_agents.length === 0 && <span className="text-xs text-muted-foreground">No agents in this workspace yet — mint one under Settings › Agents.</span>}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}

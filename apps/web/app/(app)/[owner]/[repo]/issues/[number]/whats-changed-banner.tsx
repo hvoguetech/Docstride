@@ -103,7 +103,10 @@ export function WhatsChangedBanner({
     // Compare as instants — server timestamps and the stored baseline use different ISO formats.
     const t = (iso: string) => new Date(iso).getTime();
     const newestFirst = (a: ChangeEvent, b: ChangeEvent) => t(b.createdAt) - t(a.createdAt);
-    const real = events.filter((e) => e.type !== 'created');
+    // The Work card already shows the plan, questions and progress — don't repeat them here.
+    const JOURNAL = new Set(['plan_updated', 'plan_step_updated', 'question_asked', 'question_answered',
+      'question_resolved', 'question_follow_up', 'run_started', 'run_completed', 'progress']);
+    const real = events.filter((e) => e.type !== 'created' && !JOURNAL.has(e.type));
     if (since) {
       const after = real.filter((e) => t(e.createdAt) > t(since) && e.user.username !== me);
       return {

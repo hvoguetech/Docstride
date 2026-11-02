@@ -252,7 +252,7 @@ def get_issue_context(issue_number: int, owner: str = "", repo: str = "") -> Any
     """Get the full agent context for an issue: linked spec sections, their acceptance
     criteria, a budgeted/ranked context window, and step-by-step instructions."""
     o, r = _repo(owner, repo)
-    return _request("GET", f"/repos/{o}/{r}/agent/context", params={"issue_number": issue_number})
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/agent/context", params={"issue_number": issue_number}))
 
 
 @mcp.tool()
@@ -737,11 +737,69 @@ def answer_question(issue_number: int, question_id: str, answer: str, owner: str
                     json={"text": answer})
 
 
+def _absolute_urls(result: Any) -> Any:
+    """File links from Atlas are relative download paths (they log the read); make them absolute so the
+    agent can fetch them with its API key."""
+    def fix(d):
+        if isinstance(d, dict):
+            u = d.get("url")
+            if isinstance(u, str) and u.startswith("/api/"):
+                d["url"] = f"{API_URL}{u}"
+            for v in d.values():
+                if isinstance(v, (dict, list)):
+                    fix(v)
+        elif isinstance(d, list):
+            for v in d:
+                fix(v)
+    fix(result)
+    return result
+
+
+@mcp.tool()
+def list_issue_files(issue_number: int, include_history: bool = False, owner: str = "", repo: str = "") -> Any:
+    """The issue's input files — by default only the CURRENT version of each (superseded and
+    deprecated versions left out): name, version, note, uploader, date, size, sha256 and an id.
+    include_history adds every older/deprecated version with its status. changed_since_last_look
+    lists new versions and deprecations since you last called this, so you only re-read what changed."""
+    o, r = _repo(owner, repo)
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files",
+                                   params={"include_history": "true"} if include_history else None))
+
+
+@mcp.tool()
+def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str = "") -> Any:
+    """Read one issue file: a text file's content comes back inline (up to 200 KB), anything else as a
+    download link (send your API key; the download is logged too). The read is logged — when you link
+    a PR / commit or mark dev done, Atlas records which file versions you read."""
+    o, r = _repo(owner, repo)
+    return _absolute_urls(_request("GET", f"/repos/{o}/{r}/issues/{issue_number}/files/{file_id}/read"))
+
+
+@mcp.tool()
+def get_issue_next(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """Whose turn it is on an issue and for what — the same derived view people see: the stage (Spec →
+    Ready → Routed → Building → Waiting → Hand-off → Done), a to-do ledger where every line is tagged
+    with its owner (you / a person / an agent / nobody), what must be true before it can close, and
+    who is accountable. Check it to know whether the next move is yours."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/next")
+
+
+@mcp.tool()
+def get_issue_team(issue_number: int, owner: str = "", repo: str = "") -> Any:
+    """For a lead agent: the state of every subtask of an issue — who's on it, plan step, latest
+    progress, whether it's waiting on a person, blocked or stuck (no update for 30 min), and its PRs —
+    plus a rollup. Use it to coordinate several agents working one parent issue."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/team")
+
+
 @mcp.tool()
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or
-    {"title", "body"?, "type"?, "priority"?, "key"?}. Safe to repeat: an item whose `key` already
+    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?}. ``assignee`` (a username) routes the
+    subtask: an agent assignee reserves it — other agents won't see or claim it. Safe to repeat: an item whose `key` already
     exists, or whose title matches an open subtask, comes back under `existing` instead of being
     created again. With inherit, subtasks get the parent's spec link, release, milestone and
     labels. Sends one notification for the whole batch."""

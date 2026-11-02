@@ -38,7 +38,9 @@ export function AssistantShell({
   const tab = seg[2];
   const selfManaged = tab ? SELF_MANAGED_TABS.has(tab) : false;
 
-  const [open, setOpen] = useState(true);
+  // Closed until the user opens it (their choice persists): the content column — issue Work / Team
+  // cards in particular — needs the width more than an idle assistant does.
+  const [open, setOpen] = useState(false);
   const [width, setWidth] = useState(DEFAULT_W);
   const [hydrated, setHydrated] = useState(false);
   const dragging = useRef(false);

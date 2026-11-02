@@ -118,8 +118,37 @@ def ensure_workspace_full_access(db: Session, workspace_id, current_user) -> Wor
     return ws
 
 
+def _agent_creator(db: Session, user):
+    """The person who created this agent account — its authority ceiling (atlas #392) — or None for
+    humans and for legacy agents with no recorded creator (unchanged behaviour)."""
+    from .actors import is_agent_account
+    if user is None or not is_agent_account(user) or not getattr(user, "created_by_id", None):
+        return None
+    if user.created_by_id == user.id:
+        return None
+    from ..models.user import User
+    return db.get(User, user.created_by_id)
+
+
 def ensure_repo_access(repository, current_user, db: Session) -> None:
-    """Raise 403 unless the user may access this repository (project).
+    """Raise 403 unless the user may access this repository (project). For an agent account the
+    delegation ceiling also applies: the person who created it must be able to access the project too
+    — an agent can never reach more than its creator (agent-readiness M3.2)."""
+    _ensure_repo_access_one(repository, current_user, db)
+    creator, seen = _agent_creator(db, current_user), {current_user.id}
+    while creator is not None and creator.id not in seen:
+        seen.add(creator.id)
+        try:
+            _ensure_repo_access_one(repository, creator, db)
+        except HTTPException:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=(
+                "Access denied — this agent can only reach projects its creator "
+                f"({creator.username}) can access"))
+        creator = _agent_creator(db, creator)
+
+
+def _ensure_repo_access_one(repository, current_user, db: Session) -> None:
+    """Raise 403 unless this one principal may access the repository (project).
 
     Allowed when the user:
       * owns the repo, or
@@ -164,7 +193,7 @@ def ensure_repo_access(repository, current_user, db: Session) -> None:
     )
 
 
-def accessible_repo_ids(db: Session, workspace, current_user):
+def _accessible_repo_ids_one(db: Session, workspace, current_user):
     """Repo ids in ``workspace`` the user may see, or ``None`` meaning "all".
 
     Use in list endpoints to scope cross-repo results. Returning ``None`` lets
@@ -206,7 +235,7 @@ def accessible_repo_ids(db: Session, workspace, current_user):
     return list(owned | assigned)
 
 
-def accessible_repo_ids_for_user(db: Session, user) -> set:
+def _accessible_repo_ids_for_user_one(db: Session, user) -> set:
     """All repository ids the user may see across EVERY workspace — ROLE-AWARE (mirrors
     ``ensure_repo_access``): repos they own + explicit per-project grants, plus every repo in a
     workspace where they own it or hold a project-access role (owner/admin/agent/user). A ``customer``
@@ -231,7 +260,7 @@ def accessible_repo_ids_for_user(db: Session, user) -> set:
     return ids
 
 
-def listable_repo_ids_for_user(db: Session, user) -> set:
+def _listable_repo_ids_for_user_one(db: Session, user) -> set:
     """Repo ids the user should SEE in the projects list across all workspaces — ROLE-AWARE, so
     the list never shows a project they'd be 403'd from opening (mirrors ensure_repo_access):
 
@@ -256,4 +285,43 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
                 rid for (rid,) in
                 db.query(Repository.id).filter(Repository.workspace_id == ws.id).all()
             )
+    return ids
+
+
+# ── delegation ceiling for the listing helpers (agent-readiness M3.2) ───────────────────────────────
+# An agent account sees only what it AND its creator can see, so lists never show a project the
+# agent would be refused (ensure_repo_access applies the same ceiling).
+
+
+def _ceiling_chain(db: Session, user):
+    out, seen, c = [], {getattr(user, "id", None)}, _agent_creator(db, user)
+    while c is not None and c.id not in seen:
+        out.append(c)
+        seen.add(c.id)
+        c = _agent_creator(db, c)
+    return out
+
+
+def accessible_repo_ids(db: Session, workspace, current_user):
+    """Repo ids in ``workspace`` the user may see, or ``None`` meaning "all" (see the _one variant)."""
+    ids = _accessible_repo_ids_one(db, workspace, current_user)
+    for creator in _ceiling_chain(db, current_user):
+        cids = _accessible_repo_ids_one(db, workspace, creator)
+        if cids is None:
+            continue
+        ids = list(cids) if ids is None else [r for r in ids if r in set(cids)]
+    return ids
+
+
+def accessible_repo_ids_for_user(db: Session, user) -> set:
+    ids = _accessible_repo_ids_for_user_one(db, user)
+    for creator in _ceiling_chain(db, user):
+        ids &= _accessible_repo_ids_for_user_one(db, creator)
+    return ids
+
+
+def listable_repo_ids_for_user(db: Session, user) -> set:
+    ids = _listable_repo_ids_for_user_one(db, user)
+    for creator in _ceiling_chain(db, user):
+        ids &= _listable_repo_ids_for_user_one(db, creator)
     return ids

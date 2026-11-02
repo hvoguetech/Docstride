@@ -79,6 +79,14 @@ class Settings(BaseSettings):
     # var to "warn" (log-only) if a real crew hits a gap in a role/BASELINE before you've tuned it.
     AGENT_TOOL_ENFORCEMENT: str = "enforce"
 
+    # API-key limits (agent-readiness M3.3), shared across API instances via Redis (in-process
+    # fallback). Per key: every request; per key + tool: governed WRITE tools only. 0 disables.
+    AGENT_KEY_RATE_LIMIT_RPM: int = 600
+    AGENT_TOOL_WRITE_RPM: int = 120
+    # Retire unbound (legacy, full-workspace) agent keys (M3.4): until this ISO date they work with a
+    # Deprecation header; after it they're refused. Unset = keep working (warning only).
+    UNBOUND_AGENT_KEYS_CUTOFF: Optional[str] = None
+
     # Kill-switch for command overrides: when a capability (e.g. /refine) is bound to an external
     # command, run the external workflow instead of the in-app prompt flow. Default on — it affects
     # ONLY workspaces that have created a binding. Set False to ignore all bindings and force the

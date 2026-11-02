@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid as _uuid
 from typing import Optional
@@ -44,6 +45,7 @@ def create_attachment(
     filename: str,
     content_type: Optional[str],
     data: bytes,
+    commit: bool = True,
 ) -> Attachment:
     """Validate + store a blob and create an unlinked Attachment row. Raises 400/413."""
     filename = (filename or "file").strip().replace("/", "_") or "file"
@@ -70,10 +72,17 @@ def create_attachment(
         size_bytes=size,
         is_image=bool(content_type and content_type.lower().startswith("image/")),
         blob_key=key,
+        asset_id=att_id,
+        version=1,
+        status="current",
+        sha256=hashlib.sha256(data).hexdigest(),
     )
     db.add(att)
-    db.commit()
-    db.refresh(att)
+    if commit:
+        db.commit()
+        db.refresh(att)
+    else:
+        db.flush()
     return att
 
 
@@ -154,6 +163,11 @@ def serialize(att: Attachment, owner: str, repo: str) -> dict:
         "document_id": str(att.document_id) if att.document_id else None,
         "revision_number": att.revision_number,
         "created_at": att.created_at,
+        # Versions (part I) — meaningful for files; documents/links are always v1, current.
+        "asset_id": str(att.logical_id),
+        "version": att.version or 1,
+        "status": att.status or "current",
+        "note": att.note,
     }
 
 
@@ -242,7 +256,8 @@ def attach_document(db: Session, *, repository, uploader_id, document_id, revisi
     path = f"/workspaces/{slug}/docs/{doc.id}" if slug else f"/{repository.owner.username}/{repository.name}/docs/{doc.id}"
     if revision_number is not None:
         path += f"?v={revision_number}"
-    att = Attachment(repository_id=repository.id, uploader_id=uploader_id, kind="document",
+    att_id = _uuid.uuid4()
+    att = Attachment(id=att_id, asset_id=att_id, repository_id=repository.id, uploader_id=uploader_id, kind="document",
                      filename=doc.title[:512], title=doc.title[:512], document_id=doc.id,
                      revision_number=revision_number, url=path, size_bytes=0, is_image=False)
     db.add(att)
@@ -259,7 +274,8 @@ def attach_link(db: Session, *, repository, uploader_id, url: str, title: Option
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(status_code=422, detail="Enter a full http(s) link")
     label = (title or "").strip() or parsed.netloc + (parsed.path if parsed.path not in ("", "/") else "")
-    att = Attachment(repository_id=repository.id, uploader_id=uploader_id, kind="link",
+    att_id = _uuid.uuid4()
+    att = Attachment(id=att_id, asset_id=att_id, repository_id=repository.id, uploader_id=uploader_id, kind="link",
                      filename=label[:512], title=label[:512], url=url, size_bytes=0, is_image=False)
     db.add(att)
     db.commit()

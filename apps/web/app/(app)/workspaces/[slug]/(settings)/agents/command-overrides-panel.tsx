@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
-import { Loader2, Plus, Trash2, Webhook, Link2, Copy, RefreshCw } from 'lucide-react';
+import { Loader2, Plus, Trash2, Webhook, Link2, Copy, RefreshCw, Clock } from 'lucide-react';
 
 interface CapabilitiesResp {
   overridable: string[];
@@ -268,6 +268,7 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
                   </div>
                 )}
               </div>
+              <CommandSchedules base={base} cmdSlug={cmd.slug} />
             </div>
           ))}
         </div>
@@ -321,6 +322,74 @@ export function CommandOverridesPanel({ slug }: { slug: string }) {
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+
+// ── Schedules: run a command (and its agent) on a cron, UTC (agent-readiness M4) ──
+
+interface Schedule { id: string; cron: string; payload: Record<string, unknown> | null; enabled: boolean; last_run_at: string | null }
+
+const CRON_PRESETS: { label: string; cron: string }[] = [
+  { label: 'Every hour', cron: '0 * * * *' },
+  { label: 'Weekdays 09:00 UTC', cron: '0 9 * * 1-5' },
+  { label: 'Daily 02:00 UTC', cron: '0 2 * * *' },
+  { label: 'Mondays 08:00 UTC', cron: '0 8 * * 1' },
+];
+
+function CommandSchedules({ base, cmdSlug }: { base: string; cmdSlug: string }) {
+  const [rows, setRows] = useState<Schedule[]>([]);
+  const [cron, setCron] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try { setRows(await apiFetch<Schedule[]>(`${base}/${cmdSlug}/schedules`)); } catch { setRows([]); }
+  }, [base, cmdSlug]);
+  useEffect(() => { load(); }, [load]);
+
+  const add = async () => {
+    if (!cron.trim()) return;
+    setBusy(true);
+    try {
+      await apiFetch(`${base}/${cmdSlug}/schedules`, { method: 'POST', body: JSON.stringify({ cron: cron.trim() }) });
+      setCron(''); await load(); toast.success('Schedule added');
+    } catch (e: any) { toast.error(e?.message || 'Invalid schedule'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    try { await apiFetch(`${base}/schedules/${id}`, { method: 'DELETE' }); await load(); }
+    catch (e: any) { toast.error(e?.message || 'Could not delete'); }
+  };
+
+  return (
+    <div className="mt-2 rounded-md bg-muted/40 p-2">
+      <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Clock className="h-3 w-3" /> Schedules (UTC)
+      </div>
+      {rows.length > 0 && (
+        <ul className="mb-1.5 space-y-1">
+          {rows.map((r) => (
+            <li key={r.id} className="flex items-center gap-2 text-[11px]">
+              <code className="rounded bg-background px-1">{r.cron}</code>
+              <span className="text-muted-foreground">{r.last_run_at ? `last ran ${new Date(r.last_run_at).toLocaleString()}` : 'not run yet'}</span>
+              <button type="button" onClick={() => remove(r.id)} className="ml-auto text-muted-foreground hover:text-destructive">
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-center gap-1.5">
+        <select className="h-7 rounded border border-input bg-background px-1 text-[11px]" value=""
+          onChange={(e) => e.target.value && setCron(e.target.value)}>
+          <option value="">Preset…</option>
+          {CRON_PRESETS.map((p) => <option key={p.cron} value={p.cron}>{p.label}</option>)}
+        </select>
+        <input value={cron} onChange={(e) => setCron(e.target.value)} placeholder="min hour day month weekday"
+          className="h-7 flex-1 rounded border border-input bg-background px-2 font-mono text-[11px]" />
+        <Button size="sm" variant="outline" className="h-7 shrink-0 gap-1 px-2" onClick={add} disabled={busy || !cron.trim()}>
+          <Plus className="h-3 w-3" /> Add
+        </Button>
       </div>
     </div>
   );

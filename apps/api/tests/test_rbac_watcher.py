@@ -37,5 +37,9 @@ def test_watcher_off_under_pytest():
 def test_watcher_raises_when_redis_unreachable():
     # The fallback contract: unreachable Redis → constructor raises → get_enforcer uses the
     # plain in-process enforcer instead.
+    import socket
+    with socket.socket() as sock:   # a port that is free right now (a fixed one may be in use on a dev box)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
     with pytest.raises(Exception):
-        E._PolicyWatcher("redis://127.0.0.1:6390/0")  # nothing listening on this port
+        E._PolicyWatcher(f"redis://127.0.0.1:{port}/0")  # nothing listening on this port

@@ -922,6 +922,8 @@ async def get_issue(
     _plan = agent_journal.plan_view(db, issue)
     resp.plan = {"version": _plan["version"], "rollup": _plan["rollup"]} if _plan["steps"] else None
     resp.agent_activity = agent_journal.agent_activity(db, issue)
+    from ..services import agent_team
+    resp.agent_lanes = agent_team.agent_lanes(db, issue)
     return resp
 
 
@@ -1700,7 +1702,8 @@ async def record_issue_view(
         db.add(IssueView(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now))
     db.commit()
     return {
-        "previous_viewed_at": previous.isoformat() if previous else None,
+        # Always UTC: the DB hands timestamps back in the session's zone, so the two would differ.
+        "previous_viewed_at": previous.astimezone(timezone.utc).isoformat() if previous else None,
         "viewed_at": now.isoformat(),
     }
 

@@ -1,20 +1,25 @@
 """Notification service — sends Slack messages and stores in-app notifications."""
 
 import json
+import logging
+import uuid as _uuid
+from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy.orm import Session
 from ..core.database import SessionLocal
 
-# In-app notification store (in-memory for now, could be a DB table).
-# Scoped per-user: {user_id (str): [notification, ...]}. A None/"" key holds
-# notifications that could not be attributed to a specific recipient.
-_notifications: dict = {}
+logger = logging.getLogger(__name__)
 
 
-def _store_notification(user_id, notification: dict):
-    """Append a notification into the per-user store."""
-    key = str(user_id) if user_id else ""
-    _notifications.setdefault(key, []).append(notification)
+def store_notification(db: Session, user_id, event_type: str, message: str, data: Optional[dict] = None):
+    """Save an in-app notification for one person (the ``notifications`` table — durable, shared by
+    every API instance). Flushes; the caller commits."""
+    from ..models.notification import Notification
+    n = Notification(recipient_id=user_id, type=event_type, message=message[:4000],
+                     data=json.loads(json.dumps(data or {}, default=str)))
+    db.add(n)
+    db.flush()
+    return n
 
 
 async def send_slack_notification(webhook_url: str, message: str, channel: Optional[str] = None):
@@ -145,44 +150,66 @@ async def notify_assignment(event_type: str, event_data: dict):
                     slack_channel = workspace.slack_channel
                 await send_slack_notification(webhook_url, message, slack_channel)
 
-        # Also store in-app, scoped to each recipient. If we can't attribute a
-        # recipient, store under the unattributed bucket so nothing is lost.
-        notification = {
-            "type": event_type,
-            "data": event_data,
-            "message": message,
-            "read": False,
-        }
+        # Also store in-app for each recipient. Events with no recipient are channel-only (Slack).
         recipients = _recipient_ids(event_type, event_data)
         if recipients:
-            for uid in recipients:
-                _store_notification(uid, dict(notification))
-        else:
-            _store_notification(None, notification)
+            try:
+                for uid in recipients:
+                    store_notification(db, uid, event_type, message, event_data)
+                db.commit()
+            except Exception:
+                db.rollback()
+                logger.warning("in-app notification store failed for %s", event_type, exc_info=True)
     except Exception as e:
         print(f"Notification error: {e}")
     finally:
         db.close()
 
 
-def get_notifications(user_id=None, limit=50):
-    """Get recent in-app notifications, scoped to a specific user.
-
-    When user_id is provided, only that user's notifications are returned. When
-    omitted (backward compatible), all notifications across users are returned.
-    """
-    if user_id is not None:
-        items = _notifications.get(str(user_id), [])
-        return list(reversed(items[-limit:]))
-
-    combined = []
-    for items in _notifications.values():
-        combined.extend(items)
-    return list(reversed(combined[-limit:]))
+def _serialize(n) -> dict:
+    return {"id": str(n.id), "type": n.type, "message": n.message, "data": n.data or {},
+            "read": n.read_at is not None, "created_at": n.created_at.isoformat() if n.created_at else None}
 
 
-def mark_read(index: int, user_id=None):
-    """Mark a notification as read (index is into the same ordering as get_notifications)."""
-    items = get_notifications(user_id=user_id, limit=10_000)
-    if 0 <= index < len(items):
-        items[index]["read"] = True
+def get_notifications(db: Session, user_id, limit: int = 50) -> list[dict]:
+    """A person's recent in-app notifications, newest first."""
+    from ..models.notification import Notification
+    rows = (db.query(Notification).filter(Notification.recipient_id == user_id)
+            .order_by(Notification.created_at.desc(), Notification.id).limit(limit).all())
+    return [_serialize(n) for n in rows]
+
+
+def unread_count(db: Session, user_id) -> int:
+    from ..models.notification import Notification
+    return (db.query(Notification)
+            .filter(Notification.recipient_id == user_id, Notification.read_at.is_(None)).count())
+
+
+def mark_read(db: Session, ref: str, user_id) -> bool:
+    """Mark one of the person's notifications read — by id, or (older clients) by its position in
+    ``get_notifications``. Returns whether one was found."""
+    from ..models.notification import Notification
+    n = None
+    if ref.isdigit():
+        rows = get_notifications(db, user_id, limit=int(ref) + 1)
+        ref = rows[int(ref)]["id"] if int(ref) < len(rows) else ""
+    try:
+        n = (db.query(Notification)
+             .filter(Notification.id == _uuid.UUID(ref), Notification.recipient_id == user_id).first())
+    except ValueError:
+        n = None
+    if n is None:
+        return False
+    if n.read_at is None:
+        n.read_at = datetime.now(timezone.utc)
+        db.commit()
+    return True
+
+
+def mark_all_read(db: Session, user_id) -> int:
+    from ..models.notification import Notification
+    count = (db.query(Notification)
+             .filter(Notification.recipient_id == user_id, Notification.read_at.is_(None))
+             .update({Notification.read_at: datetime.now(timezone.utc)}, synchronize_session=False))
+    db.commit()
+    return count

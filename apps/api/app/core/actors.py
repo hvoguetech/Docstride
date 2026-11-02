@@ -27,6 +27,12 @@ def via_api_key(user) -> bool:
     return bool(getattr(user, VIA_API_KEY_ATTR, False))
 
 
+def agent_account_clause(user_model):
+    """SQL filter for agent ACCOUNTS (listing / display — e.g. "which revisions did agents write").
+    Not an accountability gate: use acts_as_agent / require_human for those."""
+    return user_model.user_type == "agent"
+
+
 def is_agent_account(user) -> bool:
     """The ACCOUNT is an agent user — for display/listing, not for accountability gates."""
     return getattr(user, "user_type", "human") == "agent"

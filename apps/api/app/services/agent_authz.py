@@ -68,7 +68,9 @@ def enforce(db: Session, user, method: str, route_path: str, *,
     try:
         pol = policy_for(db, user)
     except Exception:  # pragma: no cover - never break auth on an enforcement bug
-        logger.exception("agent enforcement: policy_for failed; failing open")
+        logger.exception("agent enforcement: policy_for failed")
+        if (method or "GET").upper() in ros_tools.WRITE_METHODS:   # writes fail closed (M3.3)
+            raise HTTPException(status_code=503, detail="Agent permission check unavailable — retry shortly")
         return
     if pol is None:
         return  # human or unbound/legacy agent key — grandfathered

@@ -21,7 +21,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
-import { WorkCard, AddressedMark, type AgentActivity, type JournalComment } from './agent-journal';
+import { IssueFilesSection } from './issue-files-section';
+import { WorkCard, AddressedMark, type AgentActivity, type AgentLane, type JournalComment } from './agent-journal';
+import { TeamCard } from './team-card';
 import { LifecycleSection } from './lifecycle-section';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import {
@@ -102,6 +104,8 @@ interface TimelineEvent {
   linkUrl?: string;  // pr_linked: the PR URL (clickable)
   linkRef?: string;  // pr_linked: short PR ref; commit_linked: short sha
   runId?: string;  // run_started/run_completed: the agent run id (links to the run page)
+  actorType?: string | null;  // human | agent | api_key (agent-readiness M2)
+  undoneAt?: string | null;   // a person undid this change
   attachments?: any[];  // comment: files attached to this comment
   // Agent work journal: comment | progress | question | answer, its metadata, and addressed marks.
   kind?: string;
@@ -276,6 +280,7 @@ export default function IssuePage() {
         });
         setBodyAttachments(data.attachments || []);
         setAgentActivity(data.agent_activity || null);
+        setAgentLanes(data.agent_lanes || []);
         setSubtaskRollup(data.subtasks || null);
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
@@ -335,6 +340,7 @@ export default function IssuePage() {
   const [bodyAttachments, setBodyAttachments] = useState<any[]>([]);
   // Agent work journal: latest agent progress, subtask rollup, and a tick to refetch the journal.
   const [agentActivity, setAgentActivity] = useState<AgentActivity | null>(null);
+  const [agentLanes, setAgentLanes] = useState<AgentLane[]>([]);
   const [subtaskRollup, setSubtaskRollup] = useState<{ total: number; done: number; open: number } | null>(null);
   const [journalTick, setJournalTick] = useState(0);
   const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
@@ -485,7 +491,8 @@ export default function IssuePage() {
       const commentEvents: TimelineEvent[] = (comments || []).map((c: any) => ({
         id: c.id,
         type: 'comment',
-        user: { username: usernameForId(c.author_id), avatarUrl: null },
+        user: { username: c.author?.username ?? usernameForId(c.author_id), avatarUrl: c.author?.avatar_url ?? null },
+        actorType: c.author?.user_type === 'agent' ? 'agent' : undefined,
         body: c.body,
         attachments: c.attachments,
         kind: c.kind || 'comment',
@@ -537,6 +544,8 @@ export default function IssuePage() {
                  : isCommitLink ? String(e.new_value || '').slice(0, 8)
                  : undefined,
           runId,
+          actorType: e.actor_type,
+          undoneAt: e.undone_at,
           createdAt: e.created_at,
         } as TimelineEvent;
       });
@@ -575,7 +584,7 @@ export default function IssuePage() {
   const refreshJournal = () => {
     setJournalTick((t) => t + 1);
     apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`)
-      .then((d) => { setAgentActivity(d.agent_activity || null); setSubtaskRollup(d.subtasks || null); })
+      .then((d) => { setAgentActivity(d.agent_activity || null); setAgentLanes(d.agent_lanes || []); setSubtaskRollup(d.subtasks || null); })
       .catch(() => {});
   };
 
@@ -961,6 +970,10 @@ export default function IssuePage() {
 
           {/* Meta line */}
           <div className="flex items-center gap-3 flex-wrap">
+            {/* The redesigned page (docs/issue-details-redesign.md) lives beside this one for comparison. */}
+            <Link href={`/${owner}/${repo}/issues/${issueNumber}/v2`} className="order-last ml-auto text-[12px] text-muted-foreground underline hover:text-foreground">
+              Try the new issue page
+            </Link>
             <IssueTypeBadge type={issue?.type} className="px-2 py-1 text-xs" />
             <span
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-sm font-medium ${
@@ -1008,9 +1021,19 @@ export default function IssuePage() {
         <div className="grid gap-8 lg:grid-cols-[1fr_280px]">
           {/* Main content */}
           <div className="space-y-4 min-w-0">
-            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card. */}
+            {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
+            {subtaskRollup && subtaskRollup.total > 0 && (
+              <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} />
+            )}
+
+            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card.
+                On a parent coordinated through subtasks it shrinks to one line until used. */}
             <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
-              activity={agentActivity} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal} />
+              activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
+              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} />
+
+            {/* Issue files with versions, and what each PR / hand-off was built from. */}
+            <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />
 
             {/* Issue body */}
             <div className="relative">
@@ -1141,7 +1164,14 @@ export default function IssuePage() {
                       </div>
                       <div className="flex-1 flex items-center gap-1 flex-wrap">
                         <strong className="text-foreground">{event.user.username}</strong>
-                        {event.summary && <span>{event.summary}</span>}
+                        {(event.actorType === 'agent' || event.actorType === 'api_key') && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
+                            title={event.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}>
+                            <Bot className="h-3 w-3" />{event.actorType === 'api_key' ? 'API key' : 'agent'}
+                          </span>
+                        )}
+                        {event.summary && <span className={event.undoneAt ? 'line-through' : undefined}>{event.summary}</span>}
+                        {event.undoneAt && <span className="text-xs">(undone)</span>}
                         {!event.summary && event.type === 'assigned' && event.assignee && (
                           <>
                             <span>assigned</span>

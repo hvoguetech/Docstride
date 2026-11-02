@@ -72,4 +72,4 @@ def test_fleet_empty_for_user_with_no_repos(client, db, make_user):
     body = resp.json()
     assert body["runs"] == []
     assert body["summary"] == {"active_runs": 0, "in_progress": 0, "blocked": 0, "stuck": 0,
-                               "unlinked_runs": 0}
+                               "unlinked_runs": 0, "waiting": 0}

@@ -102,7 +102,9 @@ def test_repoless_spec_skips_test_cases_and_commits(db, repoless_doc, monkeypatc
     ).filter(SpecSection.document_id == repoless_doc.id).count() == 1
 
 
-def test_call_llm_disabled_without_key():
+def test_call_llm_disabled_without_key(monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)   # don't depend on the machine's env
     from app.services.llm import call_llm, is_enabled
     assert is_enabled() is False
     assert call_llm("s", "u") is None

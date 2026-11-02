@@ -61,6 +61,14 @@ class IssueEvent(Base):
     bead_external_ref = Column(String(128), nullable=True, index=True)
     # {old_value, new_value, comment, ...} — the Dolt discrete columns, folded in.
     payload = Column(JSONB, nullable=True)
+    # Who acted (docs/agent-readiness-plan.md, M2): human | agent (an agent account) | api_key (a
+    # person's key used by a script/agent), and the agent run it came from.
+    actor_type = Column(String(16), nullable=True)
+    run_id = Column(UUID(as_uuid=True), nullable=True)
+    # Undo: a person reverted this change (the revert is its own event, pointing back via undo_of_id).
+    undone_at = Column(DateTime(timezone=True), nullable=True)
+    undone_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    undo_of_id = Column(UUID(as_uuid=True), ForeignKey("issue_events.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),

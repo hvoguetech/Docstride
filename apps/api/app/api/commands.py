@@ -465,6 +465,76 @@ async def delete_trigger(slug: str, trigger_id: str, db: Session = Depends(get_d
     db.delete(tr); db.commit()
 
 
+# ── schedules: run a command on a cron (owner only; agent-readiness M4.2) ──────
+
+
+class ScheduleCreate(BaseModel):
+    cron: str                              # five fields, UTC — e.g. "0 9 * * 1-5"
+    payload: Optional[dict] = None         # passed to the command as its input
+    enabled: bool = True
+
+
+class ScheduleResponse(BaseModel):
+    id: str
+    cron: str
+    payload: Optional[dict]
+    enabled: bool
+    last_run_at: Optional[str]
+
+
+def _schedule_response(s) -> "ScheduleResponse":
+    return ScheduleResponse(id=str(s.id), cron=s.cron, payload=s.payload, enabled=s.enabled,
+                            last_run_at=s.last_run_at.isoformat() if s.last_run_at else None)
+
+
+@commands_ws_router.post("/{cmd_slug}/schedules", response_model=ScheduleResponse,
+                         status_code=status.HTTP_201_CREATED)
+async def create_schedule(slug: str, cmd_slug: str, body: ScheduleCreate, db: Session = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    """Run this command (and its agent) on a cron schedule."""
+    from ..models.orchestration import CommandSchedule
+    from ..services import cron
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    try:
+        cron.parse(body.cron)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=f"Invalid cron: {e}")
+    sch = CommandSchedule(command_id=cmd.id, workspace_id=ws.id, cron=body.cron.strip(), payload=body.payload,
+                          enabled=body.enabled, created_by_id=current_user.id)
+    db.add(sch); db.commit(); db.refresh(sch)
+    return _schedule_response(sch)
+
+
+@commands_ws_router.get("/{cmd_slug}/schedules", response_model=list[ScheduleResponse])
+async def list_schedules(slug: str, cmd_slug: str, db: Session = Depends(get_db),
+                         current_user: User = Depends(get_current_user)):
+    from ..models.orchestration import CommandSchedule
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    cmd = db.query(Command).filter(Command.workspace_id == ws.id, Command.slug == cmd_slug).first()
+    if cmd is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Command not found")
+    return [_schedule_response(s) for s in
+            db.query(CommandSchedule).filter(CommandSchedule.command_id == cmd.id).order_by(CommandSchedule.created_at).all()]
+
+
+@commands_ws_router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_schedule(slug: str, schedule_id: str, db: Session = Depends(get_db),
+                          current_user: User = Depends(get_current_user)):
+    from ..models.orchestration import CommandSchedule
+    ws = _ws_or_404(slug, db)
+    _require_owner(ws, current_user)
+    s = db.query(CommandSchedule).filter(CommandSchedule.id == schedule_id,
+                                         CommandSchedule.workspace_id == ws.id).first()
+    if s is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Schedule not found")
+    db.delete(s); db.commit()
+
+
 # ── capability overrides: bind a built-in capability to a command (owner only) ──
 # docs/command-overrides-increment-1.md
 

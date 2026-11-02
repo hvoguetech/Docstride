@@ -77,6 +77,10 @@ class User(Base):
     )
     # Non-secret display hint ("gpc_…abcd") — the full key is only shown once.
     api_key_hint = Column(String(16), nullable=True)
+    # Key lifetime (agent-readiness M3.1): refused after api_key_expires_at (NULL = no expiry);
+    # api_key_last_used_at = when it last authenticated a request (throttled, for the agents list).
+    api_key_expires_at = Column(DateTime(timezone=True), nullable=True)
+    api_key_last_used_at = Column(DateTime(timezone=True), nullable=True)
     # Scoped agent key binding (enforcement increment 1). When BOTH are set on a
     # user_type='agent' principal, its `gpc_` key is SCOPED: ros-tool writes are confined to this
     # AgentDefinition's effective allow-list and to this workspace (see services/agent_authz).

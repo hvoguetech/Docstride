@@ -18,6 +18,19 @@ def _configure(monkeypatch):
     monkeypatch.setattr(settings, "SLACK_SIGNING_SECRET", SECRET)
 
 
+@pytest.fixture()
+def mapped_channel(db, support_ws, monkeypatch):
+    """The app-level endpoint only ingests messages from an installed workspace's mapped channel
+    (team_id → install, channel → a client's connector). Map the test channel to a client."""
+    from app.models.support import SupportCustomer
+    from app.services import slack_install
+    customer = SupportCustomer(name="Acme", workspace_id=support_ws.id)
+    db.add(customer)
+    db.flush()
+    monkeypatch.setattr(slack_install, "resolve_customer_by_team_channel", lambda db, team, channel: customer)
+    return customer
+
+
 def _post(client, payload: dict, *, secret=SECRET, ts=None):
     raw = json.dumps(payload).encode()
     ts = ts or str(int(time.time()))
@@ -53,7 +66,7 @@ def test_not_configured_returns_503(client, monkeypatch):
     assert resp.status_code == 503
 
 
-def test_message_creates_ticket(client, db):
+def test_message_creates_ticket(client, db, mapped_channel):
     resp = _post(client, _message("the export is broken", msg_id="m-100"))
     assert resp.status_code == 200
     t = db.query(SupportTicket).filter(SupportTicket.source_message_id == "m-100").first()
@@ -72,7 +85,7 @@ def test_subtype_ignored(client, db):
     assert db.query(SupportTicket).filter(SupportTicket.source_message_id == "edit-1").count() == 0
 
 
-def test_slack_retry_is_idempotent(client, db):
+def test_slack_retry_is_idempotent(client, db, mapped_channel):
     _post(client, _message("the dashboard is broken", msg_id="retry-1"))
     _post(client, _message("the dashboard is broken", msg_id="retry-1"))  # Slack redelivery
     assert db.query(SupportTicket).filter(SupportTicket.source_message_id == "retry-1").count() == 1

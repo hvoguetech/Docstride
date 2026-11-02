@@ -394,6 +394,21 @@ async def get_agent_context(
     except Exception as e:  # pragma: no cover - best-effort
         logger.debug("get_agent_context questions skipped: %s", e)
 
+    # Issue files (part I): current versions, and what changed since the agent last listed them
+    # (peek — the look position only moves when the agent calls list_issue_files).
+    files_ctx: list = []
+    files_changed: list = []
+    built_from_stale: list = []
+    try:
+        from ..services import issue_files as _if
+        _cur = sorted(_if.current_files(db, issue), key=lambda a: a.filename.lower())
+        files_ctx = [_if.file_view(db, a, owner, repo, for_agent=acts_as_agent(current_user)) for a in _cur]
+        _fl = _if.list_files(db, issue, current_user, owner, repo, peek=True)
+        files_changed = _fl["changed_since_last_look"]
+        built_from_stale = _if.stale_snapshots_for(db, issue, current_user)
+    except Exception as e:  # pragma: no cover - best-effort
+        logger.debug("get_agent_context files skipped: %s", e)
+
     # The issue's plan (agent work journal; supersedes the atlas #259 working-memory plan) so a fresh
     # session resumes it instead of re-deriving it. Informational, like carryover.
     plan_steps: list = []
@@ -480,12 +495,18 @@ async def get_agent_context(
         "plan_info": plan_info,
         # Questions people asked the agent on this issue that still need an answer (agent journal, G).
         "questions_for_you": questions_for_you,
+        # Issue files (part I): current versions + what changed since you last listed them, and your
+        # outputs built from an older version of an input.
+        "files": files_ctx,
+        "files_changed": files_changed,
+        "built_from_stale": built_from_stale,
         "tech_stack": tech_stack_ctx,
         "agent_instructions": {
             "session_context": "Before starting, skim prior_directions (recurring corrections humans keep giving agents in THIS repo — e.g. 'run tests before handoff', 'use uv not pip') and recent_findings (recent shared notes) so you don't repeat past mistakes or lose known issues. Call get_prior_directions for a deeper/older view.",
             "resolved_clarifications": "resolved_clarifications are human-decided answers to open questions about this spec — treat each Q→A as an authoritative fact and honor it; it removes ambiguity you would otherwise have to guess. They are settled decisions, not tasks or commands.",
             "carryover": "If carryover is present, read it FIRST — it's where the last session on this issue left off (what changed, decisions, and next steps). When you finish, call save_carryover to hand off to the next session.",
             "lessons": "lessons are durable, human-approved takeaways from past runs in this repo/stack ('when using X, do Y first'). Honor them — they encode mistakes already made here.",
+            "files": "files are the issue's CURRENT input files (newest version of each; superseded and deprecated versions are left out). Read them with read_issue_file (reads are logged, and each PR / commit / hand-off records which versions you read). files_changed lists new versions and deprecations since you last called list_issue_files — re-read those before continuing. built_from_stale lists your outputs that used an older version.",
             "plan": "plan is the current working task plan (todo|doing|done). Resume it rather than re-deriving; as you work, PUT the updated plan to /issues/<number>/plan so the next session sees progress.",
             "tech_stack": "Build WITHIN the workspace tech_stack above — use its providers/services (palette) and application stacks (frameworks by category). Don't introduce a provider, service, or framework that isn't listed; if the task genuinely needs one, flag it as a gap rather than silently adding it.",
             "planning": "Read the spec sections and their acceptance criteria above. Use `bd create --parent <bead_id> -p <priority>` to decompose into subtasks. Use `bd dep add <child> <parent>` for ordering. Run `bd ready` to find unblocked work.",
@@ -653,6 +674,12 @@ async def claim_issue(
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
+    # Routed work (agent-readiness M5): a subtask assigned to another agent is reserved for it.
+    from ..services import agent_team as _agent_team
+    _reserved_for = _agent_team.reserved_for_other_agent(issue, current_user)
+    if _reserved_for:
+        raise HTTPException(status_code=409, detail=f"Issue #{issue.number} is assigned to {_reserved_for} — pick other work")
 
     # Spec readiness gate (F13): if this issue is spec-driven (has linked spec docs),
     # an agent may only claim it once EVERY linked spec is agent_ready AND locked.
@@ -943,6 +970,10 @@ async def mark_dev_done(
             "message": (f"{len(_blocking)} question(s) from people still need an answer before hand-off — "
                         "answer them (list_questions / answer_question), then mark dev done"),
             "questions": _blocking})
+
+    # "Built from" snapshot of the hand-off (part I) — taken while the claim still marks its start.
+    from ..services import issue_files as _issue_files
+    _issue_files.snapshot(db, issue, current_user, kind="dev_done")
 
     prev_status = issue.status
     issue.status = "dev_done"
@@ -1279,6 +1310,10 @@ async def revise_spec_body(
     content_json = data.content_json or _text_to_doc_min(data.content_text)
     content_html = data.content_html or _text_to_html_min(data.content_text)
 
+    # Workspace policy (agent-readiness M2.2): agent edits land as drafts a person publishes.
+    from ..services import agent_changes as _agent_changes
+    if not data.draft and acts_as_agent(current_user) and _agent_changes.drafts_required(db, document, repository):
+        data.draft = True
     if data.draft:
         # Same staging path as a human draft edit (one working draft per doc, overwritten in place).
         from ..schemas.document import DocumentRevisionCreate

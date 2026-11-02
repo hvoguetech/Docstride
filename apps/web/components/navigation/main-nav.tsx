@@ -23,6 +23,7 @@ import {
   MessageSquare,
   Activity,
   ShieldCheck,
+  Radio,
   BookOpen,
   CircleDot,
   Users,
@@ -291,6 +292,18 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
       title: 'Approvals',
       href: `/workspaces/${slug}/approvals`,
       icon: ShieldCheck,
+    },
+    {
+      // Every agent at a glance + what needs you (agent-readiness M6).
+      title: 'Agents live',
+      href: `/workspaces/${slug}/agents-live`,
+      icon: Radio,
+    },
+    {
+      // What agents changed — review drafts, undo issue changes (agent-readiness M2).
+      title: 'Agent changes',
+      href: `/workspaces/${slug}/agent-changes`,
+      icon: Bot,
     },
     {
       title: 'Support',

@@ -35,9 +35,10 @@ def test_spec_reproduces_the_assistant_draft(client, owner, support_ws, db, monk
     r = client.post(f"/api/v1/chat-sessions/{sid}/promote", json={"draft": True})
     assert r.status_code == 200, r.text
     prompt = _run_for(db, r.json()["run_id"]).engine_input["prompt"]
-    # pinned to reproduce, with the assistant's exact structure carried in as the draft
-    assert "Reproduce it FAITHFULLY" in prompt
-    assert "SPECIFICATION DRAFT (reproduce this)" in prompt
+    # the assistant's draft is the primary structure (c5219233: and the whole conversation still counts)
+    assert "Use the draft as the primary structure and wording" in prompt
+    assert "=== ASSISTANT DRAFT (primary structure for the part it covers) ===" in prompt
+    assert "=== FULL CONVERSATION" in prompt
     assert "## Acceptance Criteria" in prompt
     assert "Regional tax is applied" in prompt
 

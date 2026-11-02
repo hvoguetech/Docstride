@@ -33,7 +33,7 @@ def test_ask_notifies_recipient_via_inbox(client, owner, support_ws, make_user, 
     inbox = client.get("/api/v1/me/mentions").json()
     assert inbox["unread_count"] >= 1
     item = next(i for i in inbox["items"] if i["source_type"] == "chat_ask")
-    assert item["link"] == f"/builder?chat={sid}"
+    assert item["link"].startswith(f"/builder?chat={sid}&msg=")   # anchored to the ask message
     assert "Billing idea" in item["title"]
     assert item["author_username"] == owner.username
 

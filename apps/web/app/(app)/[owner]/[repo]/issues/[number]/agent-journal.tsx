@@ -26,6 +26,15 @@ export interface AgentActivity {
   updated_at?: string | null;
   run_status?: string | null;
 }
+// One agent's latest update on this issue (several agents can report on one issue — agent-readiness M5).
+export interface AgentLane {
+  actor?: { username: string; type?: string } | null;
+  summary: string;
+  percent?: number | null;
+  step?: { position: number; total: number; title: string; status: string } | null;
+  updated_at?: string | null;
+  holds_claim?: boolean;
+}
 interface PlanStep { id: string; position: number; title: string; detail?: string | null; status: string; updated_at?: string | null }
 interface Plan {
   version: number;
@@ -78,9 +87,16 @@ type WorkTab = 'plan' | 'questions' | 'activity';
  * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
  * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
  */
-export function WorkCard({ owner, repo, issueNumber, activity, progress, stepComments, onChanged }: {
+export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty, headerless }: {
   owner: string; repo: string; issueNumber: number;
   activity?: AgentActivity | null;
+  lanes?: AgentLane[] | null;
+  // Parent issues coordinated through subtasks: when nobody has planned / reported / asked on the
+  // parent itself, show one line instead of an empty card (the Team card carries the work).
+  compactWhenEmpty?: boolean;
+  // The redesigned page shows whose turn it is in its own Next-up ledger: hide this card's banner
+  // and status line and keep the plan / questions / activity tabs.
+  headerless?: boolean;
   progress: JournalComment[];
   stepComments: Record<string, JournalComment[]>;
   onChanged: () => void;
@@ -97,12 +113,25 @@ export function WorkCard({ owner, repo, issueNumber, activity, progress, stepCom
   const current: WorkTab = tab ?? (waitingOnPerson.length || toAccept ? 'questions' : 'plan');
 
   const changed = () => { refetchPlan(); refetchQs(); onChanged(); };
+  const [expanded, setExpanded] = useState(false);
+  const empty = !activity && steps.length === 0 && questions.length === 0;
+  if (compactWhenEmpty && empty && !expanded && plan && qs) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border bg-card px-4 py-2 text-[13px] text-muted-foreground">
+        <Bot className="h-4 w-4" />
+        <span>No one is working on this issue directly — its subtasks are tracked in the Team card above.</span>
+        <button type="button" onClick={() => setExpanded(true)} className="ml-auto text-[12px] underline hover:text-foreground">
+          Plan or ask here
+        </button>
+      </div>
+    );
+  }
   const r = plan?.rollup;
   const pct = r && r.total ? Math.round(((r.done + r.skipped) / r.total) * 100) : 0;
 
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
-      {waitingOnPerson.length > 0 && (
+      {!headerless && waitingOnPerson.length > 0 && (
         <button type="button" onClick={() => setTab('questions')}
           className="flex w-full items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-[13px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           <HelpCircle className="h-4 w-4 shrink-0" />
@@ -112,30 +141,49 @@ export function WorkCard({ owner, repo, issueNumber, activity, progress, stepCom
         </button>
       )}
 
+      {/* One lane per agent when several reported on this issue (the status line shows the latest). */}
+      {lanes && lanes.length > 1 && (
+        <div className="space-y-1 border-b bg-muted/30 px-4 py-2">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{lanes.length} agents reporting</p>
+          {lanes.map((l) => (
+            <div key={l.actor?.username ?? l.updated_at ?? l.summary} className="flex items-center gap-2 text-[12px]">
+              <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+              <span className="font-medium">{l.actor?.username ?? 'agent'}</span>
+              {l.holds_claim && <span className="rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">owner</span>}
+              <span className="min-w-0 truncate text-muted-foreground">
+                {l.step ? <>on <span className="text-foreground">{l.step.title}</span> (step {l.step.position}/{l.step.total})</> : l.summary}
+              </span>
+              {l.percent != null && <span className="text-muted-foreground">{l.percent}%</span>}
+              <span className="ml-auto shrink-0 text-muted-foreground">{ago(l.updated_at)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Status line */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5 text-[13px]">
-        <Bot className={cn('h-4 w-4', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
+      {!headerless && <div className="flex min-w-0 flex-nowrap items-center gap-x-2 px-4 py-2.5 text-[13px]">
+        <Bot className={cn('h-4 w-4 shrink-0', activity ? 'text-indigo-600' : 'text-muted-foreground')} />
         {activity ? (
           <>
-            <span className="font-medium">{activity.actor?.username ?? 'agent'}</span>
+            <span className="shrink-0 font-medium">{activity.actor?.username ?? 'agent'}</span>
             <span className="min-w-0 truncate text-muted-foreground">
               {activity.step ? <>· on <span className="text-foreground">{activity.step.title}</span> (step {activity.step.position} of {activity.step.total})</> : <>· {activity.summary}</>}
               {' '}· updated {ago(activity.updated_at)}
             </span>
-            {activity.run_status && <span className={cn('text-[12px]', RUN_TONE[activity.run_status] ?? 'text-muted-foreground')}>· run {activity.run_status}</span>}
+            {activity.run_status && <span className={cn('shrink-0 text-[12px]', RUN_TONE[activity.run_status] ?? 'text-muted-foreground')}>· run {activity.run_status}</span>}
           </>
         ) : (
           <span className="text-muted-foreground">No agent has reported progress on this yet.</span>
         )}
         {r && r.total > 0 && (
-          <span className="ml-auto flex items-center gap-2">
+          <span className="ml-auto flex shrink-0 items-center gap-2">
             <span className="h-1.5 w-28 overflow-hidden rounded-full bg-muted">
               <span className="block h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${pct}%` }} />
             </span>
             <span className="text-[12px] text-muted-foreground">{r.done}/{r.total}</span>
           </span>
         )}
-      </div>
+      </div>}
 
       {/* Tabs */}
       <div className="flex gap-1 border-y bg-muted/30 px-3">

@@ -2303,6 +2303,12 @@ async def create_revision(
             detail=f"Document is locked by {locked_username}. Unlock it first to make changes.",
         )
 
+    # Workspace policy (agent-readiness M2.2): an agent's edit lands as a draft a person publishes.
+    from ..core.actors import acts_as_agent
+    from ..services import agent_changes
+    if not rev_data.draft and acts_as_agent(current_user) and agent_changes.drafts_required(db, document, repository):
+        rev_data.draft = True
+
     from ..services.document_versions import lock_document, source_number
     document = lock_document(db, document)
     base_number = source_number(db, document, rev_data.base_revision_number)
@@ -2442,6 +2448,8 @@ async def publish_draft(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
     doc_access.ensure_doc_write(db, repository, document, current_user)
     _agent_may_edit(document, current_user)
+    from ..services import agent_changes
+    agent_changes.ensure_may_publish(db, document, repository, current_user)
     from ..services.document_versions import lock_document, prepare_publish
     document = lock_document(db, document)
     if document.is_locked:
