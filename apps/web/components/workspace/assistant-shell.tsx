@@ -19,8 +19,9 @@ const SELF_MANAGED_TABS = new Set(['docs']);
 // Pages that draw their own edge-to-edge layout (no floating card, no container padding), like the
 // Documents section, and place the Assistant themselves (<AssistantSlot/>) — the closed strip, or the
 // open pane in the same spot — so it sits under their header rather than running the full page
-// height. Only the Issues list; an issue's own page (/issues/<number>) and "New issue" keep the card.
-const isFullBleed = (seg: string[]) => seg[2] === 'issues' && seg.length === 3;
+// height. The Issues list and an issue's own page (/issues/<number>); "New issue" keeps the card.
+const isFullBleed = (seg: string[]) =>
+  seg[2] === 'issues' && (seg.length === 3 || (seg.length === 4 && /^\d+$/.test(seg[3])));
 
 interface AssistantControl {
   open: boolean;

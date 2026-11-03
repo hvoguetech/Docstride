@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { StatusPill } from '@/components/ui/status-pill';
+import { cn } from '@/lib/utils';
 
 export interface Artifact {
   id: string;
@@ -271,13 +272,56 @@ export function AssetManager({
     </div>
   );
 
+  // Narrow layout for the issue page's side panel: name and actions on one line, details below.
+  const iconBtn = 'grid h-6 w-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+  const renderCompactRow = (a: Artifact, latest: boolean) => (
+    <div key={a.id} className="px-2.5 py-2 text-[12.5px]">
+      <div className="flex items-center gap-1.5">
+        <span className="min-w-0 flex-1 truncate font-medium" title={a.name}>{a.name || 'Untitled build'}</span>
+        {latest && <span className="shrink-0 rounded bg-primary/10 px-1.5 text-[10px] font-semibold leading-4 text-primary dark:text-accent-foreground">Latest</span>}
+      </div>
+      <div className="mt-0.5 flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 pt-[3px] text-[11px] text-muted-foreground">
+          <span className="uppercase">{a.kind}</span>
+          {a.platform && <><span aria-hidden>·</span><span>{a.platform}</span></>}
+          {a.size_bytes ? <><span aria-hidden>·</span><span>{formatBytes(a.size_bytes)}</span></> : null}
+          {a.upload_state !== 'ready' && <StatusPill status={a.upload_state} />}
+          <span aria-hidden>·</span>
+          <span>{a.download_count} download{a.download_count === 1 ? '' : 's'}</span>
+          {a.uploaded_by && <><span aria-hidden>·</span><span>{a.uploaded_by}</span></>}
+        </div>
+        <div className="-mr-1 flex shrink-0 items-center">
+          <a href={`${API_URL}${a.download_url}`} target="_blank" rel="noopener noreferrer" className={iconBtn} title="Download" aria-label={`Download ${a.name}`}>
+            <Download aria-hidden className="h-3.5 w-3.5" />
+          </a>
+          <button type="button" className={iconBtn} title="Copy link" aria-label={`Copy link to ${a.name}`} onClick={() => copyLink(a)}>
+            <Link2 aria-hidden className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            className={iconBtn}
+            disabled={busyId === a.id}
+            onClick={() => togglePublic(a)}
+            title={a.is_public ? 'Public — click to make private' : 'Private — click to make public'}
+            aria-label={a.is_public ? `Make ${a.name} private` : `Make ${a.name} public`}
+          >
+            {a.is_public ? <Globe aria-hidden className="h-3.5 w-3.5 text-green-600" /> : <Lock aria-hidden className="h-3.5 w-3.5" />}
+          </button>
+          <button type="button" className={cn(iconBtn, 'hover:text-red-600')} disabled={busyId === a.id} onClick={() => remove(a)} title="Delete" aria-label={`Delete ${a.name}`}>
+            <Trash2 aria-hidden className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   // The latest build, then the older ones (collapsed) — shared by both layouts. A function, so it
   // only renders once there are assets.
   const renderAssetList = () => (
     <div className="space-y-2">
       {/* Latest build (default). */}
       <div className="divide-y divide-border rounded-md border border-border">
-        {renderRow(assets[0], true)}
+        {(compact ? renderCompactRow : renderRow)(assets[0], true)}
       </div>
       {/* Older builds — full history, collapsed by default. */}
       {assets.length > 1 && (
@@ -292,7 +336,7 @@ export function AssetManager({
           </button>
           {showHistory && (
             <div className="mt-1 divide-y divide-border rounded-md border border-border">
-              {assets.slice(1).map((a) => renderRow(a, false))}
+              {assets.slice(1).map((a) => (compact ? renderCompactRow : renderRow)(a, false))}
             </div>
           )}
         </div>
