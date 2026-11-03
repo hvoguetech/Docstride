@@ -16,6 +16,7 @@ import { ProjectSwitcher } from '@/components/navigation/project-switcher';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
+import { NewIssueSheet } from './new-issue-sheet';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -305,6 +306,15 @@ export default function IssuesPage() {
 
   const router = useRouter();
   const { user: currentUser } = useCurrentUser();
+  // New issue opens as a side sheet over the list; reloadKey refetches the list after a create.
+  const [newIssueOpen, setNewIssueOpen] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+  const openNewIssue = (e: React.MouseEvent) => {
+    // Cmd/Ctrl/Shift-click and middle-click still open the full page.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    setNewIssueOpen(true);
+  };
   const me = currentUser?.username ?? null;
   const [view, setView] = useState<IssuesView>('table');
   useEffect(() => {
@@ -357,7 +367,7 @@ export default function IssuesPage() {
     return () => {
       cancelled = true;
     };
-  }, [owner, repo]);
+  }, [owner, repo, reloadKey]);
 
   // Deep-link filters from the URL (e.g. a spec's "unscheduled" list links here as
   // ?release=backlog&spec=<docId>&specTitle=<name>). Read once on mount.
@@ -1018,6 +1028,8 @@ export default function IssuesPage() {
           <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
             <Link
               href={`/${owner}/${repo}/issues/new`}
+              onClick={openNewIssue}
+              aria-haspopup="dialog"
               className="inline-flex h-[26px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus aria-hidden className="h-4 w-4" />
@@ -1287,7 +1299,7 @@ export default function IssuesPage() {
               </p>
               {!hasActiveFilters && !readyMode && !devDoneMode && (
                 <Button asChild>
-                  <Link href={`/${owner}/${repo}/issues/new`}>
+                  <Link href={`/${owner}/${repo}/issues/new`} onClick={openNewIssue} aria-haspopup="dialog">
                     <Plus className="mr-2 h-4 w-4" />
                     Create an issue
                   </Link>
@@ -1394,6 +1406,13 @@ export default function IssuesPage() {
         {/* The Assistant: a slim strip, or (once opened) the pane — in this row, below the tabs. */}
         <AssistantSlot />
       </div>
+      <NewIssueSheet
+        owner={owner}
+        repo={repo}
+        open={newIssueOpen}
+        onOpenChange={setNewIssueOpen}
+        onCreated={() => setReloadKey((k) => k + 1)}
+      />
     </div>
   );
 }
