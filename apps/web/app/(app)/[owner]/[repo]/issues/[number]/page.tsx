@@ -250,6 +250,11 @@ export default function IssuePage() {
   const [apiIssue, setApiIssue] = useState<IssueData | null>(null);
   const [issueId, setIssueId] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
+  // Bumped to re-read the issue (e.g. after a save was refused because someone else changed it).
+  const [issueTick, setIssueTick] = useState(0);
+  // The issue version last read. Every save echoes it back (expected_version), so a save based on
+  // an out-of-date copy is refused with 409 instead of silently overwriting someone else's change.
+  const issueVersion = useRef<number | null>(null);
   // Real data only — never a fabricated fallback. Null while loading / not found.
   const issue = apiIssue;
 
@@ -300,10 +305,11 @@ export default function IssuePage() {
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
         setReleaseId(data.release_id || null);
         setIssueId(data.id || null);
+        issueVersion.current = typeof data.version === 'number' ? data.version : null;
         setNotFound(false);
       })
       .catch(() => setNotFound(true)); // issue list is real; a failed fetch means it doesn't exist
-  }, [owner, repo, issueNumber]);
+  }, [owner, repo, issueNumber, issueTick]);
 
   // Fetch the repo's milestones for the assignment dropdown
   useEffect(() => {
@@ -441,7 +447,8 @@ export default function IssuePage() {
       setTitle(apiIssue.title);
       setBody(apiIssue.body);
       setEditTitle(apiIssue.title);
-      setEditBody(apiIssue.body);
+      // Don't replace a description that's being edited (e.g. when the issue is re-read after a refused save).
+      if (!isEditingBody) setEditBody(apiIssue.body);
       setLabels(apiIssue.labels);
       setAssignees(apiIssue.assignees);
       setPriority(apiIssue.priority);
@@ -615,6 +622,7 @@ export default function IssuePage() {
       .then((d) => {
         setAgentActivity(d.agent_activity || null); setAgentLanes(d.agent_lanes || []); setSubtaskRollup(d.subtasks || null);
         if (d.state === 'open' || d.state === 'closed') setIssueState(d.state);
+        if (typeof d.version === 'number') issueVersion.current = d.version;
       })
       .catch(() => {});
   };
@@ -630,6 +638,20 @@ export default function IssuePage() {
 
   const commentCount = timeline.filter((e) => e.type === 'comment').length;
 
+  // A save refused because the issue changed since we read it (optimistic concurrency).
+  const isStaleWrite = (err: any) => err?.status === 409 && /stale update/i.test(err?.message || '');
+  const STALE_MESSAGE = 'Someone else changed this issue while you were working. The page now shows their changes. Make your change again.';
+  const reloadAfterStaleWrite = () => { setIssueTick((t) => t + 1); refreshJournal(); };
+  // PATCH the issue, echoing the version we last read, and keep that version current from the reply.
+  const sendIssuePatch = async (payload: Record<string, any>) => {
+    const res = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
+      method: 'PATCH',
+      body: JSON.stringify(issueVersion.current != null ? { ...payload, expected_version: issueVersion.current } : payload),
+    });
+    if (typeof res?.version === 'number') issueVersion.current = res.version;
+    return res;
+  };
+
   // Generic PATCH helper: optimistically apply, persist the changed field(s),
   // and revert + surface the error on failure.
   const patchIssue = async (
@@ -640,13 +662,15 @@ export default function IssuePage() {
     setFieldError(null);
     apply();
     try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-        method: 'PATCH',
-        body: JSON.stringify(payload),
-      });
+      await sendIssuePatch(payload);
     } catch (err: any) {
       revert();
-      setFieldError(err?.message || 'Failed to save changes');
+      if (isStaleWrite(err)) {
+        setFieldError(STALE_MESSAGE);
+        reloadAfterStaleWrite();
+      } else {
+        setFieldError(err?.message || 'Failed to save changes');
+      }
     }
   };
 
@@ -686,7 +710,8 @@ export default function IssuePage() {
     await patchIssue(
       { ...(next !== body ? { body: next } : {}), ...(added.length ? { attachment_ids: added.map((a) => a.id) } : {}) },
       () => { setBody(next); setBodyAttachments([...prevAttachments, ...added.map((a) => ({ ...a, url: a.url || '' }))]); },
-      () => { setBody(prev); setEditBody(prev); setBodyAttachments(prevAttachments); setEditBodyAttachments(added); },
+      // On failure keep what was typed: reopen the editor with the draft so it can be saved again.
+      () => { setBody(prev); setEditBody(next); setIsEditingBody(true); setBodyAttachments(prevAttachments); setEditBodyAttachments(added); },
     );
   };
 
@@ -790,14 +815,16 @@ export default function IssuePage() {
     // Persist via API. On failure (e.g. a 409 gate block), revert the optimistic
     // change and surface the error instead of swallowing it.
     try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ state: newState }),
-      });
+      await sendIssuePatch({ state: newState });
     } catch (err: any) {
       setIssueState(prevState);
       setTimeline((prev) => prev.filter((e) => e.id !== event.id));
-      setStateError(parseStateError(err, newState));
+      if (isStaleWrite(err)) {
+        setStateError(STALE_MESSAGE);
+        reloadAfterStaleWrite();
+      } else {
+        setStateError(parseStateError(err, newState));
+      }
     }
   };
 
@@ -808,14 +835,16 @@ export default function IssuePage() {
     setMilestoneId(mid);
     setMilestoneTitle(mid ? (milestones.find((m) => m.id === mid)?.title ?? null) : null);
     try {
-      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ milestone_id: mid }),
-      });
-    } catch {
+      await sendIssuePatch({ milestone_id: mid });
+    } catch (err: any) {
       setMilestoneId(prevId);
       setMilestoneTitle(prevTitle);
-      toast.error('Failed to update milestone');
+      if (isStaleWrite(err)) {
+        setFieldError(STALE_MESSAGE);
+        reloadAfterStaleWrite();
+      } else {
+        toast.error('Failed to update milestone');
+      }
     }
   };
 
