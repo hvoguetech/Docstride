@@ -2,7 +2,7 @@
 import { formatDate, formatDateTime } from '@/lib/format-date';
 import { toast } from 'sonner';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/markdown';
@@ -23,7 +23,9 @@ import { IssueLinksSection } from './issue-links-section';
 import { IssueFilesSection } from './issue-files-section';
 import { WorkCard, AddressedMark, type AgentActivity, type AgentLane, type JournalComment } from './agent-journal';
 import { TeamCard } from './team-card';
-import { LifecycleSection } from './lifecycle-section';
+import { DonePanel } from './done-panel';
+import { SplitDialog } from './split-dialog';
+import { FlowCard, WhoSection, SpecReadiness, useIssueNext, handoffTargets } from './issue-flow';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import { SideAction, SideHeading, SideSection } from './side-section';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
@@ -71,7 +73,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot, ChevronLeft, ChevronRight, Github, Link2, Link as LinkIcon, Target, Rocket } from 'lucide-react';
+import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot, Split, ChevronLeft, ChevronRight, Github, Link2, Link as LinkIcon, Target, Rocket } from 'lucide-react';
 
 // ---------- Types ----------
 
@@ -211,6 +213,8 @@ interface IssueData {
   state: IssueState;
   priority: Priority;
   author: { id?: string; username: string; avatarUrl: string | null };
+  authorIsAgent?: boolean;
+  parent?: { number: number; title: string } | null;
   assignees: UserData[];
   labels: LabelData[];
   createdAt: string;
@@ -285,6 +289,8 @@ export default function IssuePage() {
             ? { id: data.author.id, username: data.author.username, avatarUrl: data.author.avatar_url ?? null }
             : { username: 'unknown', avatarUrl: null },
           createdAt: data.created_at,
+          authorIsAgent: data.author?.user_type === 'agent',
+          parent: data.parent ? { number: data.parent.number, title: data.parent.title } : null,
         });
         setBodyAttachments(data.attachments || []);
         setAgentActivity(data.agent_activity || null);
@@ -354,6 +360,14 @@ export default function IssuePage() {
   const [agentLanes, setAgentLanes] = useState<AgentLane[]>([]);
   const [subtaskRollup, setSubtaskRollup] = useState<{ total: number; done: number; open: number } | null>(null);
   const [journalTick, setJournalTick] = useState(0);
+  // The issue's flow — stage, Next up, definition of done, who — from GET /issues/{n}/next, kept live.
+  const { next: flow, reload: reloadFlow } = useIssueNext(owner, repo, issueNumber);
+  const [splitOpen, setSplitOpen] = useState(false);
+  // "Split into subtasks" chosen from the ⋯ menu: the dialog opens when the menu has closed.
+  const splitFromMenu = useRef(false);
+  const splitOpenedFromMenu = useRef(false);
+  const moreActionsRef = useRef<HTMLButtonElement>(null);
+  const [activityFilter, setActivityFilter] = useState<'all' | 'comments' | 'changes'>('all');
   const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
   // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
@@ -598,9 +612,21 @@ export default function IssuePage() {
   const refreshJournal = () => {
     setJournalTick((t) => t + 1);
     apiFetch<any>(`/repos/${owner}/${repo}/issues/${issueNumber}`)
-      .then((d) => { setAgentActivity(d.agent_activity || null); setAgentLanes(d.agent_lanes || []); setSubtaskRollup(d.subtasks || null); })
+      .then((d) => {
+        setAgentActivity(d.agent_activity || null); setAgentLanes(d.agent_lanes || []); setSubtaskRollup(d.subtasks || null);
+        if (d.state === 'open' || d.state === 'closed') setIssueState(d.state);
+      })
       .catch(() => {});
   };
+  // After a flow action (pick up, route, hand to, split, close…): refresh the flow and the work.
+  const onFlowChanged = () => { refreshJournal(); void reloadFlow(); };
+  // Closing / reopening moves the stage — keep the flow in step.
+  const lastIssueState = useRef(issueState);
+  useEffect(() => {
+    if (lastIssueState.current === issueState) return;
+    lastIssueState.current = issueState;
+    void reloadFlow();
+  }, [issueState, reloadFlow]);
 
   const commentCount = timeline.filter((e) => e.type === 'comment').length;
 
@@ -678,6 +704,17 @@ export default function IssuePage() {
       { priority: p },
       () => setPriority(p),
       () => setPriority(prev),
+    );
+  };
+
+  // Type — persists via PATCH {type}
+  const handleSetType = async (t: string) => {
+    if (!apiIssue || t === apiIssue.type) return;
+    const prev = apiIssue.type;
+    await patchIssue(
+      { type: t },
+      () => setApiIssue((i) => (i ? { ...i, type: t } : i)),
+      () => setApiIssue((i) => (i ? { ...i, type: prev } : i)),
     );
   };
 
@@ -959,16 +996,31 @@ export default function IssuePage() {
               Edit
             </button>
             <DropdownMenu>
-              <DropdownMenuTrigger aria-label="More actions" title="More actions" className={wellIcon}>
+              <DropdownMenuTrigger ref={moreActionsRef} aria-label="More actions" title="More actions" className={wellIcon}>
                 <MoreHorizontal aria-hidden className="h-4 w-4" />
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+              <DropdownMenuContent
+                align="end"
+                onCloseAutoFocus={(e) => {
+                  // Open the dialog once the menu has let go of focus, so the dialog's first field gets it.
+                  if (!splitFromMenu.current) return;
+                  e.preventDefault();
+                  splitFromMenu.current = false;
+                  splitOpenedFromMenu.current = true;
+                  setSplitOpen(true);
+                }}
+              >
                 <DropdownMenuItem className="cursor-pointer" onClick={startEditBody}>
                   <Pencil className="mr-2 h-4 w-4" /> Edit description
                 </DropdownMenuItem>
                 <DropdownMenuItem className="cursor-pointer" onClick={copyLink}>
                   <LinkIcon className="mr-2 h-4 w-4" /> Copy link
                 </DropdownMenuItem>
+                {issueState === 'open' && (
+                  <DropdownMenuItem className="cursor-pointer" onClick={() => { splitFromMenu.current = true; }}>
+                    <Split className="mr-2 h-4 w-4" /> Split into subtasks
+                  </DropdownMenuItem>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -1060,10 +1112,23 @@ export default function IssuePage() {
   );
   const milestoneDue = milestones.find((m) => m.id === milestoneId)?.due_date;
   const releaseName = availableReleases.find((r) => r.id === releaseId)?.name;
+  const specById = new Map((flow?.spec.linked ?? []).map((d) => [d.id, d]));
+  const visibleTimeline = timelineView.filter(
+    (item) => activityFilter === 'all' || (activityFilter === 'comments') === (item.event.type === 'comment'),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
       {topBar}
+      <SplitDialog owner={owner} repo={repo} issueNumber={issueNumber} hideTrigger open={splitOpen} onOpenChange={setSplitOpen}
+        targets={flow ? handoffTargets(flow) : { people: [], agents: [] }} onCreated={onFlowChanged}
+        onCloseAutoFocus={(e) => {
+          // Opened from the ⋯ menu: return focus to that button. Otherwise the button that opened it gets it back.
+          if (!splitOpenedFromMenu.current) return;
+          splitOpenedFromMenu.current = false;
+          e.preventDefault();
+          moreActionsRef.current?.focus();
+        }} />
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         {/* The issue: title, description, the agent's work, then the activity and a comment box. */}
@@ -1099,13 +1164,35 @@ export default function IssuePage() {
                 {statusPill}
                 <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
                 <span>
-                  <strong className="font-semibold text-foreground">{issue.author.username}</strong> opened this{' '}
+                  <strong className="font-semibold text-foreground">{issue.author.username}</strong>
+                  {issue.authorIsAgent && <Bot role="img" aria-label="(agent)" className="ml-0.5 inline h-3.5 w-3.5 align-[-2px] text-indigo-600 dark:text-indigo-400" />}
+                  {' '}opened this{' '}
                   {relativeTime(issue.createdAt)}
                 </span>
                 <span aria-hidden>·</span>
                 <span>
                   {commentCount} comment{commentCount !== 1 ? 's' : ''}
                 </span>
+                {issue.parent && (
+                  <>
+                    <span aria-hidden>·</span>
+                    <Link
+                      href={`/${owner}/${repo}/issues/${issue.parent.number}`}
+                      title={issue.parent.title}
+                      className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Subtask of #{issue.parent.number}
+                    </Link>
+                  </>
+                )}
+                {flow?.people.holder && (
+                  <>
+                    <span aria-hidden>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Lock aria-hidden className="h-3 w-3" /> Claimed by {flow.people.holder.username}
+                    </span>
+                  </>
+                )}
               </div>
               {fieldError && (
                 <div className="mt-3 flex items-start gap-2 rounded-lg border bg-red-50/50 p-3 text-sm text-red-800">
@@ -1120,6 +1207,13 @@ export default function IssuePage() {
                 </div>
               )}
             </div>
+
+            {/* Where the issue stands and who's on the hook: the stage rail and the Next-up ledger,
+                with "Split into subtasks" beside the ledger's actions. */}
+            {flow && (
+              <FlowCard owner={owner} repo={repo} next={flow} onChanged={onFlowChanged}
+                onSplit={issueState === 'open' ? () => setSplitOpen(true) : undefined} />
+            )}
 
             {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
             <WhatsChangedBanner
@@ -1185,9 +1279,13 @@ export default function IssuePage() {
               {!isEditingBody && <AttachmentList attachments={bodyAttachments} />}
             </section>
 
+            {/* Definition of done — what must hold before this can close (open issues only). */}
+            {flow && issueState === 'open' && <DonePanel done={flow.done} stage={flow.stage.key} />}
+
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (
-              <TeamCard owner={owner} repo={repo} issueNumber={issueNumber} />
+              <TeamCard key={`team-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+                targets={flow ? handoffTargets(flow) : undefined} onChanged={onFlowChanged} />
             )}
 
             {/* Work: who's on it, the plan, questions both ways, and the progress log — one card.
@@ -1201,11 +1299,32 @@ export default function IssuePage() {
 
             {/* Activity — comments and changes, then the comment box. */}
             <section aria-labelledby="issue-activity">
-              <h2 id="issue-activity" className="mb-3 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
-                Activity
-              </h2>
+              <div className="mb-3 flex items-center gap-3">
+                <h2 id="issue-activity" className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                  Activity
+                </h2>
+                <div role="group" aria-label="Show in activity" className="flex items-center gap-1">
+                  {(['all', 'comments', 'changes'] as const).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      aria-pressed={activityFilter === f}
+                      onClick={() => setActivityFilter(f)}
+                      className={cn(
+                        'h-6 rounded-full px-2.5 text-[11.5px] font-medium capitalize outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                        activityFilter === f ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="space-y-3">
-                {timelineView.map((item) => ((event: TimelineEvent) => (
+                {visibleTimeline.length === 0 && activityFilter !== 'all' && (
+                  <p className="text-[13px] text-muted-foreground">No {activityFilter} yet.</p>
+                )}
+                {visibleTimeline.map((item) => ((event: TimelineEvent) => (
                   event.type === 'comment' ? (
                     <div key={event.id} className="flex gap-3">
                       <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent text-[10.5px] font-semibold text-accent-foreground">
@@ -1214,6 +1333,11 @@ export default function IssuePage() {
                       <div className="min-w-0 flex-1 rounded-xl border border-border px-4 py-3">
                         <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
                           <span className="font-semibold text-foreground">{event.user.username}</span>
+                          {event.actorType === 'agent' && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+                              <Bot aria-hidden className="h-3 w-3" />agent
+                            </span>
+                          )}
                           <span>commented {relativeTime(event.createdAt)}</span>
                           {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
                         </div>
@@ -1362,9 +1486,15 @@ export default function IssuePage() {
           </div>
         </div>
 
-        {/* Properties panel: the issue's fields, its lifecycle, what it links to, and its development. */}
+        {/* Side panel: who's on it, the issue's fields, what it links to, and its development. */}
         <aside aria-label="Issue details" className="shrink-0 border-t border-border lg:w-[320px] lg:overflow-y-auto lg:border-l lg:border-t-0">
           <div className="space-y-5 px-4 py-4">
+            {flow && (
+              <>
+                <WhoSection owner={owner} repo={repo} issueNumber={issueNumber} next={flow} onChanged={onFlowChanged} />
+                <div aria-hidden className="h-px bg-border" />
+              </>
+            )}
             <div>
               <SideHeading>Properties</SideHeading>
               <div className="mt-1 space-y-0.5">
@@ -1473,6 +1603,24 @@ export default function IssuePage() {
                                             </DropdownMenuItem>
                                           ))}
                                         </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Type', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Type')}
+                      <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {['task', 'bug', 'feature', 'epic', 'chore', 'ticket'].map((t) => (
+                        <DropdownMenuItem key={t} className="cursor-pointer" onClick={() => handleSetType(t)}>
+                          <div className="flex w-full items-center gap-2">
+                            <IssueTypeBadge type={t} className="px-2 py-0.5" />
+                            {(issue?.type || 'task') === t && <Check className="ml-auto h-4 w-4 text-primary" />}
+                          </div>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
                   </DropdownMenu>
                 ))}
                 {propRow('Priority', (
@@ -1615,15 +1763,11 @@ export default function IssuePage() {
             </div>
 
             <div aria-hidden className="h-px bg-border" />
-            {/* Sprint lifecycle (gstack 7-phase rail — atlas #384) */}
-            <LifecycleSection owner={owner} repo={repo} issueNumber={issueNumber} />
-
-            <div aria-hidden className="h-px bg-border" />
             <div>
               <SideHeading>Links</SideHeading>
               <div className="mt-1">
                 {/* Linked issues (blocks / blocked-by / parent / children / related) */}
-                <IssueLinksSection owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
+                <IssueLinksSection key={`links-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber} subtasks={subtaskRollup} />
                 {/* Attached folders (whole-folder links, resolve recursively) */}
                 <IssueFoldersSection owner={owner} repo={repo} issueNumber={issueNumber} />
                 {/* Linked documents (each pinned to a version) */}
@@ -1659,6 +1803,9 @@ export default function IssuePage() {
                                         Locked by {doc.lockedByUsername}
                                       </span>
                                     </span>
+                                  )}
+                                  {specById.get(doc.id) && (
+                                    <SpecReadiness readiness={specById.get(doc.id)!.readiness} locked={specById.get(doc.id)!.locked} />
                                   )}
                                 </Link>
                                 <button
