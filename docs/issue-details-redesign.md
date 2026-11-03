@@ -3,10 +3,10 @@
 **The one rule:** the page must answer *who is on the hook right now, for what, and what unblocks
 the next person* — without anyone interpreting it, and without anyone maintaining it by hand.
 
-Built beside the classic page so the two can be compared: `/{owner}/{repo}/issues/{n}/v2`
-("Try the new issue page" on the classic page; "Classic view" on the new one). Decisions
-(2026-11-01): the stage rail replaces the gstack "Sprint lifecycle" rail; one **accountable person**
-(no separate reviewer); new page behind a switch rather than an in-place rebuild.
+This is the issue page (`/{owner}/{repo}/issues/{n}`) since 2026-11-02; it was first built beside
+the classic page as `/v2` for comparison, then made final — the classic page, its "Latest changes"
+banner and the gstack "Sprint lifecycle" rail were removed (`/v2` redirects). Decisions (2026-11-01):
+the stage rail replaces the gstack rail; one **accountable person** (no separate reviewer).
 
 ## 1. Everything whose-turn-it-is is derived, server-side
 
@@ -104,6 +104,6 @@ main                                        │ side
 ## 4. Status
 
 Built 2026-11-01: endpoint + actions + MCP tool (tests: `tests/test_issue_next.py`), the v2 page and
-its parts (`issues/[number]/v2/`), links both ways. 2026-11-02: Hand to… + Split into subtasks. Not yet: making v2 the default route (after
-comparing), keyboard shortcuts for the ledger actions, and a compact mode for the Team card on
-very large parents.
+its parts (`issues/[number]/`). 2026-11-02: Hand to… + Split into subtasks; made the default page,
+classic removed. Not yet: keyboard shortcuts for the ledger actions, and a compact
+mode for the Team card on very large parents.

@@ -116,4 +116,4 @@ Made environment-independent: the two "disabled without key" tests clear the key
 builder refine test stubs the Celery dispatcher (no Redis needed).
 | 5.1–5.4 Several agents | done — team view + Team card, routed/reserved subtasks, progress gate, per-agent lanes (no migration) |
 | 6.1–6.5 UX pass | done — author fix, issue layout, Agents live, Agent changes cleanup, agents section on Team |
-| 7 Issue Details v2 | done 2026-11-01 — derived stage / ledger / done gate / people + route, nudge, send-back, unblock actions; new page beside the classic one (not yet the default) |
+| 7 Issue Details v2 | done 2026-11-01 — derived stage / ledger / done gate / people + route, nudge, send-back, unblock actions; 2026-11-02 Hand to… + Split into subtasks; now THE issue page (classic + gstack rail removed, `/v2` redirects) |
