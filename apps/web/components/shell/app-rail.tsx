@@ -4,7 +4,7 @@
  * AppRail — the left navigation rail, "Nested Scope Stack" (Claude Design · Option A).
  *
  * The rail reads top-to-bottom as containment:
- *   • Brand (Ramanaos) + collapse toggle.
+ *   • Brand (Docstride) + collapse toggle.
  *   • WORKSPACE band (sticky) — the workspace's constant surfaces: Dashboard · Inbox ·
  *     Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
  *   • A rule.
@@ -35,10 +35,13 @@ import {
 import { logoutAction } from '@/lib/server-actions/auth';
 import type { CurrentUser } from '@/lib/use-current-user';
 import { NavIcon } from './nav-rail-icons';
+import { AppearanceMenuSection } from './appearance-menu';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { isRepoRoute } from './app-sections';
 import { useEffect, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { getRepoNavigation } from '@/components/navigation/main-nav';
+import { APP_NAME, DocstrideGlyph, DocstrideMark } from '@/components/brand/docstride-logo';
 
 interface RailRepo { id: string; name: string; owner?: { username: string } | null }
 const EXPANDED_REPOS_KEY = 'rail.expandedRepos';
@@ -125,7 +128,8 @@ export function AppRail({
   ];
 
   // ── account menu ──────────────────────────────────────────────────────────
-  // The account chip (bottom) carries workspace switching, Workspace settings and Sign out.
+  // The account chip (bottom) carries Appearance (theme + accent), workspace switching, Workspace
+  // settings and Sign out.
   const AccountMenu = ({ children }: { children: React.ReactNode }) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
@@ -136,6 +140,8 @@ export function AppRail({
             <div className="truncate text-xs text-muted-foreground">{user.email}</div>
           </div>
         )}
+        <DropdownMenuSeparator />
+        <AppearanceMenuSection />
         <DropdownMenuSeparator />
         {/* Workspace switching is a nested dropdown (no inline workspace name — the chip already shows it). */}
         <DropdownMenuSub>
@@ -164,60 +170,85 @@ export function AppRail({
   );
 
   // ── Narrow (60px) — icons only, same nesting ──────────────────────────────
+  // Every icon has a tooltip to its right (its name), which is also its accessible name.
   if (collapsed) {
     return (
+      <TooltipProvider delayDuration={150}>
       <nav className="rail flex h-full w-[60px] shrink-0 flex-col items-center gap-1 py-3">
-        <button onClick={onToggle} title="Expand navigation"
-          className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[10px] bg-primary text-[16px] font-bold text-primary-foreground">
-          R
-        </button>
+        <RailTip label="Expand navigation">
+          <button onClick={onToggle} aria-label={`${APP_NAME} — expand navigation`}
+            className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px] bg-primary text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card">
+            <DocstrideGlyph size={28} />
+          </button>
+        </RailTip>
 
         {/* Workspace surfaces (switch + settings live in the account chip) */}
         <div className="mt-1 flex shrink-0 flex-col items-center gap-1">
-          {WORKSPACE_NAV.map(({ key, label, href, Icon, active, muted, badge }) => (
-            <Link key={key} href={href} title={label} className={cn(rowCls(active, muted), 'nav-row relative h-10 w-10 justify-center')}>
-              <NavIcon nav={key} Fallback={Icon} className="h-[18px] w-[18px]" />
-              {key === 'inbox' && !!badge && badge > 0 && (
-                <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-card" />
-              )}
-            </Link>
-          ))}
+          {WORKSPACE_NAV.map(({ key, label, href, Icon, active, muted, badge }) => {
+            const name = key === 'inbox' && !!badge && badge > 0 ? `${label} (${badge} unread)` : label;
+            return (
+              <RailTip key={key} label={name}>
+                <Link href={href} aria-label={name} aria-current={active ? 'page' : undefined}
+                  className={cn(rowCls(active, muted), 'nav-row relative h-10 w-10 justify-center')}>
+                  <NavIcon nav={key} Fallback={Icon} className="h-[18px] w-[18px]" />
+                  {key === 'inbox' && !!badge && badge > 0 && (
+                    <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-primary ring-2 ring-card" />
+                  )}
+                </Link>
+              </RailTip>
+            );
+          })}
         </div>
 
         <div className="my-1 h-px w-6 shrink-0 bg-border" />
 
         {/* Repositories — the list, plus the current repo's surfaces as icons */}
         <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
-          <Link href="/repositories" title="Repositories"
-            className={cn(rowCls(pathname.startsWith('/repositories')), 'nav-row h-10 w-10 justify-center')}>
-            <FolderGit2 className="h-[18px] w-[18px]" />
-          </Link>
-          {currentRepoKey && getRepoNavigation(segs[1], segs[2]).map((item) => (
-            <Link key={item.href} href={item.href} title={`${segs[2]} · ${item.title}`}
-              className={cn(rowCls(subActive(item.href)), 'nav-row h-9 w-9 justify-center')}>
-              <item.icon className="h-[16px] w-[16px]" />
+          <RailTip label="Repositories">
+            <Link href="/repositories" aria-label="Repositories"
+              className={cn(rowCls(pathname.startsWith('/repositories')), 'nav-row h-10 w-10 justify-center')}>
+              <FolderGit2 className="h-[18px] w-[18px]" />
             </Link>
+          </RailTip>
+          {currentRepoKey && getRepoNavigation(segs[1], segs[2]).map((item) => (
+            <RailTip key={item.href} label={`${segs[2]} · ${item.title}`}>
+              <Link href={item.href} aria-label={`${segs[2]} · ${item.title}`}
+                className={cn(rowCls(subActive(item.href)), 'nav-row h-9 w-9 justify-center')}>
+                <item.icon className="h-[16px] w-[16px]" />
+              </Link>
+            </RailTip>
           ))}
         </div>
 
+        <div className="my-1 h-px w-6 shrink-0 bg-border" />
+
         {/* Account chip — user + workspace control (switch · settings · sign out) */}
-        <AccountMenu>
-          <button title={`${userName} · ${activeWsName}`}
-            className="mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[10.5px] font-semibold text-white">
-            {initials(userName)}
-          </button>
-        </AccountMenu>
+        <Tooltip>
+          <AccountMenu>
+            <TooltipTrigger asChild>
+              <button aria-label={`${userName} · ${activeWsName} — account menu`}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[10.5px] font-semibold text-primary-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card">
+                {initials(userName)}
+              </button>
+            </TooltipTrigger>
+          </AccountMenu>
+          <TooltipContent side="right" sideOffset={8}>{userName} · {activeWsName}</TooltipContent>
+        </Tooltip>
       </nav>
+      </TooltipProvider>
     );
   }
 
-  // ── Wide (238px) — labels ─────────────────────────────────────────────────
+  // ── Wide (208px) — labels ─────────────────────────────────────────────────
   return (
-    <nav className="rail flex h-full w-[238px] shrink-0 flex-col px-2.5 pb-2.5 pt-3">
-      {/* Brand */}
+    <nav className="rail flex h-full w-[208px] shrink-0 flex-col px-2 pb-2.5 pt-3">
+      {/* Brand — the logo + name go to the Dashboard. */}
       <div className="flex shrink-0 items-center gap-2.5 px-0.5">
-        <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-primary text-[15px] font-bold tracking-tight text-primary-foreground">R</span>
-        <span className="min-w-0 flex-1 truncate text-[15.5px] font-bold tracking-tight text-foreground">Ramanaos</span>
+        <Link href="/dashboard" title="Go to Dashboard" aria-label={`${APP_NAME} — go to Dashboard`}
+          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[9px] outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <DocstrideMark size={30} />
+          <span className="min-w-0 flex-1 truncate text-[15.5px] font-bold tracking-tight text-foreground">{APP_NAME}</span>
+        </Link>
         <button onClick={onToggle} title="Collapse navigation"
           className="flex h-[30px] w-[30px] items-center justify-center rounded-[9px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
           <PanelLeftClose className="h-[17px] w-[17px]" />
@@ -292,10 +323,13 @@ export function AppRail({
       </div>
       </div>
 
+      {/* rule above the account chip */}
+      <div className="mx-0.5 mt-2 h-px shrink-0 bg-border" />
+
       {/* ACCOUNT chip — sticky; the rail's workspace control (switch · settings · sign out in its menu) */}
       <AccountMenu>
-        <button className="mt-2 flex w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-semibold text-white">{initials(userName)}</span>
+        <button className="mt-1.5 flex w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">{initials(userName)}</span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px] font-medium text-foreground">{userName}</span>
             <span className="block truncate text-[10.5px] text-muted-foreground">{activeWsName}</span>
@@ -304,5 +338,15 @@ export function AppRail({
         </button>
       </AccountMenu>
     </nav>
+  );
+}
+
+/** A tooltip on the collapsed rail's icons: the item's name, shown to its right. */
+function RailTip({ label, children }: { label: string; children: React.ReactElement }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{children}</TooltipTrigger>
+      <TooltipContent side="right" sideOffset={8}>{label}</TooltipContent>
+    </Tooltip>
   );
 }

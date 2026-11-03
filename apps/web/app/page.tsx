@@ -6,9 +6,10 @@ import { SpecHandoff } from '@/components/landing/spec-handoff';
 import { DecisionReview } from '@/components/landing/decision-review';
 import { KnowledgeExample, SpecExample, DeliveryExample } from '@/components/landing/product-examples';
 import styles from './landing.module.css';
+import { APP_NAME, DocstrideGlyph } from '@/components/brand/docstride-logo';
 
 export const metadata: Metadata = {
-  title: 'Ramanaos — from a shared spec to working software',
+  title: `${APP_NAME} — from a shared spec to working software`,
   description: 'Bring product knowledge, specs, reviews, and agent-assisted development together. Keep every change connected to the plan.',
 };
 
@@ -19,7 +20,7 @@ const questions = [
 ];
 
 function Brand() {
-  return <Link href="/" className={styles.brand} aria-label="Ramanaos home"><span className={styles.mark} aria-hidden="true">R</span>Ramanaos</Link>;
+  return <Link href="/" className={styles.brand} aria-label={`${APP_NAME} home`}><span className={styles.mark} aria-hidden="true"><DocstrideGlyph size={23} /></span>{APP_NAME}</Link>;
 }
 
 export default async function LandingPage() {
@@ -109,7 +110,7 @@ export default async function LandingPage() {
         <section className={styles.closing} aria-labelledby="closing-heading"><h2 id="closing-heading">Start with a spec.<br /><span>Build from there.</span></h2><Link href={appHref} className={styles.primaryButton}>{user ? 'Open your workspace' : 'Start a workspace'}<ArrowUpRight size={18} /></Link></section>
       </main>
 
-      <footer className={styles.footer}><Brand /><nav aria-label="Footer navigation"><a href="#knowledge">Knowledge</a><a href="#specs">Specs</a><a href="#reviews">Reviews</a><a href="/user-guide.html">Documentation<ArrowUpRight size={13} /></a></nav><span>© {new Date().getFullYear()} Ramanaos</span></footer>
+      <footer className={styles.footer}><Brand /><nav aria-label="Footer navigation"><a href="#knowledge">Knowledge</a><a href="#specs">Specs</a><a href="#reviews">Reviews</a><a href="/user-guide.html">Documentation<ArrowUpRight size={13} /></a></nav><span>© {new Date().getFullYear()} {APP_NAME}</span></footer>
     </div>
   );
 }

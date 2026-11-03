@@ -35,6 +35,12 @@
 
     --border: 230 15% 92%;              /* ROS --line #E8E9EE */
     --input: 230 15% 92%;
+    --tab-strip: 225 15% 92.5%;         /* Documents tab strip (the open tab is --card) */
+    /* Inset "well" — a recessed track (.inset-well) with a raised thumb (.inset-well-thumb). */
+    --well: 225 14% 89%;
+    --well-edge: rgba(16, 18, 29, 0.1);
+    --well-shadow: inset 0 1px 2px rgba(16, 18, 29, 0.1);
+    --thumb-shadow: 0 1px 2px rgba(16, 18, 29, 0.1), 0 1px 1px rgba(16, 18, 29, 0.04);
     --ring: 243 75% 59%;                /* ROS --signal (indigo focus) */
 
     --radius: 0.75rem;                  /* rounded ROS feel (~12px; ROS r-md/r-lg) */
@@ -86,6 +92,11 @@
 
     --border: 0 0% 15%;                /* ROS --line ≈ 10% white on #0A0A0A */
     --input: 0 0% 15%;
+    --tab-strip: 0 0% 3%;              /* Documents tab strip — darker than the open tab (--card) */
+    --well: 0 0% 6%;
+    --well-edge: rgba(255, 255, 255, 0.08);
+    --well-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+    --thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
     --ring: 239 84% 67%;
 
     /* ROS semantic status (dark) — brighter, on dark tints. */
@@ -236,7 +247,28 @@
    design's "railWideLight") and a dark surface in dark mode ("railWideDark"). It
    reads the same semantic tokens as the rest of the app. */
 @layer components {
-  /* Full-height nav rail (238px wide ↔ 60px narrow). */
+  /* Documents tab bar — the open tab's bottom corners curve outward into the page below (Chrome-
+     style). Each foot is a 10px square filled with the tab colour outside a quarter circle. */
+  .tab-chrome-active::before,
+  .tab-chrome-active::after { content: ''; position: absolute; bottom: 0; width: 10px; height: 10px; pointer-events: none; }
+  .tab-chrome-active::before { left: -10px; background: radial-gradient(circle at 0 0, transparent 9.5px, hsl(var(--card)) 10px); }
+  .tab-chrome-active::after { right: -10px; background: radial-gradient(circle at 100% 0, transparent 9.5px, hsl(var(--card)) 10px); }
+  /* The pinned "Documents" tab sits flush against the strip's left edge — no left corner or foot. */
+  .tab-chrome-flush-left::before { display: none; }
+
+  /* Inset well: a pressed-in track (thin edge + inner shadow) and, inside it, a raised white thumb for
+     the selected item — the Documents view switch, and the editor's "Saved" status chip. */
+  .inset-well { background-color: hsl(var(--well)); border: 1px solid var(--well-edge); box-shadow: var(--well-shadow); }
+  .inset-well-thumb { background-color: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: var(--thumb-shadow), 0 0 0 1px var(--well-edge); }
+  /* A flat item inside a well that rises like a thumb on hover (e.g. the document's Discard / Share). */
+  .inset-well-item:hover { background-color: hsl(var(--card)); color: hsl(var(--foreground)); box-shadow: var(--thumb-shadow), 0 0 0 1px var(--well-edge); }
+
+  /* Issue labels: a pill tinted with the label's own colour (--lc, set inline). The text is that colour
+     mixed toward black (white in dark mode) so even light label colours stay readable at 4.5:1. */
+  .issue-label { background-color: color-mix(in srgb, var(--lc) 11%, transparent); border-color: color-mix(in srgb, var(--lc) 45%, transparent); color: color-mix(in srgb, var(--lc) 58%, #000); }
+  .dark .issue-label { color: color-mix(in srgb, var(--lc) 68%, #fff); }
+
+  /* Full-height nav rail (208px wide ↔ 60px narrow). */
   .rail { @apply border-r border-border bg-card text-foreground; }
   .rail-item { @apply flex items-center rounded-[10px] border-none bg-transparent text-left text-muted-foreground transition-colors; }
   .rail-item:hover { @apply bg-muted text-foreground; }

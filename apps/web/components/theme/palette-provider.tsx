@@ -4,7 +4,7 @@
  * Accent-palette manager. Sits alongside next-themes (which owns light/dark via the `.dark`
  * class): this owns the *accent* palette, set as `data-theme="<id>"` on <html>. The palette
  * definitions live in globals.css as `[data-theme='<id>']` token blocks; here we just persist
- * the choice (localStorage) and toggle the attribute. Default (Slate) sets no attribute.
+ * the choice (localStorage) and toggle the attribute. Default (Indigo) sets no attribute.
  *
  * FOUC: a tiny inline script in the root layout applies the stored palette before paint, so
  * this provider only needs to sync React state on mount.
@@ -15,9 +15,9 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 export const PALETTE_STORAGE_KEY = 'ui-palette';
 
 // `color` is a representative swatch (roughly the palette's primary) for the picker dots.
-// 'default' is now Copper (the app-wide base in globals.css); Slate is an opt-in palette.
+// 'default' is the app-wide base in globals.css — now Indigo (#4F46E5); the others are opt-in.
 export const PALETTES = [
-  { id: 'default', label: 'Copper', color: '#b1542f' },
+  { id: 'default', label: 'Indigo', color: '#4f46e5' },
   { id: 'slate', label: 'Slate', color: '#334155' },
   { id: 'ocean', label: 'Ocean', color: '#1a75d1' },
   { id: 'forest', label: 'Forest', color: '#268052' },

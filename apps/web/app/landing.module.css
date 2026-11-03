@@ -88,6 +88,7 @@
 .footer { display: flex; justify-content: space-between; align-items: center; gap: 30px; padding-top: 28px; padding-bottom: 36px; border-top: 1px solid var(--landing-line); }
 .footer .brand { font-size: 19px; }
 .footer .mark { width: 27px; height: 27px; border-radius: 8px; font-size: 15px; }
+.mark svg { width: 72%; height: 72%; }   /* the Docstride mark scales with its tile (header 32px, footer 27px) */
 .footer nav { display: flex; gap: 25px; font-size: 12px; }
 .footer > span { font-size: 11px; color: var(--landing-muted); }
 

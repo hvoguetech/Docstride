@@ -9,7 +9,7 @@ const SQL_TYPES: Record<string, string> = {
 const q = (s: string) => `"${s.replace(/"/g, '""')}"`;
 
 export function toPostgresSql(schema: DMSchema): string {
-  const out: string[] = ['-- Generated from the Ramanaos data model (PostgreSQL)', ''];
+  const out: string[] = ['-- Generated from the Docstride data model (PostgreSQL)', ''];
   const enums = new Set(schema.entities.filter((e) => e.kind === 'enum').map((e) => e.name));
   for (const e of schema.entities.filter((x) => x.kind === 'enum')) {
     out.push(`CREATE TYPE ${q(e.name)} AS ENUM (${(e.values || []).map((v) => `'${v.replace(/'/g, "''")}'`).join(', ')});`, '');

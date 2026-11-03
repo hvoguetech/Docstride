@@ -83,10 +83,11 @@ export function ProjectSwitcher({
         )}
       </button>
     ) : (
-      <Button variant="outline" className="max-w-[260px] gap-2">
-        <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+      // Compact pill (h-8) so it sits on the Issues headline row without making it taller.
+      <Button variant="outline" size="sm" className="h-8 max-w-[240px] gap-1.5 px-2.5 text-[13px] font-medium">
+        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate">{repo}</span>
-        <ChevronDown className="h-4 w-4 shrink-0 opacity-60" />
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
       </Button>
     );
 
