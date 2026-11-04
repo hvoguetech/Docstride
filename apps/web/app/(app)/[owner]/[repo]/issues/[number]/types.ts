@@ -1,5 +1,7 @@
 // Shapes served by GET /issues/{n}/next (apps/api/app/services/issue_next.py) and the issue itself.
 
+import type { Phase, TrackRef } from '@/lib/phases';
+
 export type OwnerKind = 'you' | 'person' | 'agent' | 'nobody';
 export interface Owner { kind: OwnerKind; username: string | null }
 
@@ -30,9 +32,20 @@ export interface AcceptanceCriterion { id: string; ref: string | null; descripti
 
 export interface UserRef { id: string; username: string; type: 'human' | 'agent'; avatar_url?: string | null }
 
+// Tracks and phases (docs/agent-loop-plan.md, step 1).
+export type { Phase, PhaseOwner, TrackRef } from '@/lib/phases';
+export interface PhasesView {
+  track: TrackRef | null;
+  source: 'issue' | 'track' | 'repo' | 'workspace' | 'builtin';
+  customized: boolean;
+  current: string | null;
+  steps: (Phase & { state: 'done' | 'current' | 'pending' })[];
+}
+
 export interface NextView {
   issue_number: number;
   stage: { key: string; label: string; owner: Owner; steps: { key: string; label: string; state: 'done' | 'current' | 'pending' }[] };
+  phases?: PhasesView;
   ledger: LedgerItem[];
   done: { can_close: boolean; items: DoneItem[]; acceptance_criteria: AcceptanceCriterion[] };
   people: {

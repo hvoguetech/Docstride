@@ -81,6 +81,13 @@ class Repository(Base):
         index=True
     )
 
+    # The track (docs/agent-loop-plan.md) this repo's issues inherit; NULL = the workspace default.
+    default_track_id = Column(
+        UUID(as_uuid=True),
+        ForeignKey("tracks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     # GitHub integration (read-only link, not sync)
     github_owner = Column(
         String(100),

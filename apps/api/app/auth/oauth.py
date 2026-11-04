@@ -156,6 +156,8 @@ def _provision_tenant(db: Session, user: User, domain: str) -> Workspace:
         )
         db.add(ws)
         db.flush()
+        from ..services.phases import ensure_default_track
+        ensure_default_track(db, ws.id)  # the default track (docs/agent-loop-plan.md)
         seed_workspace_roles(ws.slug)  # per-workspace editable role policies
         assign_role(user.username, "owner", ws.slug)  # first user from the domain = owner/admin
         try:  # seed the FGA humanness gate (best-effort; no-op while FGA is off)

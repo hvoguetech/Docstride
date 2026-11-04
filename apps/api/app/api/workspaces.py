@@ -93,6 +93,10 @@ async def create_workspace(
     db.add(workspace)
     db.commit()
     db.refresh(workspace)
+    # Every workspace starts with a default track (docs/agent-loop-plan.md): implement → review.
+    from ..services.phases import ensure_default_track
+    ensure_default_track(db, workspace.id)
+    db.commit()
 
     # Seed the per-workspace editable role policies and grant the creator the
     # owner role so the workspace is manageable from the start.

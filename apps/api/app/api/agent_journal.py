@@ -220,6 +220,10 @@ class SubtaskIn(BaseModel):
     # Route the subtask to someone (username). An agent assignee reserves it: other agents don't see
     # it in their ready queue and can't claim it (agent-readiness M5).
     assignee: Optional[str] = Field(None, max_length=80)
+    # Agent loop (docs/agent-loop-plan.md): a lead agent may set the subtask's track (a track key) and its
+    # phases. Without a track the subtask takes its parent's when ``inherit`` is on.
+    track: Optional[str] = Field(None, max_length=40)
+    phases: Optional[List[dict]] = None
 
 
 class SubtasksIn(BaseModel):

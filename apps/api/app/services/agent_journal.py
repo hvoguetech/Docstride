@@ -658,6 +658,7 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
     from ..models.reference import issue_document_table
     from ..services.issue_numbering import allocate_issue_number
     from . import issue_graph
+    from . import phases as phases_svc
     if not items:
         raise HTTPException(status_code=422, detail="items is empty")
     if len(items) > SUBTASKS_MAX:
@@ -680,6 +681,11 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             if u is None:
                 raise HTTPException(status_code=422, detail=f"No user '{name}' to assign a subtask to")
             assignees[name] = u
+    for raw in items:   # and every track / phase list, for the same reason
+        if raw.get("phases") is not None:
+            phases_svc.validate_phases(raw.get("phases"))
+        if raw.get("track"):
+            phases_svc.find_track(db, repository, raw.get("track"))
     for raw in items:
         title = (raw.get("title") or "").strip()
         if not title:
@@ -716,6 +722,8 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             child.milestone_id = parent.milestone_id
         db.add(child)
         db.flush()
+        phases_svc.apply_to_subtask(db, child, parent, repository, track_key=raw.get("track"),
+                                    phases=raw.get("phases"), inherit=inherit)
         who = assignees.get((raw.get("assignee") or "").strip().lstrip("@"))
         if who is not None:
             child.assignees = [who]   # routed: an agent assignee reserves the subtask (agent_team)

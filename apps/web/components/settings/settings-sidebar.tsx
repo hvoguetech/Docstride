@@ -11,7 +11,7 @@ import { usePathname } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
-  User, Building2, Users, ShieldCheck, Bot, Plug, Cpu, Compass, Tags, Activity } from 'lucide-react';
+  User, Building2, Users, ShieldCheck, Bot, Plug, Cpu, Compass, Tags, Activity, Route } from 'lucide-react';
 
 type Item = { label: string; href?: string; Icon: React.ComponentType<{ className?: string }>; exact?: boolean; matchBare?: boolean };
 
@@ -48,6 +48,7 @@ export function SettingsSidebar({ slug: slugProp }: { slug?: string }) {
     { label: 'AI models', href: ws('ai-settings'), Icon: Cpu },
     { label: 'Governance', href: ws('governance'), Icon: Compass },
     { label: 'Document lifecycle', href: ws('lifecycle'), Icon: Tags },
+    { label: 'Tracks & phases', href: ws('tracks'), Icon: Route },
     { label: 'Progress tracking', href: ws('progress-tracking'), Icon: Activity },
   ];
 

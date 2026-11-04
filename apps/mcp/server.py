@@ -798,8 +798,10 @@ def get_issue_team(issue_number: int, owner: str = "", repo: str = "") -> Any:
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or
-    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?}. ``assignee`` (a username) routes the
-    subtask: an agent assignee reserves it — other agents won't see or claim it. Safe to repeat: an item whose `key` already
+    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?, "track"?, "phases"?}. ``assignee`` (a username) routes the
+    subtask: an agent assignee reserves it — other agents won't see or claim it. ``track`` (a track key, e.g.
+    "mobile") and ``phases`` (a list of {"key", "label", "owner", "produces"?}) set the subtask's phases; without
+    a track it takes the parent's. Safe to repeat: an item whose `key` already
     exists, or whose title matches an open subtask, comes back under `existing` instead of being
     created again. With inherit, subtasks get the parent's spec link, release, milestone and
     labels. Sends one notification for the whole batch."""

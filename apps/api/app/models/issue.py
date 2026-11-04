@@ -236,6 +236,11 @@ class Issue(Base):
     plan_written_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     creation_key = Column(String(80), nullable=True)
 
+    # Agent loop (docs/agent-loop-plan.md, step 1): the issue's track decides its phases; ``phases`` is
+    # a per-issue override (a list of phase dicts) set by a person, or by a lead agent on subtasks.
+    track_id = Column(UUID(as_uuid=True), ForeignKey("tracks.id", ondelete="SET NULL"), nullable=True, index=True)
+    phases = Column(JSONB, nullable=True)
+
     # Relationships
     repository = relationship("Repository", backref="issues")
     # author_id and locked_by_id are both FKs to users -> disambiguate with foreign_keys

@@ -192,6 +192,7 @@ def _spec_status(db: Session, issue: Issue) -> dict:
 
 def next_view(db: Session, issue: Issue, repository, me) -> dict:
     from . import agent_journal, agent_team, issue_graph
+    from .phases import view as phases_view
     now = datetime.now(timezone.utc)
     person = accountable_person(db, issue, repository)
     holder = issue.locked_by if issue.is_locked else None
@@ -343,6 +344,9 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         "issue_number": issue.number,
         "stage": {"key": stage, "label": STAGE_LABEL[stage], "owner": _owner("nobody", stage_owner, me),
                   "steps": [{"key": k, "label": STAGE_LABEL[k], "state": _step_state(k, stage)} for k in STAGES]},
+        # The issue's track and phases (docs/agent-loop-plan.md, step 1). Until rounds exist the first phase
+        # is current; ``stage`` above stays for clients that read it.
+        "phases": phases_view(db, issue, repository),
         "ledger": ledger,
         "done": gate,
         "people": {
