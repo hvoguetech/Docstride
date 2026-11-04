@@ -60,7 +60,10 @@ auth, gates, and enforcement server-side.
    `claim_handoff(issue_number)`. A person's send-back opens the next round and hands its first
    phase back to whoever did it. Testing phases record results with `record_check(issue_number,
    kind, status, artifact_id|commit, ac=…)`: a pass hands on as usual; a **fail** sends the work
-   round again by itself (don't hand off after a fail).
+   round again by itself (don't hand off after a fail). Build phases register their output with
+   `record_artifact(issue_number, kind, filename+content | url)` — it records the build number and
+   what it was built from — then `hand_off(artifact_id=…)`; testers `read_artifact` it and
+   `record_check(..., artifact_id=…)`.
 8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
    and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
    it didn't take, the hand-off is **NOT done** — say so and retry; don't report it complete.

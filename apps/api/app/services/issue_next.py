@@ -430,7 +430,7 @@ def _about_text(about: Optional[dict]) -> Optional[str]:
     if about.get("pr"):
         parts.append(f"PR #{about['pr']}")
     if about.get("artifact_id"):
-        parts.append("with an artifact")
+        parts.append(f"with {about['artifact_text']}" if about.get("artifact_text") else "with an artifact")
     return ", ".join(parts) or None
 
 
@@ -450,7 +450,8 @@ def _round_detail(rnd: dict, ho: dict) -> str:
     auto = ho.get("auto") or {}
     if auto.get("invocation_id"):
         parts.append(f"started the {auto['command']} command")
-    if ho.get("note") and ho["note"] != rnd.get("goal"):
+    said = {(rnd.get("goal") or "").strip().lower(), ((ho.get("about") or {}).get("artifact_text") or "").strip().lower()}
+    if ho.get("note") and ho["note"].strip().lower() not in said:
         parts.append(f"“{ho['note'][:120]}”")
     return " · ".join(parts)
 

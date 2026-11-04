@@ -84,7 +84,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "create_subtasks",
             "update_acceptance_criterion", "link_commit", "link_pull_request", "add_comment",
             "save_carryover", "report_blocker", "mark_dev_done", "hand_off", "claim_handoff",
-            "record_check", "list_checks",
+            "record_check", "list_checks", "record_artifact", "list_artifacts", "read_artifact",
             "link_document_to_issue", "create_note", "attach_artifact", "check_issue_transition",
         ],
     },
@@ -129,7 +129,7 @@ BUILTIN_ROLES: dict[str, dict] = {
     },
     # Agent loop (docs/agent-loop-plan.md): the owners of build and test phases. Narrow on purpose —
     # reads, progress, questions, taking and passing on a hand-off, and the one output each produces.
-    # Step 3 adds record_check / list_checks; step 4 adds record_artifact (builder).
+    # Step 3 adds record_check / list_checks; step 4 record_artifact / list_artifacts / read_artifact.
     "builder": {
         "label": "Builder",
         "description": "Builds what a phase asks for (an APK, an image, a preview) from a commit and attaches it to "
@@ -140,7 +140,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "list_issue_files", "read_issue_file", "get_issue_team", "search_code", "assemble_context",
             "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims", "post_progress",
             "ask_question", "answer_question", "add_comment", "report_blocker", "attach_artifact", "link_commit",
-            "list_checks",
+            "list_checks", "record_artifact", "list_artifacts", "read_artifact",
         ],
     },
     "tester": {
@@ -153,7 +153,8 @@ BUILTIN_ROLES: dict[str, dict] = {
             "list_issue_files", "read_issue_file", "get_issue_team", "get_document", "search_code",
             "assemble_context", "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims",
             "post_progress", "ask_question", "answer_question", "add_comment", "report_blocker",
-            "update_acceptance_criterion", "record_check", "list_checks",
+            "update_acceptance_criterion", "record_check", "list_checks", "attach_artifact", "record_artifact",
+            "list_artifacts", "read_artifact",
         ],
     },
     CUSTOM_ROLE_KEY: {

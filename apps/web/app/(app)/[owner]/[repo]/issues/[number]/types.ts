@@ -64,7 +64,7 @@ export interface PhasesView {
 }
 
 // Rounds and hand-offs (docs/agent-loop-plan.md, step 2).
-export interface HandoffAbout { commit?: string; pr?: number; artifact_id?: string }
+export interface HandoffAbout { commit?: string; pr?: number; artifact_id?: string; artifact_text?: string }
 export interface RoundWho { kind: 'you' | 'person' | 'agent' | 'role' | 'nobody'; username: string | null; role: string | null }
 export interface RoundStep extends Phase {
   state: 'done' | 'current' | 'waiting' | 'pending' | 'failed';

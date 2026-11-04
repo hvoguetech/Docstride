@@ -32,9 +32,9 @@ const roleText = (role: string | null) => {
 const shortAbout = (s: RoundStep) => {
   const a = s.about;
   if (!a) return null;
+  if (a.artifact_id) return a.artifact_text ?? 'artifact';
   if (a.commit) return a.commit.slice(0, 7);
   if (a.pr) return `PR #${a.pr}`;
-  if (a.artifact_id) return 'artifact';
   return null;
 };
 
@@ -84,7 +84,7 @@ export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string 
               w.you ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>
               {w.agent ? <Bot aria-hidden className="h-3 w-3 shrink-0" /> : <User aria-hidden className="h-3 w-3 shrink-0" />}
               <span className="truncate">{w.text}</span>
-              {w.mono && <span className="shrink-0 font-mono text-[11px]">· {w.mono}</span>}
+              {w.mono && <span className={cn('shrink-0', s.about?.artifact_id ? 'text-[11.5px]' : 'font-mono text-[11px]')}>· {w.mono}</span>}
             </span>
           </li>
         );

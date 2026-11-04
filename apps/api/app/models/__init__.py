@@ -28,7 +28,7 @@ from .project import Project, ProjectColumn, ProjectCard
 from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion, SUGGESTION_STATUSES, DocumentAnnotation, ANNOTATION_STATUSES, DocumentEnhancement, ENHANCEMENT_STATUSES, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, DocumentSignoff, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES, SPEC_QUESTION_CLASSIFICATIONS
 from .file import FileAsset, FileVersion
 from .pdf_annotation import PdfAnnotation, ANNOTATION_TYPES
-from .artifact import Artifact, ArtifactFixedIssue, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
+from .artifact import Artifact, ArtifactFixedIssue, ArtifactRead, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
 from .reference import (
     issue_document_table,
     issue_file_table,

@@ -168,7 +168,9 @@ def _serialize(artifact: Artifact, db: Session) -> dict:
 
 
 def _get_artifact(repo: Repository, artifact_id: str, db: Session) -> Artifact:
-    art = db.query(Artifact).filter(Artifact.id == artifact_id, Artifact.repository_id == repo.id).first()
+    # File artifacts only — a URL build (a preview link, step 4) has no file to upload, share or delete here.
+    art = db.query(Artifact).filter(Artifact.id == artifact_id, Artifact.repository_id == repo.id,
+                                    Artifact.file_asset_id.isnot(None)).first()
     if not art:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return art
@@ -278,6 +280,7 @@ async def list_issue_assets(owner: str, repo: str, number: int,
     iss = _resolve_issue(repository, number, db)
     arts = db.query(Artifact).filter(
         Artifact.owner_type == "issue", Artifact.owner_id == iss.id,
+        Artifact.file_asset_id.isnot(None),   # URL builds (a preview) live in the Files card's builds list
     ).order_by(Artifact.created_at.desc()).all()
     return [_serialize(a, db) for a in arts]
 

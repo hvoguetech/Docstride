@@ -28,6 +28,7 @@ is handed to (M4), so a builder agent starts without a person relaying.
 """
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -182,18 +183,27 @@ async def flush_events(db: Session, repository, actor) -> None:
         try:
             rnd = db.get(IssueRound, ids["round_id"]) if ids.get("round_id") else None
             h = db.get(Handoff, ids["handoff_id"]) if ids.get("handoff_id") else None
-            chk = None
+            chk = art = None
+            if ids.get("artifact_id"):
+                from ..models.artifact import Artifact
+                art = db.get(Artifact, ids["artifact_id"])
+                rnd = art.round if art is not None else None
             if ids.get("check_id"):
                 from ..models.check import Check
                 chk = db.get(Check, ids["check_id"])
                 rnd = chk.round if chk is not None else None
             if h is not None:
                 rnd = h.round
-            if rnd is None and chk is None:
+            if rnd is None and chk is None and art is None:
                 continue
             from ..models.issue import Issue
-            issue = db.get(Issue, rnd.issue_id if rnd is not None else chk.issue_id)
+            issue = db.get(Issue, rnd.issue_id if rnd is not None else (chk.issue_id if chk is not None else art.owner_id))
             payload = _payload(db, issue, repository, rnd, h, actor)
+            if art is not None:
+                payload["artifact"] = {"id": str(art.id), "kind": art.kind, "build_number": art.build_number,
+                                       "built_from": art.built_from, "status": art.status, "url": art.url,
+                                       "phase": art.phase_key}
+                payload.update({"kind": art.kind, "build_number": art.build_number})
             if chk is not None:
                 from .checks import check_dict
                 payload["check"] = check_dict(db, chk)
@@ -595,13 +605,29 @@ def apply_phase_change(db: Session, issue, repository) -> None:
 
 # ── views ──────────────────────────────────────────────────────────────────────
 
+def about_view(db: Session, about: Optional[dict]) -> Optional[dict]:
+    """A hand-off's ``about`` with the build named — "APK build #2" rather than an id (step 4)."""
+    if not about or not about.get("artifact_id"):
+        return about
+    from ..models.artifact import Artifact
+    from .builds import kind_label
+    try:
+        art = db.get(Artifact, uuid.UUID(str(about["artifact_id"])))
+    except (ValueError, TypeError):
+        art = None
+    if art is None:
+        return about
+    text = f"{kind_label(art.kind)} build #{art.build_number}" if art.build_number else kind_label(art.kind)
+    return {**about, "artifact_text": text}
+
+
 def handoff_dict(db: Session, h: Handoff, issue, repository) -> dict:
     rnd = h.round
     return {"id": str(h.id), "round": rnd.number if rnd is not None else None, "phase": h.phase_key,
             "phase_label": _label(rnd, h.phase_key) if rnd is not None else h.phase_key, "status": h.status,
             "to": {"kind": h.to_kind, "role": h.to_role, "username": h.to_user.username if h.to_user else None,
                    "text": target_text(db, h, issue, repository)},
-            "from": _ref(h.from_actor), "claimed_by": _ref(h.claimed_by), "about": h.about, "note": h.note,
+            "from": _ref(h.from_actor), "claimed_by": _ref(h.claimed_by), "about": about_view(db, h.about), "note": h.note,
             "auto": (h.result or {}).get("auto"), "created_at": _iso(h.created_at), "claimed_at": _iso(h.claimed_at),
             "done_at": _iso(h.done_at), "check_in": bool((h.result or {}).get("check_in")),
             "check_id": (h.result or {}).get("check_id")}
@@ -649,7 +675,7 @@ def round_view(db: Session, issue, repository, me) -> Optional[dict]:
         else:
             state = "pending"
         steps.append({**p, "state": state, "who": _who(db, rnd, p, last, issue, repository, me),
-                      "about": (last.result or {}).get("about") or last.about if last is not None else None,
+                      "about": about_view(db, (last.result or {}).get("about") or last.about) if last is not None else None,
                       "at": _iso((last.done_at or last.claimed_at or last.created_at) if last is not None else None)})
     return {"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal,
             "opened_at": _iso(rnd.opened_at), "opened_by": _ref(rnd.opened_by),
@@ -692,7 +718,6 @@ def _on_issue_closed(event_type: str, data: dict) -> None:
         if issue is None or current_round(db, issue) is None:
             return
         actor_id = ((data or {}).get("actor") or {}).get("id") or ((data or {}).get("user") or {}).get("id")
-        import uuid
         try:
             actor = db.get(User, uuid.UUID(str(actor_id))) if actor_id else None
         except ValueError:

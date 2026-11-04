@@ -651,6 +651,47 @@ def record_check(issue_number: int, kind: str, status: str, summary: str = "", a
 
 
 @mcp.tool()
+def record_artifact(issue_number: int, kind: str, url: str = "", filename: str = "", content_base64: str = "",
+                    content_text: str = "", artifact_id: str = "", commit: str = "", pr: int = 0,
+                    build_number: int = 0, label: str = "", sha256: str = "", owner: str = "", repo: str = "") -> Any:
+    """Record a build or report for the issue's current round, with where it came from — kind (apk, aab,
+    ipa, image, preview_url, test_report, screenshot, log, other) and EITHER the file (filename +
+    content_base64 for binaries / content_text for text; uploaded for you), an artifact_id you already
+    uploaded with attach_artifact, OR a url (a preview deployment). commit defaults to the commit handed
+    to your phase; pr, build_number (default: next for this kind on the issue), label and sha256 are
+    optional. A newer build of the same kind supersedes the previous one. Hand the next phase the build
+    with hand_off(artifact_id=…); testers record_check against it."""
+    o, r = _repo(owner, repo)
+    if filename and not artifact_id and not url:
+        up = attach_artifact(filename=filename, content_text=content_text, content_base64=content_base64,
+                             kind="other", issue_number=issue_number, owner=owner, repo=repo)
+        if not isinstance(up, dict) or up.get("error"):
+            return up
+        artifact_id = str(up.get("id") or "")
+    body = {k: v for k, v in {"kind": kind, "url": url, "artifact_id": artifact_id, "commit": commit,
+                              "pr": pr or None, "build_number": build_number or None, "label": label,
+                              "sha256": sha256}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/builds", json=body)
+
+
+@mcp.tool()
+def list_artifacts(issue_number: int, round: int = 0, owner: str = "", repo: str = "") -> Any:
+    """The builds and reports recorded on an issue, newest first (optionally one round): kind, build
+    number, round and phase, built from which commit / PR by whom, superseded or not, who read it, and
+    the latest check result on it."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/builds", params={"round": round} if round else None)
+
+
+@mcp.tool()
+def read_artifact(issue_number: int, artifact_id: str, owner: str = "", repo: str = "") -> Any:
+    """One build or report with how to fetch it (download_url when the store presigns, else
+    download_path on the API). Logged as read — the build shows who fetched it."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/builds/{artifact_id}")
+
+
+@mcp.tool()
 def list_checks(issue_number: int, round: int = 0, owner: str = "", repo: str = "") -> Any:
     """The checks recorded on an issue, newest first (optionally one round): kind, status, what they ran
     against, who ran them, the AC each verifies, and which round a failure opened."""
