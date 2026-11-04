@@ -106,4 +106,5 @@ main                                        │ side
 Built 2026-11-01: endpoint + actions + MCP tool (tests: `tests/test_issue_next.py`), the v2 page and
 its parts (`issues/[number]/`). 2026-11-02: Hand to… + Split into subtasks; made the default page,
 classic removed. Not yet: keyboard shortcuts for the ledger actions, and a compact
-mode for the Team card on very large parents.
+mode for the Team card on very large parents. The iterative loop (rounds, hand-offs between roles,
+checks, artifacts, feedback items, tracks + phases) is planned in `docs/agent-loop-plan.md`.

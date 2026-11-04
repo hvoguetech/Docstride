@@ -83,6 +83,12 @@ the next person* from a server-side derivation (`GET /issues/{n}/next`, MCP `get
 rail with owner, the "you first" ledger with inline actions, the definition of done, people and agents
 kept apart. Built as `/issues/{n}/v2` beside the classic page.
 
+## M8 — the agent loop on an issue (planned)
+
+See `docs/agent-loop-plan.md`: rounds, hand-offs between roles, checks, artifacts with provenance,
+feedback items, and tracks with per-track phases (per-issue override by developers; one-level
+hierarchy in phase 2). Not started.
+
 ## Order and status
 
 M1 → M2 → M3 → M4. Each milestone: tests per item, full API suite at baseline, deploy.
@@ -117,3 +123,4 @@ builder refine test stubs the Celery dispatcher (no Redis needed).
 | 5.1–5.4 Several agents | done — team view + Team card, routed/reserved subtasks, progress gate, per-agent lanes (no migration) |
 | 6.1–6.5 UX pass | done — author fix, issue layout, Agents live, Agent changes cleanup, agents section on Team |
 | 7 Issue Details v2 | done 2026-11-01 — derived stage / ledger / done gate / people + route, nudge, send-back, unblock actions; 2026-11-02 Hand to… + Split into subtasks; now THE issue page (classic + gstack rail removed, `/v2` redirects) |
+| 8 Agent loop | planned 2026-11-04 — `docs/agent-loop-plan.md` (tracks → rounds + hand-offs → checks → artifacts → feedback → hierarchy) |
