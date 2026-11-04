@@ -104,6 +104,8 @@ def _tracks_payload(db: Session, ws: Workspace) -> dict:
                           "default_track_id": str(r.default_track_id) if r.default_track_id else None}
                          for r in repos],
             "builtin_phases": svc.BUILTIN_PHASES,
+            # Rounds (step 3): after this many rounds a failed check waits for a person (0 = never ask).
+            "round_check_in_after": 3 if ws.round_check_in_after is None else ws.round_check_in_after,
             "suggestions": {"artifact": list(svc.ARTIFACT_KINDS), "check": list(svc.CHECK_KINDS),
                             "owner_kinds": list(svc.OWNER_KINDS)}}
 
@@ -115,6 +117,21 @@ async def list_tracks(slug: str, db: Session = Depends(get_db),
                       current_user: User = Depends(get_current_user_or_api_key)) -> Any:
     """The workspace's tracks with their phases, plus the built-in fallback and suggested kinds."""
     return _tracks_payload(db, _member_ws(slug, db, current_user))
+
+
+class RoundSettingsIn(BaseModel):
+    round_check_in_after: int = Field(..., ge=0, le=20, description="0 = never ask")
+
+
+@ws_tracks_router.patch("/settings")
+async def update_round_settings(slug: str, data: RoundSettingsIn, db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user)):
+    """How far agents loop on their own: after this many rounds a failed check waits for the accountable
+    person before the next round (workspace managers, people only)."""
+    ws = _manager_ws(slug, db, current_user)
+    ws.round_check_in_after = data.round_check_in_after
+    db.commit()
+    return _tracks_payload(db, ws)
 
 
 @ws_tracks_router.post("", status_code=201)

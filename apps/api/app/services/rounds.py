@@ -116,6 +116,22 @@ def _accountable(db: Session, issue, repository):
     return accountable_person(db, issue, repository)
 
 
+def agent_role_of(db: Session, user) -> Optional[str]:
+    """An agent's role: its agent definition's ``role_key`` (a built-in agent's defaults to its node type),
+    else the definition key itself."""
+    key = getattr(user, "agent_definition_key", None)
+    if not key:
+        return None
+    try:
+        from ..models.workspace import Workspace
+        from . import agent_registry
+        ws = db.get(Workspace, user.agent_workspace_id) if getattr(user, "agent_workspace_id", None) else None
+        agent = agent_registry.get_agent(db, ws, key)
+    except Exception:  # pragma: no cover - resolution is best-effort
+        agent = None
+    return (getattr(agent, "role_key", None) if agent is not None else None) or key
+
+
 def addressed_to(db: Session, h: Handoff, user, issue, repository) -> bool:
     """Is this hand-off for ``user``: its named agent / person, or an agent with its role."""
     if user is None:
@@ -123,7 +139,8 @@ def addressed_to(db: Session, h: Handoff, user, issue, repository) -> bool:
     if h.to_kind == "agent":
         return h.to_user_id is not None and h.to_user_id == user.id
     if h.to_kind == "agent_role":
-        return is_agent_account(user) and (getattr(user, "agent_definition_key", None) or "") == (h.to_role or "")
+        return is_agent_account(user) and bool(h.to_role) and h.to_role in {
+            agent_role_of(db, user), getattr(user, "agent_definition_key", None)}
     if h.to_kind == "person":
         if h.to_user_id is not None:
             return h.to_user_id == user.id
@@ -165,13 +182,22 @@ async def flush_events(db: Session, repository, actor) -> None:
         try:
             rnd = db.get(IssueRound, ids["round_id"]) if ids.get("round_id") else None
             h = db.get(Handoff, ids["handoff_id"]) if ids.get("handoff_id") else None
+            chk = None
+            if ids.get("check_id"):
+                from ..models.check import Check
+                chk = db.get(Check, ids["check_id"])
+                rnd = chk.round if chk is not None else None
             if h is not None:
                 rnd = h.round
-            if rnd is None:
+            if rnd is None and chk is None:
                 continue
             from ..models.issue import Issue
-            issue = db.get(Issue, rnd.issue_id)
+            issue = db.get(Issue, rnd.issue_id if rnd is not None else chk.issue_id)
             payload = _payload(db, issue, repository, rnd, h, actor)
+            if chk is not None:
+                from .checks import check_dict
+                payload["check"] = check_dict(db, chk)
+                payload.update({"kind": chk.kind, "status": chk.status})
             if event == "handoff_created" and h is not None:
                 _run_auto(db, rnd, h, payload, actor)
             await event_bus.emit(event, payload)
@@ -186,7 +212,7 @@ def _payload(db: Session, issue, repository, rnd: IssueRound, h: Optional[Handof
         "repository": {"id": str(repository.id), "name": repository.name},
         "repository_id": str(repository.id),
         "workspace_id": str(repository.workspace_id) if repository.workspace_id else None,
-        "round": {"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal},
+        "round": {"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal} if rnd is not None else None,
         "actor": {"id": str(actor.id), "username": actor.username,
                   "user_type": "agent" if is_agent_account(actor) else "human"} if actor is not None else None,
     }
@@ -442,18 +468,90 @@ def apply_status(issue, h: Handoff) -> Optional[str]:
     return old if old != new else None
 
 
+def _first_phase_doer(rnd: Optional[IssueRound]):
+    """Whoever worked the round's first phase (it goes back to them in the next round)."""
+    if rnd is None or not rnd.phases:
+        return None
+    first = rnd.phases[0]["key"]
+    done = [x for x in rnd.handoffs if x.phase_key == first and x.claimed_by_id is not None]
+    return done[-1].claimed_by if done else None
+
+
+def _next_round(db: Session, issue, repository, actor, *, outcome: str, trigger: str, goal: str,
+                result: Optional[dict] = None) -> IssueRound:
+    """Close the open round with ``outcome`` and open the next with ``goal``; its first phase goes back to
+    whoever did it last round (else to its owner)."""
+    rnd = current_round(db, issue)
+    prev = _first_phase_doer(rnd)
+    if rnd is not None:
+        _close(db, rnd, actor, outcome, {"outcome": outcome, "reason": goal, **(result or {})})
+    new = open_round(db, issue, repository, actor, trigger=trigger, goal=goal)
+    _new_handoff(db, new, issue, repository, new.phases[0], actor, prefer=prev, note=goal)
+    return new
+
+
 def on_send_back(db: Session, issue, repository, actor, reason: str) -> IssueRound:
     """A person sends the round back: it closes as sent_back and the next round opens with the reason as
     its goal; its first phase goes back to whoever did it last round."""
+    return _next_round(db, issue, repository, actor, outcome="sent_back", trigger="send_back", goal=reason)
+
+
+def check_in_after(db: Session, repository) -> int:
+    """After this many rounds a failed check waits for a person (workspace setting; default 3, 0 = never)."""
+    from ..models.workspace import Workspace
+    ws = db.get(Workspace, repository.workspace_id) if getattr(repository, "workspace_id", None) else None
+    v = getattr(ws, "round_check_in_after", None) if ws is not None else None
+    return 3 if v is None else int(v)
+
+
+def on_check_failed(db: Session, issue, repository, actor, check, goal: str) -> dict:
+    """A failed check (step 3). Under the workspace's round limit the round closes as check_failed and the
+    next one opens with the failure as its goal, back to whoever implemented. At the limit the round stays
+    open and the accountable person gets a check-in: start the next round, or send it back with a note."""
     rnd = current_round(db, issue)
-    prev = None
-    if rnd is not None:
-        first = rnd.phases[0]["key"] if rnd.phases else None
-        done = [x for x in rnd.handoffs if x.phase_key == first and x.claimed_by_id is not None]
-        prev = done[-1].claimed_by if done else None
-        _close(db, rnd, actor, "sent_back", {"outcome": "sent_back", "reason": reason})
-    new = open_round(db, issue, repository, actor, trigger="send_back", goal=reason)
-    _new_handoff(db, new, issue, repository, new.phases[0], actor, prefer=prev, note=reason)
+    if rnd is None:
+        return {}
+    limit = check_in_after(db, repository)
+    if limit and rnd.number >= limit:
+        h = open_handoff(db, rnd)
+        if h is not None:
+            if h.status == "pending" and h.to_kind != "person":
+                h.status = "cancelled"
+            else:
+                h.status = "done"
+                h.result = {**(h.result or {}), "check_failed": str(check.id)}
+            h.done_at = _now()
+        ci = Handoff(round_id=rnd.id, issue_id=issue.id, phase_key=check.phase_key or (h.phase_key if h else rnd.phases[-1]["key"]),
+                     from_actor_id=actor.id if actor is not None else None, to_kind="person", note=goal,
+                     status="pending", result={"check_in": True, "check_id": str(check.id), "goal": goal})
+        db.add(ci)
+        db.flush()
+        _queue(db, "handoff_created", handoff_id=ci.id)
+        return {"check_in": True, "round": rnd.number}
+    for x in rnd.handoffs:
+        if x.status == "claimed" and x.claimed_by_id is not None and actor is not None and x.claimed_by_id == actor.id:
+            x.result = {**(x.result or {}), "check_failed": str(check.id)}
+    new = _next_round(db, issue, repository, actor, outcome="check_failed", trigger="check_failed", goal=goal,
+                      result={"check_id": str(check.id)})
+    check.opened_round_id = new.id
+    return {"opened_round": new.number}
+
+
+def continue_round(db: Session, issue, repository, user) -> IssueRound:
+    """The accountable person answers a check-in: start the next round with the failure as its goal."""
+    from ..core.actors import require_human
+    from ..models.check import Check
+    require_human(user, "Only a person can start another round")
+    rnd = current_round(db, issue)
+    h = open_handoff(db, rnd)
+    if h is None or not (h.result or {}).get("check_in"):
+        _conflict(f"#{issue.number} isn't waiting for a person to start another round")
+    check = db.get(Check, h.result.get("check_id")) if h.result.get("check_id") else None
+    new = _next_round(db, issue, repository, user, outcome="check_failed", trigger="check_failed",
+                      goal=h.result.get("goal") or h.note or "A check failed",
+                      result={"check_id": h.result.get("check_id"), "continued_by": user.username})
+    if check is not None:
+        check.opened_round_id = new.id
     return new
 
 
@@ -505,7 +603,8 @@ def handoff_dict(db: Session, h: Handoff, issue, repository) -> dict:
                    "text": target_text(db, h, issue, repository)},
             "from": _ref(h.from_actor), "claimed_by": _ref(h.claimed_by), "about": h.about, "note": h.note,
             "auto": (h.result or {}).get("auto"), "created_at": _iso(h.created_at), "claimed_at": _iso(h.claimed_at),
-            "done_at": _iso(h.done_at)}
+            "done_at": _iso(h.done_at), "check_in": bool((h.result or {}).get("check_in")),
+            "check_id": (h.result or {}).get("check_id")}
 
 
 def _who(db: Session, rnd, phase: dict, h: Optional[Handoff], issue, repository, me) -> dict:
@@ -531,18 +630,22 @@ def round_view(db: Session, issue, repository, me) -> Optional[dict]:
     rnd = current_round(db, issue) or (latest_round(db, issue) if closed_issue else None)
     if rnd is None:
         return None
-    hs = [x for x in rnd.handoffs if x.status != "cancelled"]
-    open_h = next((x for x in reversed(hs) if x.status in OPEN_HANDOFF), None)
+    all_hs = [x for x in rnd.handoffs if x.status != "cancelled"]
+    open_h = next((x for x in reversed(all_hs) if x.status in OPEN_HANDOFF), None)
+    hs = [x for x in all_hs if not (x.result or {}).get("check_in")]
+    phase_h = open_h if open_h is not None and not (open_h.result or {}).get("check_in") else None
     accepted = rnd.outcome == "accepted" or (closed_issue and rnd.closed_at is None)
-    cur = _index(rnd, open_h.phase_key) if open_h is not None else -1
+    cur = _index(rnd, phase_h.phase_key) if phase_h is not None else -1
     steps = []
     for i, p in enumerate(rnd.phases or []):
         mine = [x for x in hs if x.phase_key == p["key"]]
         last = mine[-1] if mine else None
-        if accepted or (last is not None and last.status == "done") or (0 <= i < cur):
+        if not accepted and last is not None and (last.result or {}).get("check_failed"):
+            state = "failed"
+        elif accepted or (last is not None and last.status == "done") or (0 <= i < cur):
             state = "done"
-        elif open_h is not None and open_h.phase_key == p["key"]:
-            state = "current" if open_h.status == "claimed" else "waiting"
+        elif phase_h is not None and phase_h.phase_key == p["key"]:
+            state = "current" if phase_h.status == "claimed" else "waiting"
         else:
             state = "pending"
         steps.append({**p, "state": state, "who": _who(db, rnd, p, last, issue, repository, me),
@@ -551,7 +654,7 @@ def round_view(db: Session, issue, repository, me) -> Optional[dict]:
     return {"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal,
             "opened_at": _iso(rnd.opened_at), "opened_by": _ref(rnd.opened_by),
             "closed_at": _iso(rnd.closed_at), "outcome": rnd.outcome or ("accepted" if accepted else None),
-            "steps": steps, "current": open_h.phase_key if open_h is not None else None,
+            "steps": steps, "current": phase_h.phase_key if phase_h is not None else None,
             "handoff": handoff_dict(db, open_h, issue, repository) if open_h is not None else None}
 
 

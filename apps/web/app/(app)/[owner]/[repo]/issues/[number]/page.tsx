@@ -547,7 +547,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
-        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', phases_changed: 'changed the phases',
+        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', phases_changed: 'changed the phases',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');

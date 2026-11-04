@@ -35,7 +35,7 @@ TRIGGERABLE_EVENTS = [
     "document_revised", "document_locked", "document_unlocked",
     "release_shipped", "milestone_closed",
     # rounds + hand-offs (docs/agent-loop-plan.md, step 2): filter e.g. {"to_role": "builder"}
-    "round_opened", "handoff_created", "handoff_claimed",
+    "round_opened", "handoff_created", "handoff_claimed", "check_recorded",
 ]
 
 

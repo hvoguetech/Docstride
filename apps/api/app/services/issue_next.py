@@ -121,7 +121,7 @@ def done_gate(db: Session, issue: Issue) -> dict:
     from ..models.document import AcceptanceCriterion, Document, DocumentRevision
     from ..models.linked_pr import LinkedPullRequest
     from ..models.reference import issue_document_table
-    from . import agent_journal, gate_checker as gc, issue_files, revision_diff
+    from . import agent_journal, checks, gate_checker as gc, issue_files, revision_diff
 
     items: list[dict] = []
     # acceptance criteria
@@ -133,12 +133,21 @@ def done_gate(db: Session, issue: Issue) -> dict:
         for ac in rows:
             st = ac.status.value if hasattr(ac.status, "value") else str(ac.status)
             acs.append({"id": str(ac.id), "ref": ac.ref, "description": ac.description, "status": st,
-                        "evidence": ac.evidence, "ok": st == "waived" or (st == "met" and bool((ac.evidence or "").strip()))})
+                        "evidence": ac.evidence, "ok": st == "waived" or (st == "met" and bool((ac.evidence or "").strip())),
+                        "check": checks.ac_check(db, ac)})
     if acs:
         met = sum(1 for a in acs if a["ok"])
-        items.append({"key": "acceptance_criteria", "label": f"Acceptance criteria met with evidence ({met}/{len(acs)})",
+        by_check = any(a["check"] for a in acs)
+        items.append({"key": "acceptance_criteria",
+                      "label": (f"Acceptance criteria verified by a check ({met}/{len(acs)})" if by_check
+                                else f"Acceptance criteria met with evidence ({met}/{len(acs)})"),
                       "ok": met == len(acs), "resolves": "agent",
-                      "detail": "The agent records evidence per criterion; only a person can waive one."})
+                      "detail": ("A passing check marks a criterion met, a failing one not met; only a person can waive one."
+                                 if by_check else "The agent records evidence per criterion; only a person can waive one.")})
+    # checks the round's phases produce (step 3)
+    round_checks = checks.gate_item(db, issue)
+    if round_checks:
+        items.append(round_checks)
     # PR
     prs = db.query(LinkedPullRequest).filter(LinkedPullRequest.issue_id == issue.id).all()
     items.append({"key": "pr_linked", "label": "A pull request is linked", "ok": bool(prs), "resolves": "agent",
@@ -257,7 +266,9 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
     else:
         stage, stage_owner = "ready", None
 
-    if ho is not None and not lanes and stage in ("ready", "routed", "building", "handoff"):
+    # Inside a round the spec gate is behind us (claiming moved the spec to in progress): whose turn it is
+    # comes from the round's open hand-off.
+    if ho is not None and not lanes and stage in ("spec", "ready", "routed", "building", "handoff"):
         if ho["status"] == "claimed":
             stage, stage_owner = "building", holder
         elif ho["to"]["kind"] == "person":
@@ -296,7 +307,7 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
             "Nudge it, or release the claim so someone else can take over",
             [{"key": "nudge", "label": "Nudge"}, {"key": "release", "label": "Release claim"}],
             updated_at=activity.get("updated_at") if activity else _iso(issue.locked_at))
-    if stage == "spec":
+    if stage == "spec" and not in_round:
         add(_owner("person", person, me), "spec", "Agents can't claim this until the spec is approved and locked",
             "Not ready: " + ", ".join(spec["not_ready"]), [{"key": "open_spec", "documents": spec["linked"]}])
     if blocked_by and not _closed(issue):
@@ -426,14 +437,20 @@ def _about_text(about: Optional[dict]) -> Optional[str]:
 def _round_detail(rnd: dict, ho: dict) -> str:
     """'Round 2 · Build APK · handed off by coder-agent · about a1b2c3 · started the build-android command'."""
     parts = [f"Round {rnd['number']}", ho["phase_label"]]
-    if ho.get("from"):
+    first = bool(rnd["steps"]) and ho["phase"] == rnd["steps"][0]["key"]
+    if ho.get("from") and first and rnd.get("trigger") == "check_failed":
+        parts.append(f"started by {ho['from']['username']} after a failed check" if ho["from"].get("type") == "human"
+                     else f"after a failed check by {ho['from']['username']}")
+    elif ho.get("from") and first and rnd.get("trigger") == "send_back":
+        parts.append(f"sent back by {ho['from']['username']}")
+    elif ho.get("from"):
         parts.append(f"handed off by {ho['from']['username']}")
     if _about_text(ho.get("about")):
         parts.append(_about_text(ho.get("about")))
     auto = ho.get("auto") or {}
     if auto.get("invocation_id"):
         parts.append(f"started the {auto['command']} command")
-    if ho.get("note"):
+    if ho.get("note") and ho["note"] != rnd.get("goal"):
         parts.append(f"“{ho['note'][:120]}”")
     return " · ".join(parts)
 
@@ -450,6 +467,9 @@ def _round_person_line(db: Session, add, issue: Issue, repository, me, person, r
     in the middle of the round (done — hand on)."""
     target = _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else person
     who = "you" if (me is not None and target is not None and target.id == me.id) else (target.username if target else "the accountable person")
+    if ho.get("check_in"):
+        _check_in_line(db, add, repository, me, target, rnd, ho)
+        return
     by = ho["from"]["username"] if ho.get("from") else None
     keys = [s["key"] for s in rnd["steps"]]
     last = ho["phase"] == keys[-1] if keys else True
@@ -469,6 +489,25 @@ def _round_person_line(db: Session, add, issue: Issue, repository, me, person, r
             _round_detail(rnd, ho),
             [{"key": "hand_on", "label": _hand_on_label(rnd, ho)}, {"key": "send_back", "label": "Send back"}],
             updated_at=ho["created_at"])
+
+
+def _check_in_line(db: Session, add, repository, me, target, rnd: dict, ho: dict) -> None:
+    """Past the workspace's round limit a failed check waits for the accountable person (step 3)."""
+    import uuid as _uuid
+    from ..models.check import Check
+    from . import checks, rounds
+    c = db.get(Check, _uuid.UUID(ho["check_id"])) if ho.get("check_id") else None
+    n = rnd["number"]
+    label = checks.kind_label(c.kind).capitalize() if c is not None else "A check"
+    again = " again" if n > 1 else ""
+    on = checks.target_text(db, c.target) if c is not None else ""
+    by = c.run_by.username if c is not None and c.run_by is not None else None
+    detail = " · ".join(x for x in (
+        (f"{by}" + (f" on {on}" if on else "") + (f": “{c.summary[:160]}”" if c is not None and c.summary else "")) if by else None,
+        f"after {rounds.check_in_after(db, repository)} rounds this workspace asks a person before the next one") if x)
+    add(_owner("person", target, me), "check_in", f"{label} failed{again} in round {n} — start round {n + 1}?", detail,
+        [{"key": "continue_round", "label": f"Start round {n + 1}"}, {"key": "send_back", "label": "Send back with a note…"}],
+        updated_at=ho["created_at"])
 
 
 def _days(exp, now) -> Optional[int]:
@@ -578,7 +617,9 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
     from ..core.actors import require_human
     from . import activity_log, agent_journal
     require_human(user, "Only a person can send work back")
-    if issue.status != "dev_done":
+    from . import rounds as _rounds
+    _h = _rounds.open_handoff(db, _rounds.current_round(db, issue))
+    if issue.status != "dev_done" and not (_h is not None and _h.status == "pending" and _h.to_kind == "person"):
         raise HTTPException(status_code=409, detail="This issue isn't handed off")
     reason = (reason or "").strip()
     if not reason:

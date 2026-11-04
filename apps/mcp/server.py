@@ -633,6 +633,32 @@ def hand_off(issue_number: int, phase: str = "", to: str = "", commit: str = "",
 
 
 @mcp.tool()
+def record_check(issue_number: int, kind: str, status: str, summary: str = "", artifact_id: str = "",
+                 commit: str = "", ac: str = "", report_artifact_id: str = "", run_id: str = "",
+                 owner: str = "", repo: str = "") -> Any:
+    """Record a test or verification result on an issue: kind (device_test, unit_tests, e2e, lint, ci,
+    manual_qa, ac_verification …), status (pass | fail | error | skipped), what it ran against (the
+    build's artifact_id or a commit), a one-line summary, and optionally the acceptance criterion it
+    verifies (ac = its id or ref like AC-2) and a report artifact. A pass on an AC marks it met; a fail
+    marks it not met. A FAIL in an open round sends the work round again to the agent who implemented
+    (or, past the workspace's round limit, asks the accountable person) — so after recording a fail you
+    don't hand off; the response says which round opened."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"kind": kind, "status": status, "summary": summary, "artifact_id": artifact_id,
+                              "commit": commit, "ac": ac, "report_artifact_id": report_artifact_id,
+                              "run_id": run_id}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/checks", json=body)
+
+
+@mcp.tool()
+def list_checks(issue_number: int, round: int = 0, owner: str = "", repo: str = "") -> Any:
+    """The checks recorded on an issue, newest first (optionally one round): kind, status, what they ran
+    against, who ran them, the AC each verifies, and which round a failure opened."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/checks", params={"round": round} if round else None)
+
+
+@mcp.tool()
 def claim_handoff(issue_number: int, agent_name: str = "", session_id: str = "",
                   owner: str = "", repo: str = "") -> Any:
     """Take the hand-off waiting for you — or for your agent role — in an issue's open round

@@ -18,7 +18,7 @@ import { HandTo } from './hand-to';
 
 function OwnerTag({ owner }: { owner: Owner }) {
   if (owner.kind === 'you') {
-    return <span className="inline-flex h-6 shrink-0 items-center rounded-md bg-amber-500 px-2 text-[11px] font-bold uppercase tracking-wide text-white">You</span>;
+    return <span className="inline-flex h-6 shrink-0 items-center rounded-md bg-amber-400 px-2 text-[11px] font-bold uppercase tracking-wide text-amber-950">You</span>;
   }
   if (owner.kind === 'person') {
     return <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md bg-muted px-2 text-[11px] font-semibold text-foreground"><User className="h-3 w-3" />{owner.username}</span>;
@@ -108,6 +108,9 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
       case 'hand_on':
         // A person finished their phase of the round: pass it on to the next phase's owner (rounds, step 2).
         return run(k, () => apiFetch(`/repos/${owner}/${repo}/agent/hand-off?issue_number=${next.issue_number}`, { method: 'POST', body: JSON.stringify({}) }), 'Handed on');
+      case 'continue_round':
+        // A check failed past the round limit: the person starts the next round (step 3).
+        return run(k, () => apiFetch(`${base}/rounds/continue`, { method: 'POST' }), 'Started the next round');
       case 'route':
         setRouting(true);
         return;
@@ -203,7 +206,7 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
                             </span>
                           );
                         }
-                        const primary = a.key === 'close' || a.key === 'pick_up';
+                        const primary = a.key === 'close' || a.key === 'pick_up' || a.key === 'continue_round';
                         return (
                           <Button key={k} size="sm" variant={primary ? 'default' : 'outline'} className="h-7 px-2.5 text-xs"
                             disabled={busy === k || a.enabled === false} title={a.enabled === false ? 'The definition of done isn’t met yet' : undefined}

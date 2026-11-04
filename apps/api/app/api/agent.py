@@ -735,14 +735,16 @@ async def _claim_core(owner: str, repo: str, issue_number: int, data: ClaimIssue
     # Rounds: open round 1 / take the hand-off for the caller, or refuse work waiting on someone else.
     _handoff = _rounds.on_claim(db, issue, repository, current_user, handoff_only=handoff_only)
 
-    # Assign the current user (agent) to the issue
+    # Assign the current user (agent) to the issue — whoever implements; agents taking a later phase of a
+    # round (build, test …) hold the claim but don't become assignees.
+    _first_phase = bool(_handoff.round.phases) and _handoff.phase_key == _handoff.round.phases[0]["key"]
     existing = db.execute(
         issue_assignee_table.select().where(
             issue_assignee_table.c.issue_id == issue.id,
             issue_assignee_table.c.assignee_id == current_user.id,
         )
     ).first()
-    if not existing:
+    if not existing and _first_phase:
         db.execute(issue_assignee_table.insert().values(
             issue_id=issue.id, assignee_id=current_user.id,
         ))

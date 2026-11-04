@@ -1009,6 +1009,9 @@ class AcceptanceCriterion(Base):
     )
     verified_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     evidence = Column(Text, nullable=True)  # PR URL, test log, CI link — required for met/waived
+    # The check that last decided this criterion (docs/agent-loop-plan.md, step 3).
+    verified_by_check_id = Column(UUID(as_uuid=True), ForeignKey("checks.id", ondelete="SET NULL", use_alter=True,
+                                                                 name="acceptance_criteria_verified_by_check_id_fkey"), nullable=True)
     # How this criterion is verified (c6g.5, plan §5):
     #   "manual"                      — human-only, CI never touches it
     #   "automated:<test_identifier>" — auto-flips met/not_met from CI test results

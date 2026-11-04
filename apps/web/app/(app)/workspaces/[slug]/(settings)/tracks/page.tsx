@@ -21,7 +21,12 @@ import { phaseKey, type Phase, type PhaseSuggestions, type Track } from '@/lib/p
 import { PhaseEditor, phasesForSave, phasesProblem, type EditablePhase } from '@/components/tracks/phase-editor';
 
 interface Project { id: string; owner: string | null; name: string; default_track_id: string | null }
-interface TracksPayload { tracks: Track[]; builtin_phases: Phase[]; suggestions: PhaseSuggestions; projects: Project[] }
+interface TracksPayload {
+  tracks: Track[]; builtin_phases: Phase[]; suggestions: PhaseSuggestions; projects: Project[];
+  /** After this many rounds a failed check waits for a person (0 = never ask). Step 3. */
+  round_check_in_after?: number;
+}
+const ROUND_LIMITS = [1, 2, 3, 4, 5, 6, 8, 10];
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
@@ -206,6 +211,30 @@ export default function TracksPage() {
               </select>
             </div>
           ))}
+        </div>
+      </section>
+
+      <section aria-labelledby="rounds-heading" className="space-y-3">
+        <div>
+          <h2 id="rounds-heading" className="text-[15px] font-semibold">Rounds</h2>
+          <p className="text-[13px] text-muted-foreground">How far agents loop on their own.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-3 py-3 text-[13px]">
+          <span>A failed check sends the work back to the agents for another round.</span>
+          <label className="inline-flex items-center gap-2">
+            <span>After</span>
+            <select aria-label="Rounds before asking a person" value={String(data?.round_check_in_after ?? 3)} disabled={busy || !data}
+              className="h-8 rounded-md border bg-background px-2 text-sm"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                void act(() => apiFetch(`/workspaces/${slug}/tracks/settings`, { method: 'PATCH', body: JSON.stringify({ round_check_in_after: v }) }),
+                  v === 0 ? 'Agents keep going round without asking' : `A person is asked after ${v} round${v === 1 ? '' : 's'}`);
+              }}>
+              {ROUND_LIMITS.map((n) => <option key={n} value={n}>{n}</option>)}
+              <option value="0">never ask</option>
+            </select>
+          </label>
+          <span>{(data?.round_check_in_after ?? 3) === 0 ? '— agents never wait for a person.' : 'rounds, wait for the accountable person before starting the next one.'}</span>
         </div>
       </section>
     </div>

@@ -10,7 +10,7 @@
  *  - RoundSummaryRow — one line per earlier round (the Work card's footer).
  */
 
-import { ArrowRight, Bot, Check, CheckCircle2, Repeat, Route, SlidersHorizontal, Undo2, User } from 'lucide-react';
+import { ArrowRight, Bot, Check, CheckCircle2, Repeat, Route, SlidersHorizontal, Undo2, User, X, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Phase } from '@/lib/phases';
 import { ago, type NextView, type RoundStep, type RoundSummary, type RoundView, type RoundWho } from './types';
@@ -43,6 +43,7 @@ function whoText(s: RoundStep): { text: string; you: boolean; agent: boolean; mo
   const w: RoundWho = s.who;
   const agent = w.kind === 'agent' || w.kind === 'role';
   if (s.state === 'done') return { text: w.username ?? (w.role ? roleText(w.role) : 'done'), you: false, agent, mono: shortAbout(s) };
+  if (s.state === 'failed') return { text: `${w.username ?? 'the check'} · failed`, you: false, agent };
   if (s.state === 'current') return { text: w.kind === 'you' ? 'you · on it' : `${w.username ?? 'someone'} · on it`, you: w.kind === 'you', agent };
   if (s.state === 'waiting') {
     if (w.kind === 'you') return { text: 'your turn', you: true, agent: false };
@@ -53,7 +54,7 @@ function whoText(s: RoundStep): { text: string; you: boolean; agent: boolean; mo
   return { text: w.kind === 'you' ? 'you' : (w.username ?? 'nobody yet'), you: false, agent };
 }
 
-const SR_STATE: Record<RoundStep['state'], string> = { done: 'done', current: 'in progress', waiting: 'waiting to be picked up', pending: 'not started' };
+const SR_STATE: Record<RoundStep['state'], string> = { done: 'done', current: 'in progress', waiting: 'waiting to be picked up', pending: 'not started', failed: 'check failed' };
 
 export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string }) {
   return (
@@ -63,6 +64,7 @@ export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string 
         const w = whoText(s);
         const dot =
           s.state === 'done' ? 'border-emerald-600 bg-emerald-600 text-white'
+            : s.state === 'failed' ? 'border-red-600 bg-red-600 text-white'
             : s.state === 'current' ? 'border-indigo-500 bg-indigo-500 text-white ring-4 ring-indigo-500/20'
               : s.state === 'waiting' ? 'border-2 border-dashed border-indigo-500 bg-background text-indigo-600 dark:text-indigo-300'
                 : 'border-border bg-background text-muted-foreground';
@@ -70,12 +72,12 @@ export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string 
           <li key={s.key} className="flex min-w-0 flex-col items-start">
             <div className="flex w-full items-center">
               <span aria-hidden className={cn('flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border text-[10.5px] font-semibold', dot)}>
-                {s.state === 'done' ? <Check className="h-3 w-3" /> : i + 1}
+                {s.state === 'done' ? <Check className="h-3 w-3" /> : s.state === 'failed' ? <X className="h-3 w-3" /> : i + 1}
               </span>
               {!last && <span aria-hidden className={cn('mx-1 h-[1.5px] flex-1', s.state === 'done' ? 'bg-emerald-600' : 'bg-border')} />}
             </div>
             <span className={cn('mt-1.5 max-w-full truncate pr-2 text-[12.5px]',
-              s.state === 'current' || s.state === 'waiting' ? 'font-semibold text-foreground' : s.state === 'done' ? 'text-foreground/80' : 'text-muted-foreground')}>
+              s.state === 'current' || s.state === 'waiting' || s.state === 'failed' ? 'font-semibold text-foreground' : s.state === 'done' ? 'text-foreground/80' : 'text-muted-foreground')}>
               {s.label}<span className="sr-only">: {SR_STATE[s.state]}</span>
             </span>
             <span className={cn('mt-0.5 inline-flex max-w-full items-center gap-1 pr-2 text-[11.5px]',
@@ -108,6 +110,10 @@ function roundLine(round: RoundView) {
   if (round.outcome === 'accepted') return <>· accepted{round.closed_at ? ` ${ago(round.closed_at)}` : ''}</>;
   if (round.trigger === 'send_back')
     return <>· sent back{by ? ` by ${by}` : ''}{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
+  if (round.trigger === 'check_failed' && round.goal) {
+    const at = round.goal.indexOf(': ');
+    return at > 0 ? <>· {round.goal.slice(0, at).replace(/^./, (c) => c.toLowerCase())}: <q className="text-foreground">{round.goal.slice(at + 2)}</q></> : <>· {round.goal}</>;
+  }
   if (round.trigger === 'reopened') return <>· reopened{round.opened_at ? ` ${ago(round.opened_at)}` : ''}</>;
   return <>· started{by ? ` by ${by}` : ''}{round.opened_at ? ` ${ago(round.opened_at)}` : ''}{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
 }
@@ -149,15 +155,17 @@ export function RoundHeader({ next, onCustomize }: { next: NextView; onCustomize
   );
 }
 
-const OUTCOME_TEXT: Record<string, string> = { sent_back: 'sent back', accepted: 'accepted', superseded: 'replaced', handed_off: 'handed off' };
+const OUTCOME_TEXT: Record<string, string> = { sent_back: 'sent back', check_failed: 'check failed', accepted: 'accepted', superseded: 'replaced', handed_off: 'handed off' };
 
 function OutcomeChip({ r, size = 'md' }: { r: RoundSummary; size?: 'sm' | 'md' }) {
   const tone = r.outcome === 'sent_back'
     ? 'border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+    : r.outcome === 'check_failed'
+      ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300'
     : r.outcome === 'accepted'
       ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
       : 'border-border bg-muted/50 text-foreground/75';
-  const Icon = r.outcome === 'sent_back' ? Undo2 : r.outcome === 'accepted' ? CheckCircle2 : Repeat;
+  const Icon = r.outcome === 'sent_back' ? Undo2 : r.outcome === 'check_failed' ? XCircle : r.outcome === 'accepted' ? CheckCircle2 : Repeat;
   return (
     <span className={cn('inline-flex shrink-0 items-center gap-1 rounded-full border font-medium', size === 'sm' ? 'h-5 px-1.5 text-[11px]' : 'h-[22px] px-2 text-[11.5px]', tone)}>
       <Icon aria-hidden className="h-3 w-3" />

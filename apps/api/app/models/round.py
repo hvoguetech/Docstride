@@ -17,7 +17,7 @@ from sqlalchemy.sql import func
 from ..core.database import Base
 
 ROUND_TRIGGERS = ("initial", "send_back", "feedback", "check_failed", "spec_change", "reopened")
-ROUND_OUTCOMES = ("handed_off", "sent_back", "accepted", "superseded")
+ROUND_OUTCOMES = ("handed_off", "sent_back", "check_failed", "accepted", "superseded")
 HANDOFF_TO_KINDS = ("agent_role", "agent", "person")
 HANDOFF_STATUSES = ("pending", "claimed", "done", "failed", "cancelled")
 OPEN_HANDOFF = ("pending", "claimed")
