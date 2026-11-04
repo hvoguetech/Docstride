@@ -570,7 +570,9 @@ def diff_document_revisions(doc_id: str, from_revision: int, to_revision: int,
 def claim_issue(issue_number: int, agent_name: str = "", session_id: str = "",
                 owner: str = "", repo: str = "") -> Any:
     """Claim an issue to start work. Passes the claim gate and locks the linked spec
-    to you so it can't change underneath you while you implement."""
+    to you so it can't change underneath you while you implement. Starts round 1 with its
+    first phase in your hands; on an issue already in a round it takes the phase handed to
+    you (same as claim_handoff) and refuses work that is waiting on someone else."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/claim-issue",
                     params={"issue_number": issue_number},
@@ -613,6 +615,33 @@ def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/mark-dev-done",
                     params={"issue_number": issue_number})
+
+
+@mcp.tool()
+def hand_off(issue_number: int, phase: str = "", to: str = "", commit: str = "", artifact_id: str = "",
+             pr: int = 0, note: str = "", owner: str = "", repo: str = "") -> Any:
+    """Finish your phase of the issue's open round and pass it on — to the next phase by
+    default, to its owner (any agent with the phase's role, a named agent, or the accountable
+    person). Say what the next phase works from (commit / artifact_id / pr) and anything it
+    should know (note). Handing to a person is the review hand-off, same as mark_dev_done:
+    open questions from people must be answered first. If the next phase has an auto
+    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"phase": phase, "to": to, "commit": commit, "artifact_id": artifact_id,
+                              "pr": pr or None, "note": note}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/agent/hand-off", params={"issue_number": issue_number}, json=body)
+
+
+@mcp.tool()
+def claim_handoff(issue_number: int, agent_name: str = "", session_id: str = "",
+                  owner: str = "", repo: str = "") -> Any:
+    """Take the hand-off waiting for you — or for your agent role — in an issue's open round
+    (e.g. Build APK handed to the builder role). Locks the issue to you until you hand_off or
+    release_claim. Fails when the round is waiting on someone else."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/claim-handoff",
+                    params={"issue_number": issue_number},
+                    json={"agent_name": agent_name or None, "session_id": session_id or None})
 
 
 @mcp.tool()
@@ -777,10 +806,11 @@ def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str 
 
 @mcp.tool()
 def get_issue_next(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """Whose turn it is on an issue and for what — the same derived view people see: the stage (Spec →
-    Ready → Routed → Building → Waiting → Hand-off → Done), a to-do ledger where every line is tagged
-    with its owner (you / a person / an agent / nobody), what must be true before it can close, and
-    who is accountable. Check it to know whether the next move is yours."""
+    """Whose turn it is on an issue and for what — the same derived view people see: the open round
+    (``round``: its number, goal, each phase's state and who has it, and the open ``handoff`` — pending
+    for its owner or claimed by whoever works it), earlier rounds, a to-do ledger where every line is
+    tagged with its owner (you / a person / an agent / nobody), what must be true before it can close,
+    and who is accountable. Check it to know whether the next move is yours."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/next")
 

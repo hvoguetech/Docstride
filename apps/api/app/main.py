@@ -176,6 +176,8 @@ from .api.issue_files import router as issue_files_router
 from .api.agent_changes import router as agent_changes_router
 from .api.issue_next import router as issue_next_router
 from .api.tracks import ws_tracks_router, repo_track_router, issue_phases_router
+from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
+_rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
 from .api.notes import router as notes_router
 from .api.gates import router as gates_router

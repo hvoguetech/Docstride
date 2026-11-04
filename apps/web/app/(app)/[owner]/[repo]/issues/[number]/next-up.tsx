@@ -105,6 +105,9 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
         if (!q?.trim()) return;
         return run(k, () => apiFetch(`${base}/questions`, { method: 'POST', body: JSON.stringify({ question: q.trim(), to: 'agent' }) }), 'Asked');
       }
+      case 'hand_on':
+        // A person finished their phase of the round: pass it on to the next phase's owner (rounds, step 2).
+        return run(k, () => apiFetch(`/repos/${owner}/${repo}/agent/hand-off?issue_number=${next.issue_number}`, { method: 'POST', body: JSON.stringify({}) }), 'Handed on');
       case 'route':
         setRouting(true);
         return;

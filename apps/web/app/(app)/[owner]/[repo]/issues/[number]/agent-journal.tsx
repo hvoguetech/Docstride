@@ -17,6 +17,8 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { renderMarkdown } from '@/lib/render-markdown';
+import { RoundSummaryRow, WorkRoundHeader } from './round-rail';
+import type { RoundSummary, RoundView } from './types';
 
 export interface AgentActivity {
   actor?: { username: string; type?: string } | null;
@@ -87,8 +89,11 @@ type WorkTab = 'plan' | 'questions' | 'activity';
  * an attention banner when an agent is waiting on a person, a status line + progress bar, and tabs
  * for the Plan (written by a person or an agent), Questions (both ways) and Activity (progress log).
  */
-export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty, headerless }: {
+export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, stepComments, onChanged, compactWhenEmpty, headerless, round, rounds }: {
   owner: string; repo: string; issueNumber: number;
+  // Rounds (docs/agent-loop-plan.md, step 2): the round this work belongs to, and earlier rounds as one line each.
+  round?: RoundView | null;
+  rounds?: RoundSummary[];
   activity?: AgentActivity | null;
   lanes?: AgentLane[] | null;
   // Parent issues coordinated through subtasks: when nobody has planned / reported / asked on the
@@ -131,6 +136,7 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
 
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
+      {round && <WorkRoundHeader round={round} />}
       {!headerless && waitingOnPerson.length > 0 && (
         <button type="button" onClick={() => setTab('questions')}
           className="flex w-full items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-left text-[13px] text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
@@ -207,6 +213,11 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
       )}
       {current === 'questions' && <QuestionsPanel embedded owner={owner} repo={repo} issueNumber={issueNumber} onChanged={changed} />}
       {current === 'activity' && <ActivityTab progress={progress} steps={steps} />}
+      {rounds && rounds.length > 0 && (
+        <ul aria-label="Earlier rounds" className="divide-y border-t">
+          {rounds.map((r) => <RoundSummaryRow key={r.id} r={r} />)}
+        </ul>
+      )}
     </div>
   );
 }

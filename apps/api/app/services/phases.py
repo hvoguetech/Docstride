@@ -317,6 +317,8 @@ def set_issue_track(db: Session, issue, repository, user, track_id) -> None:
         old_value=(before["track"] or {}).get("label") or "(none)",
         new_value=(after["track"] or {}).get("label") or "(none)",
         comment=None if t is not None else "Follows the project's default track")
+    from .rounds import apply_phase_change   # a round in progress takes the change from its current phase on
+    apply_phase_change(db, issue, repository)
     db.commit()
 
 
@@ -336,6 +338,8 @@ def set_issue_phases(db: Session, issue, repository, user, phases) -> None:
         db, "phases_changed", issue=issue, actor=user.username, actor_id=user.id,
         old_value=_summary(before["phases"]), new_value=_summary(after["phases"]),
         comment="Customized for this issue" if clean is not None else "Back to the track's phases")
+    from .rounds import apply_phase_change   # a round in progress takes the change from its current phase on
+    apply_phase_change(db, issue, repository)
     db.commit()
 
 

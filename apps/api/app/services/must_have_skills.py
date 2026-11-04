@@ -53,6 +53,12 @@ auth, gates, and enforcement server-side.
    work: **you hand off, you do not close.** Closing is a human RELEASE action (see
    `ros-accountability`) — a human reviews and closes, and the close gate re-checks every AC. If
    you can't finish, `report_blocker(issue_number, reason)` instead.
+   **Tracks with more phases** (e.g. implement → build APK → device test → review): check
+   `get_issue_next` → `round.handoff` for whose turn it is. Finish *your* phase with
+   `hand_off(issue_number, commit=…, note=…)` — it goes to the next phase's owner (any agent with
+   that role, or the person for review). Picking up a phase handed to your role:
+   `claim_handoff(issue_number)`. A person's send-back opens the next round and hands its first
+   phase back to whoever did it.
 8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
    and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
    it didn't take, the hand-off is **NOT done** — say so and retry; don't report it complete.

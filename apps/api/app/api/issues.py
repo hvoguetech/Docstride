@@ -1151,6 +1151,9 @@ async def update_issue(
         _ns = str(issue.state.value) if issue.state else None
         if _ns and _ns != old_state:
             _audit("closed" if _ns == "closed" else ("reopened" if old_state == "closed" else "state_changed"), old_state, _ns)
+            if _ns == "closed":   # the accountable person accepts the open round (rounds, step 2)
+                from ..services import rounds as _rounds
+                _rounds.on_closed(db, issue, current_user)
     if "title" in update_dict and issue.title != _old_audit["title"]:
         _audit("title_changed", _old_audit["title"], issue.title)
     if "body" in update_dict and issue.body != _old_audit["body"]:
@@ -1278,11 +1281,17 @@ async def lock_issue(
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=f"Issue is already locked by {holder}")
 
+    # A person picking the issue up starts round 1 with the first phase in their hands, or takes the
+    # phase handed on in the open round (rounds, step 2).
+    from ..services import rounds as _rounds
+    if issue.locked_by_id != current_user.id:
+        _rounds.on_claim(db, issue, repository, current_user)
     issue.is_locked = True
     issue.locked_by_id = current_user.id
     issue.locked_at = func.now()
     issue.lock_reason = data.reason
     db.commit()
+    await _rounds.flush_events(db, repository, current_user)
     db.refresh(issue)
     return IssueResponse.from_orm(issue)
 
@@ -1315,6 +1324,8 @@ async def unlock_issue(
     issue.locked_by_id = None
     issue.locked_at = None
     issue.lock_reason = None
+    from ..services import rounds as _rounds
+    _rounds.on_release(db, issue)
     db.commit()
     db.refresh(issue)
     return IssueResponse.from_orm(issue)

@@ -50,6 +50,8 @@ async def route_issue(owner: str, repo: str, number: int, data: RouteIn, db: Ses
     """Route the issue to an agent (it's reserved for that agent) — or un-route it."""
     repository, issue = _issue(owner, repo, number, db, current_user)
     issue_next.route(db, issue, repository, current_user, data.agent)
+    from ..services import rounds
+    await rounds.flush_events(db, repository, current_user)
     return issue_next.next_view(db, issue, repository, current_user)
 
 
@@ -77,6 +79,8 @@ async def send_back(owner: str, repo: str, number: int, data: SendBackIn, db: Se
     """Return a hand-off to the agent with what needs to change."""
     repository, issue = _issue(owner, repo, number, db, current_user)
     out = issue_next.send_back(db, repository, issue, current_user, data.reason)
+    from ..services import rounds
+    await rounds.flush_events(db, repository, current_user)
     from .agent_journal import _status_event
     await _status_event(issue, "dev_done", "in_progress", current_user, repository)
     out.pop("old_status", None)

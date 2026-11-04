@@ -191,9 +191,13 @@ def _spec_status(db: Session, issue: Issue) -> dict:
 
 
 def next_view(db: Session, issue: Issue, repository, me) -> dict:
-    from . import agent_journal, agent_team, issue_graph
+    from . import agent_journal, agent_team, issue_graph, rounds
     from .phases import view as phases_view
     now = datetime.now(timezone.utc)
+    # The open round and its open hand-off (docs/agent-loop-plan.md, step 2): whose turn it is.
+    rnd = rounds.round_view(db, issue, repository, me)
+    in_round = rnd is not None and rnd["closed_at"] is None and not _closed(issue)
+    ho = rnd["handoff"] if in_round else None
     person = accountable_person(db, issue, repository)
     holder = issue.locked_by if issue.is_locked else None
     agents = agent_team.agent_assignees(issue)
@@ -253,6 +257,14 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
     else:
         stage, stage_owner = "ready", None
 
+    if ho is not None and not lanes and stage in ("ready", "routed", "building", "handoff"):
+        if ho["status"] == "claimed":
+            stage, stage_owner = "building", holder
+        elif ho["to"]["kind"] == "person":
+            stage, stage_owner = "handoff", _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else person
+        else:
+            stage, stage_owner = "routed", _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else None
+
     # ── ledger: you first, then named people, then agents, then nobody ──
     ledger: list[dict] = []
 
@@ -265,7 +277,9 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         add(_owner("person", target, me), "answer", f"{q.author.username if q.author else 'The agent'} is waiting on {target.username if target else 'someone'}",
             q.body, [{"key": "answer", "question_id": str(q.id), "options": meta.get("options", []),
                       "allow_other": meta.get("allow_other", True)}])
-    if issue.status == "dev_done" and not _closed(issue):
+    if ho is not None and ho["status"] == "pending" and ho["to"]["kind"] == "person":
+        _round_person_line(db, add, issue, repository, me, person, rnd, ho, gate)
+    elif issue.status == "dev_done" and not _closed(issue):
         met = next((i for i in gate["items"] if i["key"] == "acceptance_criteria"), None)
         prs = next((i for i in gate["items"] if i["key"] == "pr_linked"), None)
         add(_owner("person", person, me), "review",
@@ -298,14 +312,33 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         if activity and activity.get("percent") is not None:
             detail = f"{detail} · {activity['percent']}%"
         actions = [{"key": "ask_agent", "label": "Ask the agent"}] if is_agent_account(holder) else []
+        title = f"{holder.username} is building"
+        if ho is not None and ho["status"] == "claimed":
+            title = f"{holder.username} is on {ho['phase_label']}"
+            detail = " · ".join(x for x in (_round_detail(rnd, ho), detail) if x)
+            if not is_agent_account(holder) and me is not None and me.id == holder.id:
+                actions.append({"key": "hand_on", "label": _hand_on_label(rnd, ho)})
         if me is not None and (me.id == holder.id or me.id == repository.owner_id or (person is not None and me.id == person.id)):
             actions.append({"key": "release", "label": "Release claim"})
-        add(_owner("agent", holder, me), "building", f"{holder.username} is building", detail or "No progress posted yet", actions,
+        add(_owner("agent", holder, me), "building", title, detail or "No progress posted yet", actions,
             updated_at=activity.get("updated_at") if activity else None, percent=activity.get("percent") if activity else None)
-    if stage == "routed" and not lanes:
+    if ho is not None and ho["status"] == "pending" and ho["to"]["kind"] != "person" and not lanes:
+        phase_txt = f"{ho['phase_label']}"
+        if ho["to"]["kind"] == "agent_role":
+            add(_owner("nobody"), "handoff_waiting", f"Waiting for {ho['to']['text']}",
+                " · ".join(x for x in (_round_detail(rnd, ho),
+                                        f"any agent with the {(ho['to']['role'] or 'agent').replace('_', ' ')} role can take it") if x),
+                [{"key": "route", "label": "Hand to an agent…"}, {"key": "pick_up", "label": "Pick up"}],
+                updated_at=ho["created_at"])
+        else:
+            target = _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else None
+            add(_owner("agent", target, me), "handoff_routed",
+                f"Handed to {ho['to']['text']} — waiting for it to pick up {phase_txt}", _round_detail(rnd, ho),
+                [{"key": "route", "label": "Route elsewhere"}], updated_at=ho["created_at"])
+    if stage == "routed" and not lanes and not in_round:
         add(_owner("agent", agent, me), "routed", f"Routed to {agent.username} — waiting for it to claim",
             "It will see this first in its ready work", [{"key": "route", "label": "Route elsewhere"}])
-    if stage == "ready" and not lanes:
+    if stage == "ready" and not lanes and not in_round:
         add(_owner("nobody"), "ready", "Nobody has picked this up",
             "Pick it up yourself, route it to an agent, or leave it in the queue",
             [{"key": "pick_up", "label": "Pick up"}, {"key": "route", "label": "Route to agent"}])
@@ -344,9 +377,11 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         "issue_number": issue.number,
         "stage": {"key": stage, "label": STAGE_LABEL[stage], "owner": _owner("nobody", stage_owner, me),
                   "steps": [{"key": k, "label": STAGE_LABEL[k], "state": _step_state(k, stage)} for k in STAGES]},
-        # The issue's track and phases (docs/agent-loop-plan.md, step 1). Until rounds exist the first phase
-        # is current; ``stage`` above stays for clients that read it.
+        # The issue's track and phases (step 1) and its rounds (step 2): the open round with each phase's
+        # state and who has it, the open hand-off, and earlier rounds. ``stage`` stays for clients that read it.
         "phases": phases_view(db, issue, repository),
+        "round": rnd,
+        "rounds": rounds.history(db, issue, exclude=rnd["id"] if rnd else None),
         "ledger": ledger,
         "done": gate,
         "people": {
@@ -374,6 +409,66 @@ def _step_state(key: str, current: str) -> str:
     if current == "waiting" and key == "building":
         return "done"
     return "done" if order(key) < order(current) else "pending"
+
+
+def _about_text(about: Optional[dict]) -> Optional[str]:
+    about = about or {}
+    parts = []
+    if about.get("commit"):
+        parts.append(f"about {str(about['commit'])[:7]}")
+    if about.get("pr"):
+        parts.append(f"PR #{about['pr']}")
+    if about.get("artifact_id"):
+        parts.append("with an artifact")
+    return ", ".join(parts) or None
+
+
+def _round_detail(rnd: dict, ho: dict) -> str:
+    """'Round 2 · Build APK · handed off by coder-agent · about a1b2c3 · started the build-android command'."""
+    parts = [f"Round {rnd['number']}", ho["phase_label"]]
+    if ho.get("from"):
+        parts.append(f"handed off by {ho['from']['username']}")
+    if _about_text(ho.get("about")):
+        parts.append(_about_text(ho.get("about")))
+    auto = ho.get("auto") or {}
+    if auto.get("invocation_id"):
+        parts.append(f"started the {auto['command']} command")
+    if ho.get("note"):
+        parts.append(f"“{ho['note'][:120]}”")
+    return " · ".join(parts)
+
+
+def _hand_on_label(rnd: dict, ho: dict) -> str:
+    keys = [s["key"] for s in rnd["steps"]]
+    i = keys.index(ho["phase"]) if ho["phase"] in keys else -1
+    nxt = rnd["steps"][i + 1]["label"] if 0 <= i < len(keys) - 1 else None
+    return f"Done — hand to {nxt}" if nxt else "Done"
+
+
+def _round_person_line(db: Session, add, issue: Issue, repository, me, person, rnd: dict, ho: dict, gate: dict) -> None:
+    """The open hand-off is a person's: the round's review (accept & close / send back), or a person's phase
+    in the middle of the round (done — hand on)."""
+    target = _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else person
+    who = "you" if (me is not None and target is not None and target.id == me.id) else (target.username if target else "the accountable person")
+    by = ho["from"]["username"] if ho.get("from") else None
+    keys = [s["key"] for s in rnd["steps"]]
+    last = ho["phase"] == keys[-1] if keys else True
+    if last:
+        met = next((i for i in gate["items"] if i["key"] == "acceptance_criteria"), None)
+        prs = next((i for i in gate["items"] if i["key"] == "pr_linked"), None)
+        title = (f"{by} handed round {rnd['number']} to {who} — review it" if by
+                 else f"Round {rnd['number']} is handed to {who} — review it")
+        add(_owner("person", target, me), "review", title,
+            " · ".join(x for x in (_about_text(ho.get("about")), (prs or {}).get("detail"), (met or {}).get("label"),
+                                   f"“{ho['note'][:120]}”" if ho.get("note") else None) if x),
+            [{"key": "close", "label": "Accept & close", "enabled": gate["can_close"]},
+             {"key": "send_back", "label": "Send back"}], updated_at=ho["created_at"])
+    else:
+        add(_owner("person", target, me), "handoff_person",
+            f"{by} handed {ho['phase_label']} to {who}" if by else f"{ho['phase_label']} is handed to {who}",
+            _round_detail(rnd, ho),
+            [{"key": "hand_on", "label": _hand_on_label(rnd, ho)}, {"key": "send_back", "label": "Send back"}],
+            updated_at=ho["created_at"])
 
 
 def _days(exp, now) -> Optional[int]:
@@ -427,6 +522,8 @@ def route(db: Session, issue: Issue, repository, user, agent_username: Optional[
             raise HTTPException(status_code=422, detail=f"{target.username} isn't an agent of this workspace")
     before = [a.username for a in agent_team_agents(issue)]
     issue.assignees = people + ([target] if target else [])
+    from . import rounds
+    rounds.retarget(db, issue, target)
     activity_log.record_event(db, "routed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=", ".join(before) or "(none)", new_value=target.username if target else "(none)",
                               comment=f"Routed to {target.username}" if target else "Un-routed")
@@ -490,6 +587,10 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
     issue.status = "in_progress"
     activity_log.record_event(db, "status_changed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=old, new_value="in_progress", comment=f"Sent back: {reason}")
+    # Rounds (step 2): this round closes as sent back; the next opens with the reason as its goal and its
+    # first phase back with whoever did it.
+    from . import rounds
+    rounds.on_send_back(db, issue, repository, user, reason)
     db.commit()
     return agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
                                        to="agent", options=[], allow_other=True)

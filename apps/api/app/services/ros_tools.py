@@ -85,6 +85,8 @@ _RAW: dict[tuple[str, str], str] = {
     ("POST",   "/api/v1/repos/{owner}/{repo}/releases"):                                        "create_release",
     ("POST",   "/api/v1/repos/{owner}/{repo}/releases/{release_id}/issues"):                    "attach_issue_to_release",
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/mark-dev-done"):                             "mark_dev_done",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/hand-off"):                                  "hand_off",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/agent/claim-handoff"):                             "claim_handoff",
     ("POST",   "/api/v1/repos/{owner}/{repo}/agent/report-blocker"):                            "report_blocker",
     ("POST",   "/api/v1/repos/{owner}/{repo}/context/directions/promote"):                      "promote_direction",
     ("POST",   "/api/v1/proposals"):                                                            "create_proposal",

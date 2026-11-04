@@ -547,7 +547,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
-        track_changed: 'changed the track', phases_changed: 'changed the phases',
+        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', phases_changed: 'changed the phases',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
@@ -1358,7 +1358,7 @@ export default function IssuePage() {
                 On a parent coordinated through subtasks it shrinks to one line until used. */}
             <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
               activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
-              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} />
+              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} round={flow?.round} rounds={flow?.rounds} />
 
             {/* Issue files with versions, and what each PR / hand-off was built from. */}
             <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />

@@ -10,6 +10,7 @@ from .progress_sink import ProgressSink, SINK_KINDS, SINK_EVENTS
 from .notification import Notification
 from .orchestration import CommandSchedule, EventOutbox, IdempotencyKey
 from .track import Track, PhaseTemplate
+from .round import IssueRound, Handoff
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -334,3 +335,12 @@ __all__ = [
     "PRIORITIES",
     "ROUTING_DESTINATIONS",
 ]
+
+# Rounds (docs/agent-loop-plan.md, step 2): what happened in which round is tagged on insert.
+from .round import register_round_tagging as _register_round_tagging  # noqa: E402
+from .issue import Comment as _Comment  # noqa: E402
+from .linked_pr import LinkedPullRequest as _LinkedPullRequest  # noqa: E402
+from .linked_commit import LinkedCommit as _LinkedCommit  # noqa: E402
+from .issue_file import WorkInput as _WorkInput  # noqa: E402
+from .issue_plan import IssuePlanStep as _IssuePlanStep  # noqa: E402
+_register_round_tagging(_Comment, _LinkedPullRequest, _LinkedCommit, _WorkInput, _IssuePlanStep)

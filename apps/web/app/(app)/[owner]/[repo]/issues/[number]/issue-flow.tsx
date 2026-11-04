@@ -3,7 +3,7 @@
 /*
  * The issue's flow, folded into the issue page (S1 layout):
  *  - useIssueNext   — GET /issues/{n}/next (stage, ledger, definition of done, people, spec), kept live.
- *  - FlowCard       — the stage rail and the Next-up ledger in one card at the top of the main column,
+ *  - FlowCard       — the round's phases and the Next-up ledger in one card at the top of the main column,
  *                     with "Split into subtasks" beside the ledger's own actions.
  *  - WhoSection     — the side panel's Who group: the accountable person and the agent, kept apart,
  *                     with one "Hand to…" control.
@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowRight, Bot, KeyRound, Loader2, Lock, Route, SlidersHorizontal, Split } from 'lucide-react';
+import { Bot, KeyRound, Loader2, Lock, Split } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -20,8 +20,10 @@ import { StageRail } from './stage-rail';
 import { NextUp } from './next-up';
 import { HandTo, type HandoffTargets } from './hand-to';
 import { SideHeading } from './side-section';
-import { ago, type NextView, type PhasesView } from './types';
-import { ownerLabel, producesLabel } from '@/lib/phases';
+import { ago, type NextView } from './types';
+import { EarlierRounds, RoundHeader, RoundRail, phasesAsSteps } from './round-rail';
+
+export { TrackChip } from './round-rail';
 
 /** The issue's /next view, refreshed every 15 s while the tab is visible (agents work in the background). */
 export function useIssueNext(owner: string, repo: string, issueNumber: number) {
@@ -41,43 +43,8 @@ export function useIssueNext(owner: string, repo: string, issueNumber: number) {
 
 export const handoffTargets = (next: NextView): HandoffTargets => ({ people: next.people.people, agents: next.people.routable_agents });
 
-/** The issue's track and its phases in one line, with "Customize phases" (docs/agent-loop-plan.md, step 1).
- * Until rounds exist (step 2) the stage rail below stays the one that moves. */
-export function PhasesLine({ phases, onCustomize }: { phases: PhasesView; onCustomize?: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2">
-      {phases.track && <TrackChip label={phases.track.label} />}
-      <ol aria-label="Phases" className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
-        {phases.steps.map((p, i) => (
-          <li key={p.key} className="inline-flex items-center gap-1.5">
-            {i > 0 && <ArrowRight aria-hidden className="h-3 w-3 text-muted-foreground" />}
-            <span className="font-medium" title={`${p.label} · ${ownerLabel(p.owner)}${p.produces ? ` · ${producesLabel(p.produces)}` : ''}`}>{p.label}</span>
-          </li>
-        ))}
-      </ol>
-      {phases.customized && (
-        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">customized</span>
-      )}
-      {onCustomize && (
-        <button type="button" onClick={onCustomize}
-          className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-foreground/75 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <SlidersHorizontal aria-hidden className="h-3.5 w-3.5" /> Customize phases
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** A track name as a small chip (under the title, in Properties, in the flow card). */
-export function TrackChip({ label }: { label: string }) {
-  return (
-    <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-sky-300 bg-sky-50 px-2 text-[12px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
-      <Route aria-hidden className="h-3 w-3" /> {label}
-    </span>
-  );
-}
-
-/** Stage rail + Next up, in one card. */
+/** The round's phases (who has each) + Next up, in one card (docs/agent-loop-plan.md, step 2 — option A).
+ * Before any round the issue's phases show with their owners; earlier rounds as chips under the rail. */
 export function FlowCard({ owner, repo, next, onChanged, onSplit, onCustomize }: {
   owner: string; repo: string; next: NextView; onChanged: () => void;
   /** Opens the Split-into-subtasks dialog; omitted on a closed issue. */
@@ -87,10 +54,20 @@ export function FlowCard({ owner, repo, next, onChanged, onSplit, onCustomize }:
 }) {
   return (
     <section aria-label="Where this issue stands" className="overflow-hidden rounded-xl border bg-card">
-      {next.phases && <PhasesLine phases={next.phases} onCustomize={onCustomize} />}
-      <div className="px-5 pb-3.5 pt-4">
-        <StageRail stage={next.stage} />
-      </div>
+      {next.phases || next.round ? (
+        <>
+          <RoundHeader next={next} onCustomize={onCustomize} />
+          <div className="px-5 pb-3 pt-4">
+            <RoundRail steps={next.round ? next.round.steps : phasesAsSteps(next)}
+              label={next.round ? `Round ${next.round.number} phases` : 'Phases'} />
+          </div>
+          {next.rounds && next.rounds.length > 0 && <EarlierRounds rounds={next.rounds} />}
+        </>
+      ) : (
+        <div className="px-5 pb-3.5 pt-4">
+          <StageRail stage={next.stage} />
+        </div>
+      )}
       <div className="border-t">
         <NextUp
           bare

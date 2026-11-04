@@ -83,7 +83,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "answer_question",
             "create_subtasks",
             "update_acceptance_criterion", "link_commit", "link_pull_request", "add_comment",
-            "save_carryover", "report_blocker", "mark_dev_done",
+            "save_carryover", "report_blocker", "mark_dev_done", "hand_off", "claim_handoff",
             "link_document_to_issue", "create_note", "attach_artifact", "check_issue_transition",
         ],
     },
@@ -127,8 +127,8 @@ BUILTIN_ROLES: dict[str, dict] = {
         ],
     },
     # Agent loop (docs/agent-loop-plan.md): the owners of build and test phases. Narrow on purpose —
-    # reads, progress, questions and the one output each produces. Steps 2–4 add hand_off /
-    # claim_handoff, record_artifact (builder) and record_check (tester).
+    # reads, progress, questions, taking and passing on a hand-off, and the one output each produces.
+    # Steps 3–4 add record_check (tester) and record_artifact (builder).
     "builder": {
         "label": "Builder",
         "description": "Builds what a phase asks for (an APK, an image, a preview) from a commit and attaches it to "
@@ -137,8 +137,8 @@ BUILTIN_ROLES: dict[str, dict] = {
         "capabilities": [
             "get_issue", "get_issue_context", "get_issue_next", "get_plan", "get_feedback", "list_questions",
             "list_issue_files", "read_issue_file", "get_issue_team", "search_code", "assemble_context",
-            "claim_issue", "release_claim", "list_my_claims", "post_progress", "ask_question", "answer_question",
-            "add_comment", "report_blocker", "attach_artifact", "link_commit",
+            "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims", "post_progress",
+            "ask_question", "answer_question", "add_comment", "report_blocker", "attach_artifact", "link_commit",
         ],
     },
     "tester": {
@@ -149,8 +149,9 @@ BUILTIN_ROLES: dict[str, dict] = {
         "capabilities": [
             "get_issue", "get_issue_context", "get_issue_next", "get_plan", "get_feedback", "list_questions",
             "list_issue_files", "read_issue_file", "get_issue_team", "get_document", "search_code",
-            "assemble_context", "claim_issue", "release_claim", "list_my_claims", "post_progress",
-            "ask_question", "answer_question", "add_comment", "report_blocker", "update_acceptance_criterion",
+            "assemble_context", "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims",
+            "post_progress", "ask_question", "answer_question", "add_comment", "report_blocker",
+            "update_acceptance_criterion",
         ],
     },
     CUSTOM_ROLE_KEY: {
