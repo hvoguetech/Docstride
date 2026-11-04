@@ -11,5 +11,6 @@ import { DocumentView } from '@/components/documents/document-view';
 
 export default function WorkspaceDocPage() {
   const { slug, docId } = useParams<{ slug: string; docId: string }>();
-  return <DocumentView slug={slug} docId={docId} />;
+  // Keyed by id: each document tab gets a fresh view (no state carried over from the previous doc).
+  return <DocumentView key={docId} slug={slug} docId={docId} />;
 }

@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { seedGettingStartedDocs } from '@/lib/getting-started-docs';
 import { Loader2, Plus } from 'lucide-react';
+import { APP_NAME, DocstrideMark } from '@/components/brand/docstride-logo';
 
 interface Ws { id?: string; slug: string; name?: string; owner_id?: string }
 
@@ -107,8 +108,8 @@ export default function OnboardingPage() {
     <div className="flex min-h-screen flex-col">
       <header className="flex h-14 shrink-0 items-center justify-between border-b px-6">
         <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-md bg-primary text-sm font-bold text-primary-foreground">R</div>
-          <span className="font-semibold tracking-tight">Ramanaos</span>
+          <DocstrideMark size={28} />
+          <span className="font-semibold tracking-tight">{APP_NAME}</span>
         </div>
         <div className="text-right text-xs text-muted-foreground">
           <div>{user?.email ?? ''}</div>

@@ -26,11 +26,14 @@ export function AskPanel({
   onClose,
   slug,
   workspaceName,
+  seedPrompt,
 }: {
   open: boolean;
   onClose: () => void;
   slug: string;
   workspaceName?: string;
+  /** Pre-fill the composer (see lib/ask-events `openAsk(prompt)`). */
+  seedPrompt?: { text: string; nonce: number } | null;
 }) {
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -107,7 +110,7 @@ export function AskPanel({
           {loading ? (
             <div className="flex flex-1 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
           ) : sessionId ? (
-            <SessionChat slug={slug} sessionId={sessionId} />
+            <SessionChat slug={slug} sessionId={sessionId} seedPrompt={seedPrompt} />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
               <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary"><Sparkles className="h-6 w-6" /></span>

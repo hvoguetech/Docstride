@@ -24,8 +24,9 @@ import {
 import {
   ChevronRight, ChevronDown, Folder, FolderOpen, FileText, File, Image, FileCode,
   FolderPlus, FilePlus, Upload, MoreHorizontal, Edit, Trash2, Loader2, Rocket, X,
-  Eye, Download, Share2, Highlighter, RefreshCw, Sparkles, Network,
+  Eye, Download, Share2, Highlighter, RefreshCw, Sparkles, Network, ChevronsUpDown, ChevronsDownUp,
 } from 'lucide-react';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import Link from 'next/link';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
@@ -1136,28 +1137,6 @@ export function DocumentsTreeView({
       />
 
       <div className="space-y-2">
-        <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Explorer</span>
-          <div className="flex items-center space-x-0.5">
-            {SHOW_IMPORT_CTAS && (
-              <>
-                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                        onClick={() => importInputRef.current?.click()}
-                        title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
-                {isOwner && (
-                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
-                          onClick={handleBackfill} disabled={backfilling}
-                          title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
-                    {backfilling ? '…' : 'Import all'}
-                  </Button>
-                )}
-              </>
-            )}
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={expandAll}>Expand</Button>
-            <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs" onClick={collapseAll}>Collapse</Button>
-          </div>
-        </div>
-
         {/* Multi-select → New release from specs */}
         {!readOnly && (selectMode ? (
           <div className="flex items-center gap-1 px-1 py-1 rounded-md bg-muted/50">
@@ -1178,8 +1157,41 @@ export function DocumentsTreeView({
           </Button>
         ))}
 
-        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
-          {selectMode ? 'Select specs to include' : 'Documents'}
+        {/* Section label with the tree's expand / collapse-all on its right end (icons; the tooltip is
+            also each button's accessible name). */}
+        <div className="flex items-center justify-between gap-2 px-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {selectMode ? 'Select specs to include' : 'Documents'}
+          </span>
+          <div className="flex items-center gap-0.5">
+            {SHOW_IMPORT_CTAS && (
+              <>
+                <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                        onClick={() => importInputRef.current?.click()}
+                        title="Import a .md / .html / .pdf / .docx file as a spec document">Import</Button>
+                {isOwner && (
+                  <Button variant="ghost" size="sm" className="h-6 px-1.5 text-xs"
+                          onClick={handleBackfill} disabled={backfilling}
+                          title="Import ALL existing uploaded files in this repo as spec documents (workspace owner only)">
+                    {backfilling ? '…' : 'Import all'}
+                  </Button>
+                )}
+              </>
+            )}
+            <TooltipProvider delayDuration={200}>
+              {([['Expand all folders', expandAll, ChevronsUpDown], ['Collapse all folders', collapseAll, ChevronsDownUp]] as const).map(([label, onClick, Icon]) => (
+                <Tooltip key={label}>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label={label} onClick={onClick}
+                      className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                      <Icon aria-hidden className="h-3.5 w-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">{label}</TooltipContent>
+                </Tooltip>
+              ))}
+            </TooltipProvider>
+          </div>
         </div>
         <div className="space-y-0.5">
           <RootRow

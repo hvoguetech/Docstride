@@ -3,7 +3,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
-import { Plus, X, Loader2 } from 'lucide-react';
+import { Plus, X, Loader2, Link2 } from 'lucide-react';
+import { SideAction, SideSection } from './side-section';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 
@@ -140,15 +141,20 @@ export function IssueLinksSection({
       ]
     : [];
   const anyLinks = buckets.some((b) => b.items.length > 0);
+  const linkCount = buckets.reduce((n, b) => n + b.items.length, 0);
 
   return (
-    <div className="py-4 border-b">
-      <div className="flex items-center justify-between mb-2">
-        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">Linked issues</h3>
-        <button className="p-1 rounded hover:bg-muted transition-colors" onClick={() => setAdding((a) => !a)} title="Link an issue">
-          <Plus className="h-3.5 w-3.5 text-muted-foreground" />
-        </button>
-      </div>
+    <SideSection
+      icon={Link2}
+      title="Linked issues"
+      count={linkCount}
+      action={
+        <SideAction label="Link an issue" expanded={adding} onClick={() => setAdding((a) => !a)}>
+          <Plus aria-hidden className="h-4 w-4" />
+        </SideAction>
+      }
+    >
+      {(adding || anyLinks) && (<>
 
       {adding && (
         <div className="mb-2 space-y-1.5 rounded border p-2">
@@ -229,9 +235,8 @@ export function IssueLinksSection({
             </div>
           ))}
         </div>
-      ) : (
-        !adding && <p className="text-sm text-muted-foreground">No linked issues</p>
-      )}
-    </div>
+      ) : null}
+      </>)}
+    </SideSection>
   );
 }

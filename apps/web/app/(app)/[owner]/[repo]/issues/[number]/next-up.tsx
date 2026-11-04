@@ -10,8 +10,9 @@ import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, FileText, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
+import { AlertTriangle, Bell, Bot, CheckCircle2, CircleDot, Clock, FileText, Hand, HelpCircle, Loader2, MessageSquare, Pause, Play, Undo2, Unlock, User, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { formatDateTime } from '@/lib/format-date';
 import { ago, type LedgerAction, type LedgerItem, type NextView, type Owner } from './types';
 import { HandTo } from './hand-to';
 
@@ -43,10 +44,26 @@ const KIND_ICON: Record<string, JSX.Element> = {
   done: <CheckCircle2 className="h-4 w-4 text-emerald-600" />,
 };
 
-export function NextUp({ owner, repo, next, onChanged, extra }: {
+// An icon per action, so the buttons scan at a glance.
+const ACTION_ICON: Partial<Record<LedgerAction['key'], JSX.Element>> = {
+  pick_up: <Hand aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  route: <Bot aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  close: <CheckCircle2 aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  nudge: <Bell aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  release: <Unlock aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  ask_agent: <MessageSquare aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  send_back: <Undo2 aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  unblock: <Play aria-hidden className="mr-1 h-3.5 w-3.5" />,
+};
+
+export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare }: {
   owner: string; repo: string; next: NextView; onChanged: () => void;
-  // Page-level controls that belong with the ledger (e.g. "Split into subtasks").
+  // Page-level controls that belong with the ledger, shown at the header's right end.
   extra?: ReactNode;
+  // Controls shown with the first line's actions (e.g. "Split into subtasks"), so they sit beside Pick up / Route.
+  actionsExtra?: ReactNode;
+  // Render without its own card border (when it sits inside another card).
+  bare?: boolean;
 }) {
   const base = `/repos/${owner}/${repo}/issues/${next.issue_number}`;
   const [busy, setBusy] = useState<string | null>(null);
@@ -103,27 +120,39 @@ export function NextUp({ owner, repo, next, onChanged, extra }: {
     routeTo ? `Routed to ${routeTo}` : 'Un-routed').then(() => { setRouting(false); setRouteTo(''); });
 
   return (
-    <section className="overflow-hidden rounded-xl border bg-card">
+    <section aria-label="Next up" className={bare ? '' : 'overflow-hidden rounded-xl border bg-card'}>
       <div className="flex items-center gap-2 px-4 py-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Next up</span>
         <span className="text-[12px] text-muted-foreground">· who’s on the hook, and for what</span>
         {extra && <span className="ml-auto">{extra}</span>}
       </div>
-      {next.ledger.length === 0 && <p className="border-t px-4 py-3 text-[13px] text-muted-foreground">Nothing is waiting on anyone.</p>}
+      {next.ledger.length === 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3 text-[13px] text-muted-foreground">
+          <span>Nothing is waiting on anyone.</span>
+          {actionsExtra && <span className="ml-auto">{actionsExtra}</span>}
+        </div>
+      )}
       <ul className="divide-y border-t">
         {next.ledger.map((item, idx) => {
           const mine = item.owner.kind === 'you';
           return (
             <li key={`${item.kind}-${idx}`} className={`px-4 py-3 ${mine ? 'bg-amber-50/60 dark:bg-amber-950/20' : ''}`}>
               <div className="flex items-start gap-3">
-                <OwnerTag owner={item.owner} />
+                {item.kind === 'done'
+                  ? <span className="inline-flex h-6 shrink-0 items-center rounded-md bg-emerald-50 px-2 text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">Done</span>
+                  : <OwnerTag owner={item.owner} />}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     {KIND_ICON[item.kind] ?? <CircleDot className="h-4 w-4 text-muted-foreground" />}
                     <p className="text-[14px] font-medium leading-tight">{item.title}</p>
                     {item.updated_at && <span className="ml-auto shrink-0 text-[11px] text-muted-foreground">{ago(item.updated_at)}</span>}
                   </div>
-                  {item.detail && <p className="mt-0.5 text-[13px] text-muted-foreground">{item.detail}</p>}
+                  {item.detail && (
+                    <p className="mt-0.5 text-[13px] text-muted-foreground">
+                      {/* Some lines carry a bare timestamp (e.g. when it was closed) — show it as a date. */}
+                      {/^\d{4}-\d{2}-\d{2}T/.test(item.detail) ? `On ${formatDateTime(item.detail)}` : item.detail}
+                    </p>
+                  )}
                   {item.percent != null && (
                     <div className="mt-1.5 h-1.5 w-48 overflow-hidden rounded-full bg-muted">
                       <div className="h-full rounded-full bg-emerald-500" style={{ width: `${item.percent}%` }} />
@@ -131,7 +160,7 @@ export function NextUp({ owner, repo, next, onChanged, extra }: {
                   )}
 
                   {/* actions */}
-                  {item.actions.length > 0 && (
+                  {(item.actions.length > 0 || (idx === 0 && actionsExtra)) && (
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
                       {item.actions.map((a) => {
                         const k = `${item.kind}:${a.key}`;
@@ -176,13 +205,14 @@ export function NextUp({ owner, repo, next, onChanged, extra }: {
                           <Button key={k} size="sm" variant={primary ? 'default' : 'outline'} className="h-7 px-2.5 text-xs"
                             disabled={busy === k || a.enabled === false} title={a.enabled === false ? 'The definition of done isn’t met yet' : undefined}
                             onClick={() => act(item, a)}>
-                            {busy === k && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}{a.label ?? a.key}
+                            {busy === k ? <Loader2 aria-hidden className="mr-1 h-3 w-3 animate-spin" /> : ACTION_ICON[a.key]}{a.label ?? a.key}
                           </Button>
                         );
                       })}
+                      {idx === 0 && actionsExtra}
                       {routing && item.actions.some((a) => a.key === 'route') && (
                         <div className="flex w-full items-center gap-1.5 pt-1">
-                          <select value={routeTo} onChange={(e) => setRouteTo(e.target.value)} className="h-7 rounded-md border bg-background px-2 text-xs">
+                          <select value={routeTo} onChange={(e) => setRouteTo(e.target.value)} aria-label="Agent to route to" className="h-7 rounded-md border bg-background px-2 text-xs">
                             <option value="">— choose an agent —</option>
                             {next.people.routable_agents.map((a) => <option key={a.username} value={a.username}>{a.display_name} · {a.role ?? 'agent'}</option>)}
                           </select>
