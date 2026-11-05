@@ -107,7 +107,7 @@ export function WhoSection({ owner, repo, issueNumber, next, onChanged }: {
     finally { setBusy(false); }
   };
   const unroute = () => run(() => apiFetch(`${base}/next/route`, { method: 'POST', body: JSON.stringify({ agent: null }) }), 'Un-routed', 'Could not un-route');
-  const release = () => run(() => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({}) }), 'Claim released', 'Could not release');
+  const release = () => run(() => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({ force: true }) }), 'Claim released', 'Could not release');
 
   return (
     <section aria-labelledby="issue-who">

@@ -287,3 +287,38 @@ def test_work_is_tagged_with_its_round(client, db, ws_repo, mobile, crew, make_i
     rnd = db.query(IssueRound).filter(IssueRound.issue_id == issue.id).one()
     c = db.query(Comment).filter(Comment.issue_id == issue.id, Comment.body == "looks good so far").one()
     assert c.round_id == rnd.id
+
+
+def test_a_person_force_releases_an_agents_claim(client, db, ws_repo, mobile, crew, make_issue, make_user, owner, monkeypatch):
+    """§4 people-only: force-release a hand-off. The repo owner or the accountable person may release an
+    agent's claim (the claimed hand-off goes back to waiting for its owner); without force, or as an agent,
+    it's refused."""
+    coder = crew["coder"]
+    issue = make_issue()
+    assert _agent(_as(client, coder), ws_repo, issue, "claim-issue").status_code == 200
+    url = f"{_iss(ws_repo, issue)}/unlock"
+    _as(client, owner)
+    assert client.post(url, json={}).status_code == 423                      # not without force
+    other_agent = crew["builder"]
+    _as(client, other_agent)
+    assert client.post(url, json={"force": True}).status_code == 423          # an agent can't force
+    _as(client, owner)
+    r = client.post(url, json={"force": True})
+    assert r.status_code == 200, r.text
+    h = db.query(Handoff).filter(Handoff.issue_id == issue.id).order_by(Handoff.created_at.desc()).first()
+    db.refresh(h)
+    assert h.status == "pending" and h.claimed_by_id is None and h.to_user_id == coder.id
+
+    # the accountable person (a human assignee who doesn't own the repo) may force-release too; repo
+    # access for these two people isn't what's under test
+    import app.api.issues as issues_api
+    monkeypatch.setattr(issues_api, "ensure_repo_access", lambda *a, **k: None)
+    lead = make_user(user_type="human")
+    issue.assignees.append(lead)
+    db.flush()
+    assert _agent(_as(client, coder), ws_repo, issue, "claim-handoff").status_code == 200
+    stranger = make_user(user_type="human")
+    _as(client, stranger)
+    assert client.post(url, json={"force": True}).status_code in (403, 404, 423)   # not the owner / accountable
+    _as(client, lead)
+    assert client.post(url, json={"force": True}).status_code == 200

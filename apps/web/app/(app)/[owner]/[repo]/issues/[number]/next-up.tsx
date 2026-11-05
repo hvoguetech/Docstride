@@ -88,7 +88,7 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
       case 'pick_up':
         return run(k, () => apiFetch(`${base}/lock`, { method: 'POST', body: JSON.stringify({}) }), 'You picked this up');
       case 'release':
-        return run(k, () => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({}) }), 'Claim released');
+        return run(k, () => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({ force: true }) }), 'Claim released');
       case 'nudge':
         return run(k, () => apiFetch(`${base}/next/nudge`, { method: 'POST' }), 'Asked the agent for a status update');
       case 'unblock':

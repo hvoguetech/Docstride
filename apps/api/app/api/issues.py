@@ -1251,7 +1251,7 @@ async def update_issue(
 
 class IssueLockRequest(BaseModel):
     reason: Optional[str] = None
-    force: bool = False  # owner may force-unlock a lock held by someone else
+    force: bool = False  # a person — the repo owner or the issue's accountable person — may release someone else's claim
 
 
 def _get_issue_or_404(owner: str, repo: str, number: int, db: Session, current_user: User):
@@ -1305,19 +1305,27 @@ async def unlock_issue(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Unlock an issue. The lock holder can unlock; the repo owner can force-unlock."""
+    """Unlock an issue. The lock holder can unlock. A person who is the repo owner or the issue's accountable
+    person can force-release someone else's claim (docs/agent-loop-plan.md §4: force-releasing a hand-off is
+    people-only); the claimed hand-off goes back to waiting for its owner."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
 
     if not issue.is_locked:
         return IssueResponse.from_orm(issue)
 
     is_holder = issue.locked_by_id == current_user.id
-    is_owner = repository.owner_id == current_user.id
-    if not is_holder and not (is_owner and data.force):
+    may_force = False
+    if data.force and not is_holder:
+        from ..core.actors import is_agent_account
+        from ..services.issue_next import accountable_person
+        if not is_agent_account(current_user):
+            person = accountable_person(db, issue, repository)
+            may_force = repository.owner_id == current_user.id or (person is not None and person.id == current_user.id)
+    if not is_holder and not may_force:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(
             status_code=status.HTTP_423_LOCKED,
-            detail=f"Issue is locked by {holder}. Only the holder can unlock (owner may force-unlock).",
+            detail=f"Issue is locked by {holder}. Only the holder can unlock (the owner or the accountable person may force-release).",
         )
 
     issue.is_locked = False
