@@ -15,6 +15,7 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..services import feedback
+from ..core.issue_lock import lock_issue
 
 router = APIRouter()
 
@@ -59,6 +60,7 @@ async def add_item(owner: str, repo: str, number: int, data: FeedbackIn, db: Ses
                    current_user: User = Depends(get_current_user_or_api_key)):
     """Give feedback on the issue — about a build, an acceptance criterion, a file and line, or in general."""
     _repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.add(db, issue, current_user, body=data.body, severity=data.severity, artifact_id=data.artifact_id,
                       ac=data.ac, file=data.file, line=data.line)
     db.commit()
@@ -71,6 +73,7 @@ async def address_item(owner: str, repo: str, number: int, item_id: str, data: A
                        db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     """Mark a feedback item addressed (with the commit / PR / build that did it) or won't fix (say why)."""
     _repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.address(db, issue, current_user, item_id, status=data.status, commit=data.commit, pr=data.pr,
                           artifact_id=data.artifact_id, note=data.note)
     db.commit()
@@ -82,6 +85,7 @@ async def address_item(owner: str, repo: str, number: int, item_id: str, data: A
 async def update_item(owner: str, repo: str, number: int, item_id: str, data: FeedbackPatch,
                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     _repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.update(db, issue, current_user, item_id, severity=data.severity, status=data.status, note=data.note)
     db.commit()
     db.refresh(it)

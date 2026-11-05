@@ -18,6 +18,7 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..services import builds, rounds
+from ..core.issue_lock import lock_issue
 
 router = APIRouter()
 
@@ -45,6 +46,7 @@ async def record_build(owner: str, repo: str, number: int, data: BuildIn, db: Se
     """Register a build or report for the issue's open round with where it came from. A newer build of the
     same kind supersedes the previous one."""
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     a = builds.record(db, issue, repository, current_user, kind=data.kind, url=data.url, artifact_id=data.artifact_id,
                       commit=data.commit, pr=data.pr, build_number=data.build_number, label=data.label,
                       sha256=data.sha256, run_id=data.run_id)

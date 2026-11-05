@@ -14,6 +14,7 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..services import agent_journal as journal
+from ..core.issue_lock import lock_issue
 
 router = APIRouter()
 
@@ -76,6 +77,7 @@ async def get_plan(owner: str, repo: str, number: int, db: Session = Depends(get
 async def put_plan(owner: str, repo: str, number: int, data: PlanIn, db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user_or_api_key)):
     _repo, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     return journal.set_plan(db, issue, [s.normalized() for s in data.steps], current_user, data.expected_version)
 
 
@@ -83,6 +85,7 @@ async def put_plan(owner: str, repo: str, number: int, data: PlanIn, db: Session
 async def patch_step(owner: str, repo: str, number: int, step: str, data: StepPatch,
                      db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     _repo, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     return journal.update_step(db, issue, step, data.model_dump(exclude_unset=True), current_user)
 
 
@@ -150,6 +153,7 @@ async def get_feedback(owner: str, repo: str, number: int, peek: bool = Query(Fa
 async def mark_addressed(owner: str, repo: str, number: int, comment_id: str, data: AddressedIn = AddressedIn(),
                          db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     _repo, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     return journal.mark_addressed(db, issue, comment_id, current_user, data.note)
 
 
@@ -176,6 +180,7 @@ async def ask_question(owner: str, repo: str, number: int, data: QuestionIn, db:
 async def resolve_question(owner: str, repo: str, number: int, question_id: str, data: ResolveIn = ResolveIn(),
                            db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     _repo, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     return journal.resolve_question(db, issue, current_user, question_id=question_id, answer_id=data.answer_id)
 
 
@@ -183,6 +188,7 @@ async def resolve_question(owner: str, repo: str, number: int, question_id: str,
 async def follow_up(owner: str, repo: str, number: int, question_id: str, data: FollowUpIn,
                     db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     _repo, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     return journal.follow_up_question(db, issue, current_user, question_id=question_id, text=data.text)
 
 
@@ -190,6 +196,7 @@ async def follow_up(owner: str, repo: str, number: int, question_id: str, data: 
 async def answer_question(owner: str, repo: str, number: int, question_id: str, data: AnswerIn,
                           db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     out = journal.answer_question(db, issue, current_user, question_id=question_id, choice=data.choice, text=data.text)
     await _status_event(issue, out.pop("old_status"), out["status"], current_user, repository)
     return out

@@ -32,6 +32,7 @@ from ..models.reference import issue_document_table
 from ..rbac.enforcer import check_permission, get_user_roles
 from ..services import issue_graph, activity_log
 from ..core.actors import acts_as_agent
+from ..core.issue_lock import lock_issue
 
 logger = logging.getLogger(__name__)
 
@@ -682,14 +683,16 @@ async def _claim_core(owner: str, repo: str, issue_number: int, data: ClaimIssue
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     # Row-lock the issue for the duration of the claim so concurrent claims SERIALIZE (atlas #347):
-    # a second claimant blocks on SELECT ... FOR UPDATE until the first commits, then reads the
-    # now-held lock below and is rejected — exactly one of two racing claims wins.
+    # a second claimant waits until the first commits, then reads the now-held lock below and is
+    # rejected — exactly one of two racing claims wins. The wait runs off the event loop
+    # (core/issue_lock.py) so it can't stall the worker the first claimant needs to finish.
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == issue_number,
-    ).with_for_update().first()
+    ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
 
     # Issue lock: cannot claim an issue another user/agent is actively working.
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
@@ -927,6 +930,7 @@ async def report_blocker(
     ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue #{issue.number} is claimed by {holder}")
@@ -992,6 +996,7 @@ async def mark_dev_done(
     ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
 
     # Only the lock holder may hand off (an unlocked issue is fine). Guards against one
     # agent marking another's in-flight work done.
@@ -1099,10 +1104,10 @@ async def hand_off(
     is the review hand-off — the same as mark_dev_done (open questions from people block it)."""
     from ..services import rounds as _rounds
     repository = get_repository_or_404(owner, repo, db, current_user)
-    issue = (db.query(Issue).filter(Issue.repository_id == repository.id, Issue.number == issue_number)
-             .with_for_update().first())
+    issue = db.query(Issue).filter(Issue.repository_id == repository.id, Issue.number == issue_number).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
@@ -1637,9 +1642,10 @@ async def release_claim(
     repository = _verify_repo_access(owner, repo, db, current_user)
     issue = (db.query(Issue)
              .filter(Issue.repository_id == repository.id, Issue.number == data.issue_number)
-             .with_for_update().first())
+             .first())
     if issue is None:
         raise HTTPException(status_code=404, detail=f"Issue #{data.issue_number} not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     if not issue.is_locked:
         return {"issue_number": issue.number, "released": False, "status": issue.status}
     if issue.locked_by_id != current_user.id:

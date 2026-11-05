@@ -17,6 +17,7 @@ from ..models.release import Release
 from ..models.repository import Repository
 from ..services import issue_graph, activity_log
 from ..core.actors import acts_as_agent
+from ..core.issue_lock import lock_issue
 
 router = APIRouter()
 
@@ -658,6 +659,7 @@ async def report_blocker(
 
     # Mark the resolved issue blocked (Postgres board status).
     if issue is not None:
+        issue = await lock_issue(db, issue)   # one change at a time on this issue
         issue.status = "blocked"
 
     # Full rework reversal when this maps to a spec-linked issue in flight.
@@ -888,6 +890,8 @@ async def update_bead(
     if status in _BEAD_CLOSE_STATUSES:
         repository = _get_repository_or_404(owner, repo, db, current_user)
         _before = issue_graph.resolve_issue(db, repository.id, bead_id)
+        if _before is not None:
+            _before = await lock_issue(db, _before)   # one change at a time on this issue
         _old_state = str(_before.state.value) if _before is not None and _before.state is not None else None
         # Raises 409 (before any Dolt write) if the AC-at-close gate blocks.
         _gate_and_close_bead(
@@ -930,6 +934,7 @@ async def update_bead(
     pg_issue = issue_graph.resolve_issue(db, repository.id, bead_id)
     if pg_issue is None:
         raise HTTPException(404, f"Issue {bead_id} not found")
+    pg_issue = await lock_issue(db, pg_issue)   # one change at a time on this issue
 
     applied = {}
     old_status = pg_issue.status
@@ -987,6 +992,8 @@ async def close_bead(
     """
     repository = _get_repository_or_404(owner, repo, db, current_user)
     before = issue_graph.resolve_issue(db, repository.id, bead_id)
+    if before is not None:
+        before = await lock_issue(db, before)   # one change at a time on this issue
     old_state = str(before.state.value) if before is not None and before.state is not None else None
     result = _gate_and_close_bead(
         db, repository, bead_id, actor=current_user.username, reason=reason, user=current_user

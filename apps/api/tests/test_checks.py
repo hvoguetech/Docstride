@@ -206,3 +206,58 @@ def test_check_validation_and_events(client, db, ws_repo, mobile, crew, spec_iss
     listed = client.get(f"{_iss(ws_repo, issue)}/checks").json()["checks"]
     assert [c["kind"] for c in listed] == ["lint"]
     assert "check_recorded" in {e.event_type for e in db.query(EventOutbox).all()}
+
+
+# ── failures that arrive after the round moved on (concurrency) ────────────────
+# Two failing checks from one test run land at the same moment. The issue lock runs them one after the
+# other, so the second one finds the next round already open; it's kept, but mustn't open yet another round.
+
+def _rounds(db, issue):
+    return [(r.number, r.outcome) for r in
+            db.query(IssueRound).filter(IssueRound.issue_id == issue.id).order_by(IssueRound.number).all()]
+
+
+def test_a_late_failure_doesnt_open_another_round(client, db, support_ws, ws_repo, mobile, crew, make_issue, owner):
+    client.patch(f"/api/v1/workspaces/{support_ws.slug}/tracks/settings", json={"round_check_in_after": 0})
+    issue = make_issue()
+    _to_device_test(client, ws_repo, issue, crew)
+    assert _check(client, ws_repo, issue, kind="device_test", status="fail", summary="crash 1").json()["opened_round"] == 2
+    r = _check(client, ws_repo, issue, kind="device_test", status="fail", summary="crash 2")   # same run, a moment later
+    assert r.status_code == 201, r.text
+    assert "opened_round" not in r.json() and r.json()["check"]["round"] == 2
+    assert _rounds(db, issue) == [(1, "check_failed"), (2, None)]
+    # round 2 then reaches its device test: a failure there goes round again as usual
+    _to_device_test(client, ws_repo, issue, crew)
+    assert _check(client, ws_repo, issue, kind="device_test", status="fail").json()["opened_round"] == 3
+
+
+def test_a_check_on_an_earlier_build_stays_with_its_round(client, db, ws_repo, mobile, crew, make_issue, owner):
+    issue = make_issue()
+    client.set_user(crew["coder"])
+    assert _agent(client, ws_repo, issue, "claim-issue").status_code == 200
+    assert _agent(client, ws_repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
+    client.set_user(crew["builder"])
+    assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    b = client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "preview_url", "url": "https://r1.preview.demo.app/"})
+    assert b.status_code == 201, b.text
+    assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
+    client.set_user(crew["tester"])
+    assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert _check(client, ws_repo, issue, kind="device_test", status="fail").json()["opened_round"] == 2
+    r = _check(client, ws_repo, issue, kind="device_test", status="fail", artifact_id=b.json()["id"], summary="also on login")
+    assert r.status_code == 201, r.text
+    assert "opened_round" not in r.json() and r.json()["check"]["round"] == 1 and r.json()["check"]["phase"] == "device_test"
+    assert _rounds(db, issue) == [(1, "check_failed"), (2, None)]
+
+
+def test_a_second_failure_at_the_limit_asks_once(client, db, support_ws, ws_repo, mobile, crew, make_issue, owner):
+    from app.models.round import Handoff
+    client.patch(f"/api/v1/workspaces/{support_ws.slug}/tracks/settings", json={"round_check_in_after": 1})
+    issue = make_issue()
+    _to_device_test(client, ws_repo, issue, crew)
+    assert _check(client, ws_repo, issue, kind="device_test", status="fail").json()["check_in"] is True
+    r = _check(client, ws_repo, issue, kind="device_test", status="fail", summary="again")
+    assert r.status_code == 201 and "check_in" not in r.json(), r.text
+    asks = [h for h in db.query(Handoff).filter(Handoff.issue_id == issue.id).all() if (h.result or {}).get("check_in")]
+    assert len(asks) == 1 and asks[0].status == "pending"
+    assert _rounds(db, issue) == [(1, None)]

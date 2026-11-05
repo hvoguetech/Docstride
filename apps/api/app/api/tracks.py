@@ -24,6 +24,7 @@ from ..models.user import User
 from ..models.workspace import Workspace
 from ..rbac.enforcer import get_user_roles
 from ..services import phases as svc
+from ..core.issue_lock import lock_issue, lock_workspace_tracks
 
 ws_tracks_router = APIRouter()
 repo_track_router = APIRouter()
@@ -141,6 +142,7 @@ async def update_round_settings(slug: str, data: RoundSettingsIn, db: Session = 
 async def create_track(slug: str, data: TrackIn, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> Any:
     ws = _manager_ws(slug, db, current_user)
+    await lock_workspace_tracks(db, ws)   # one change at a time to this workspace's tracks
     parent = _track(ws, data.parent_track_id, db) if data.parent_track_id else None
     t = svc.create_track(db, ws.id, key=data.key, label=data.label, phases=data.phases,
                          is_default=data.is_default, sort=data.sort, parent=parent)
@@ -152,6 +154,7 @@ async def create_track(slug: str, data: TrackIn, db: Session = Depends(get_db),
 async def update_track(slug: str, track_id: uuid.UUID, data: TrackPatch, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> Any:
     ws = _manager_ws(slug, db, current_user)
+    await lock_workspace_tracks(db, ws)   # one change at a time to this workspace's tracks
     t = svc.update_track(db, _track(ws, track_id, db), label=data.label, is_default=data.is_default, sort=data.sort)
     if "parent_track_id" in data.model_fields_set:
         svc.set_parent(db, t, _track(ws, data.parent_track_id, db) if data.parent_track_id else None)
@@ -164,6 +167,7 @@ async def set_track_phases(slug: str, track_id: uuid.UUID, data: PhasesIn, db: S
                            current_user: User = Depends(get_current_user)) -> Any:
     """Replace the track's phase list. Rounds already open keep the phases they started with (step 2)."""
     ws = _manager_ws(slug, db, current_user)
+    await lock_workspace_tracks(db, ws)   # one change at a time to this workspace's tracks
     t = svc.set_track_phases(db, _track(ws, track_id, db), data.phases)
     db.commit()
     return svc.track_dict(t)
@@ -175,6 +179,7 @@ async def delete_track(slug: str, track_id: uuid.UUID, db: Session = Depends(get
     """Delete a track. Projects and issues on it fall back to their defaults; tracks that extended it keep
     their phases as their own."""
     ws = _manager_ws(slug, db, current_user)
+    await lock_workspace_tracks(db, ws)   # one change at a time to this workspace's tracks
     svc.delete_track(db, _track(ws, track_id, db))
     db.commit()
 
@@ -239,6 +244,7 @@ async def set_issue_track(owner: str, repo: str, number: int, data: TrackRefIn, 
                           current_user: User = Depends(get_current_user)) -> Any:
     """Move the issue to a track (people only); null = follow the project's default again."""
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     svc.set_issue_track(db, issue, repository, current_user, data.track_id)
     return await get_issue_phases(owner, repo, number, db, current_user)
 
@@ -248,5 +254,6 @@ async def set_issue_phases(owner: str, repo: str, number: int, data: IssuePhases
                            db: Session = Depends(get_db), current_user: User = Depends(get_current_user)) -> Any:
     """Customise this issue's phases (people only); null = back to the track's phases."""
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     svc.set_issue_phases(db, issue, repository, current_user, data.phases)
     return await get_issue_phases(owner, repo, number, db, current_user)

@@ -46,6 +46,7 @@ from ..schemas.issue import (
 )
 from ..schemas.gate import CheckTransitionRequest, CheckTransitionResponse
 from ..core.actors import acts_as_agent
+from ..core.issue_lock import lock_issue as lock_issue_row, lock_key
 
 router = APIRouter()
 
@@ -608,6 +609,9 @@ async def set_issue_parent(
     edge is replaced. Rejects self-parent and cycles (400). Reparenting is a manage-work
     action (consistent with create_task setting a parent at creation)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    # One reparent at a time in a project: two at once could each pass the cycle check (A under B, B under
+    # A) or both add a parent to the same issue.
+    await lock_key(db, f"issue_tree:{repository.id}", "the issue tree")
 
     child = db.query(Issue).filter(
         Issue.repository_id == repository.id,
@@ -974,6 +978,9 @@ async def update_issue(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Issue not found"
         )
+    # Edits to one issue run one at a time, so the expected_version check below and the version bump
+    # are atomic: of two edits sent from the same version, the second gets 409 instead of overwriting.
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     # Lock enforcement: only the lock holder may modify a locked issue.
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
@@ -1276,6 +1283,7 @@ async def lock_issue(
 ):
     """Lock an issue to the current user, signalling active work."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
@@ -1309,6 +1317,7 @@ async def unlock_issue(
     person can force-release someone else's claim (docs/agent-loop-plan.md §4: force-releasing a hand-off is
     people-only); the claimed hand-off goes back to waiting for its owner."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     if not issue.is_locked:
         return IssueResponse.from_orm(issue)
@@ -1718,7 +1727,11 @@ async def record_issue_view(
     if row:
         row.last_viewed_at = now
     else:
-        db.add(IssueView(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now))
+        # Two tabs opening the issue at once both find no row: the second insert updates it, not a 500.
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        db.execute(pg_insert(IssueView.__table__)
+                   .values(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now)
+                   .on_conflict_do_update(index_elements=["user_id", "issue_id"], set_={"last_viewed_at": now}))
     db.commit()
     return {
         # Always UTC: the DB hands timestamps back in the session's zone, so the two would differ.

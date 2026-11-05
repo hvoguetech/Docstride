@@ -93,7 +93,7 @@ def check_dict(db: Session, c: Check) -> dict:
 def record(db: Session, issue, repository, actor, *, kind: str, status: str, summary: Optional[str] = None,
            artifact_id: Optional[str] = None, commit: Optional[str] = None, report_artifact_id: Optional[str] = None,
            ac: Optional[str] = None, run_id: Optional[str] = None) -> tuple[Check, dict]:
-    """Store a check; update the AC it verifies; a failure in an open round goes round again. The caller
+    """Store a check; update the AC it verifies; a failure the open round is waiting for goes round again. The caller
     commits, sets nothing else, and emits events (``rounds.flush_events``)."""
     from . import activity_log, rounds
     kind = (kind or "").strip().lower()
@@ -106,12 +106,25 @@ def record(db: Session, issue, repository, actor, *, kind: str, status: str, sum
     crit = _find_ac(db, issue, ac) if ac else None
     rnd = rounds.current_round(db, issue)
     phase_key = None
-    if rnd is not None:
+    # Does a failure here send the open round round again? Only when the round is waiting for this check: the
+    # caller holds the round's claimed hand-off, or the hand-off is at the phase that runs this kind of check.
+    # A failure that lands after the round has moved on — the second failure of one test run, posted at the
+    # same moment as the first that already opened the next round, or one while a person is being asked — is
+    # kept but doesn't open yet another round.
+    goes_round = False
+    built = _build_round(db, issue, target)
+    if built is not None and (rnd is None or built.id != rnd.id):
+        rnd = built            # a check on an earlier round's build belongs to that round, and is only kept
+        phase_key = next((p["key"] for p in (rnd.phases or []) if (p.get("produces") or {}).get("check") == kind), None)
+    elif rnd is not None:
         h = rounds.open_handoff(db, rnd)
+        producer = next((p["key"] for p in rnd.phases if (p.get("produces") or {}).get("check") == kind), None)
         if h is not None and h.status == "claimed" and h.claimed_by_id == actor.id:
-            phase_key = h.phase_key
+            phase_key, goes_round = h.phase_key, True
         else:
-            phase_key = next((p["key"] for p in rnd.phases if (p.get("produces") or {}).get("check") == kind), None)
+            phase_key = producer
+            goes_round = (h is not None and producer is not None and h.phase_key == producer
+                          and not (h.result or {}).get("check_in"))
     c = Check(issue_id=issue.id, round_id=rnd.id if rnd is not None else None, phase_key=phase_key, kind=kind,
               target=target, run_by_id=actor.id, run_id=_uuid(run_id), status=status,
               summary=(summary or "").strip()[:4000] or None, report_artifact_id=_uuid(report_artifact_id),
@@ -137,13 +150,26 @@ def record(db: Session, issue, repository, actor, *, kind: str, status: str, sum
                               + (f" on {on}" if on else "") + (f" — {c.summary}" if c.summary else ""))
     rounds._queue(db, "check_recorded", check_id=c.id)
     outcome: dict = {}
-    if status == "fail" and rnd is not None:
+    if status == "fail" and goes_round:
         goal = f"{kind_label(kind).capitalize()} failed" + (f" on {on}" if on else "") + (f": {c.summary}" if c.summary else "")
         outcome = rounds.on_check_failed(db, issue, repository, actor, c, goal)
         if outcome:
             issue.is_locked, issue.locked_by_id, issue.locked_at, issue.lock_reason = False, None, None, None
             issue.status = "waiting" if outcome.get("check_in") else "in_progress"
     return c, outcome
+
+
+def _build_round(db: Session, issue, target: Optional[dict]):
+    """The round of the build a check names (``target.artifact_id``), if it's one of this issue's builds."""
+    from ..models.artifact import Artifact
+    from ..models.round import IssueRound
+    aid = (target or {}).get("artifact_id")
+    if not aid:
+        return None
+    a = db.get(Artifact, uuid.UUID(aid))
+    if a is None or a.owner_type != "issue" or a.owner_id != issue.id or not a.round_id:
+        return None
+    return db.get(IssueRound, a.round_id)
 
 
 def list_for(db: Session, issue, round_number: Optional[int] = None) -> list[dict]:

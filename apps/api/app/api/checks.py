@@ -14,6 +14,7 @@ from ..core.database import get_db
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..services import checks, issue_next, rounds
+from ..core.issue_lock import lock_issue
 
 router = APIRouter()
 
@@ -40,6 +41,7 @@ async def record_check(owner: str, repo: str, number: int, data: CheckIn, db: Se
     """Record a check. A pass verifying an AC marks it met; a fail marks it not met — and in an open round
     sends the work round again (or, past the workspace's round limit, asks the accountable person)."""
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     old = issue.status
     c, outcome = checks.record(db, issue, repository, current_user, kind=data.kind, status=data.status,
                                summary=data.summary, artifact_id=data.artifact_id, commit=data.commit,
@@ -65,6 +67,7 @@ async def continue_round(owner: str, repo: str, number: int, db: Session = Depen
                          current_user: User = Depends(get_current_user)):
     """After a check-in: start the next round with the failure as its goal (people only)."""
     repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     old = issue.status
     rounds.continue_round(db, issue, repository, current_user)
     issue.status = "in_progress"

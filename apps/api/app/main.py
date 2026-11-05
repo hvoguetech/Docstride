@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import DataError, SQLAlchemyError
+from sqlalchemy.orm.exc import StaleDataError
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,15 @@ async def _data_error_handler(request: Request, exc: DataError):
 
 @app.exception_handler(SQLAlchemyError)
 async def _sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
+    # Two changes to the same thing at once: the loser gets a 409 it can retry, not a 500.
+    code = getattr(getattr(exc, "orig", None), "pgcode", None)
+    if code in ("55P03", "40P01", "40001") or isinstance(exc, StaleDataError):
+        # lock wait timed out / deadlock / serialization failure / the row changed or went under us
+        logger.warning("Concurrent change (%s) on %s %s", code or type(exc).__name__, request.method, request.url.path)
+        return JSONResponse(status_code=409, content={"detail": "Someone else is changing this right now — try again in a moment"})
+    if code == "23505":
+        logger.warning("Duplicate (unique violation) on %s %s: %s", request.method, request.url.path, exc.orig)
+        return JSONResponse(status_code=409, content={"detail": "That already exists — someone may have just added it. Refresh and try again."})
     logger.exception("Unhandled database error")
     return JSONResponse(status_code=500, content={"detail": "Database error"})
 
