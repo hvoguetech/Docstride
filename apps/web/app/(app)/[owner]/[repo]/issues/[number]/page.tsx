@@ -28,7 +28,7 @@ import { FeedbackCard } from './feedback-card';
 import { SplitDialog } from './split-dialog';
 import { FlowCard, WhoSection, SpecReadiness, TrackChip, useIssueNext, handoffTargets } from './issue-flow';
 import { CustomizePhasesDialog } from './customize-phases-dialog';
-import type { TrackRef } from '@/lib/phases';
+import { trackName, type TrackRef } from '@/lib/phases';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import { SideAction, SideHeading, SideSection } from './side-section';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
@@ -1228,7 +1228,7 @@ export default function IssuePage() {
               <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                 {statusPill}
                 <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
-                {flow?.phases?.track && <TrackChip label={flow.phases.track.label} />}
+                {flow?.phases?.track && <TrackChip label={flow.phases.track.label} parent={flow.phases.track.parent?.label} />}
                 <span>
                   <strong className="font-semibold text-foreground">{issue.author.username}</strong>
                   {issue.authorIsAgent && <Bot role="img" aria-label="(agent)" className="ml-0.5 inline h-3.5 w-3.5 align-[-2px] text-indigo-600 dark:text-indigo-400" />}
@@ -1572,7 +1572,7 @@ export default function IssuePage() {
                   <DropdownMenu>
                     <DropdownMenuTrigger className={propValue}>
                       {srName('Track')}
-                      {flow.phases.track ? <TrackChip label={flow.phases.track.label} /> : <span className="text-muted-foreground">None</span>}
+                      {flow.phases.track ? <TrackChip label={flow.phases.track.label} parent={flow.phases.track.parent?.label} /> : <span className="text-muted-foreground">None</span>}
                       {!trackInfo.issue_track_id && <span className="text-[12px] text-muted-foreground">project default</span>}
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
@@ -1583,7 +1583,7 @@ export default function IssuePage() {
                       <DropdownMenuSeparator />
                       {trackInfo.tracks.map((t) => (
                         <DropdownMenuItem key={t.id} className="cursor-pointer" role="menuitemradio" aria-checked={trackInfo.issue_track_id === t.id} onClick={() => setIssueTrack(t.id)}>
-                          <span className="flex-1">{t.label}</span>
+                          <span className="flex-1">{trackName(t)}</span>
                           {trackInfo.issue_track_id === t.id && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
                         </DropdownMenuItem>
                       ))}

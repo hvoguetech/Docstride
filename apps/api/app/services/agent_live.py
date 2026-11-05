@@ -42,7 +42,7 @@ def live(db: Session, repo_ids: list, me) -> dict:
     now = datetime.now(timezone.utc)
     if not repo_ids:
         return {"agents": [], "waiting_on_you": [], "waiting_on_others": 0, "ready_for_review": [],
-                "shipped": [], "summary": {}}
+                "shipped": [], "by_track": [], "summary": {}}
     repos = {rid: (owner, name) for rid, owner, name in
              db.query(Repository.id, User.username, Repository.name)
              .join(User, User.id == Repository.owner_id).filter(Repository.id.in_(repo_ids)).all()}
@@ -129,10 +129,14 @@ def live(db: Session, repo_ids: list, me) -> dict:
                         "issue": _issue_ref(iss, repos), "stale": stale["stale"],
                         "stale_inputs": [s["label"] for s in stale["stale_inputs"]]})
 
+    # ── by track: a child track's issues count under its parent too (agent-loop §2.3) ──
+    from .track_rollup import rollup
+    by_track = rollup(db, repo_ids)
+
     count = lambda st: sum(1 for a in agents if a["state"] == st)   # noqa: E731
     return {
         "agents": agents, "waiting_on_you": waiting, "waiting_on_others": others,
-        "ready_for_review": review, "shipped": shipped,
+        "ready_for_review": review, "shipped": shipped, "by_track": by_track,
         "summary": {"agents": len(agents), "working": count("working"), "waiting": count("waiting_on_people"),
                     "stuck": count("stuck"), "blocked": count("blocked"), "questions_for_you": len(waiting),
                     "ready_for_review": len(review), "shipped_today": len(shipped)},

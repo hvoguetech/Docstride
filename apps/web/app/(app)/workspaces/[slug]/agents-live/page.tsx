@@ -4,6 +4,7 @@
  * Agents live (docs/agent-readiness-plan.md, M6) — the one screen to watch every agent in the
  * workspace: what needs you first (questions agents asked you — answer inline), then each agent and
  * what it's on, work handed off for review, and what shipped in the last day. Refreshes every 15 s.
+ * By track (docs/agent-loop-plan.md §2.3): open issues per track, a child track's counted under its parent.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -11,7 +12,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { AlertTriangle, Bot, CheckCircle2, CircleDot, GitPullRequest, HelpCircle, KeyRound, Loader2, Pause, Radio } from 'lucide-react';
+import { AlertTriangle, Bot, CheckCircle2, CircleDot, CornerDownRight, GitPullRequest, HelpCircle, KeyRound, Loader2, Pause, Radio, Route } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface IssueRef { owner: string | null; repo: string | null; number: number; title: string }
@@ -38,7 +39,11 @@ interface Live {
   ready_for_review: (IssueRef & { updated_at: string | null; prs: { number: number; url: string; state: string }[] })[];
   shipped: { kind: string; ref: string | null; url: string | null; by: { username: string } | null; at: string | null; issue: IssueRef; stale: boolean; stale_inputs: string[] }[];
   summary: Record<string, number>;
+  /** Open issues per track; a parent's counts include the tracks that extend it. */
+  by_track?: TrackRow[];
 }
+interface TrackCounts { open: number; in_round: number; waiting_on_people: number; open_blockers: number }
+interface TrackRow extends TrackCounts { track: { id: string; label: string }; children: (TrackCounts & { track: { id: string; label: string } })[] }
 
 const STATE: Record<Agent['state'], { label: string; tone: string; icon: JSX.Element }> = {
   waiting_on_people: { label: 'Waiting on you', tone: 'text-amber-800 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300', icon: <HelpCircle className="h-3 w-3" /> },
@@ -233,6 +238,51 @@ export default function AgentsLivePage() {
           )}
         </section>
       </div>
+
+      {/* By track — children counted under their parent */}
+      {(live.by_track?.length ?? 0) > 0 && (
+        <section aria-labelledby="by-track" className="space-y-2">
+          <h2 id="by-track" className="flex items-center gap-1.5 text-sm font-semibold">
+            <Route aria-hidden className="h-4 w-4 text-sky-600" /> By track
+            <span className="font-normal text-foreground/70">· open issues; a track’s count includes the tracks that extend it</span>
+          </h2>
+          <div className="overflow-x-auto rounded-lg border bg-card">
+            <table className="w-full text-[13px] tabular-nums">
+              <thead>
+                <tr className="border-b text-[11px] uppercase tracking-wide text-muted-foreground">
+                  <th scope="col" className="px-3 py-2 text-left font-semibold">Track</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold">Open</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold">In a round</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold">Waiting on people</th>
+                  <th scope="col" className="px-3 py-2 text-right font-semibold">Open blockers</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {live.by_track!.flatMap((r) => [
+                  <tr key={r.track.id}>
+                    <th scope="row" className="px-3 py-2 text-left font-semibold">{r.track.label}</th>
+                    <td className="px-3 py-2 text-right">{r.open}</td>
+                    <td className="px-3 py-2 text-right">{r.in_round}</td>
+                    <td className="px-3 py-2 text-right">{r.waiting_on_people}</td>
+                    <td className={`px-3 py-2 text-right ${r.open_blockers ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{r.open_blockers}</td>
+                  </tr>,
+                  ...r.children.map((c) => (
+                    <tr key={c.track.id} className="text-muted-foreground">
+                      <th scope="row" className="px-3 py-2 pl-6 text-left font-normal text-foreground/85">
+                        <span className="inline-flex items-center gap-1.5"><CornerDownRight aria-hidden className="h-3.5 w-3.5" />{c.track.label}<span className="sr-only"> (extends {r.track.label})</span></span>
+                      </th>
+                      <td className="px-3 py-2 text-right">{c.open}</td>
+                      <td className="px-3 py-2 text-right">{c.in_round}</td>
+                      <td className="px-3 py-2 text-right">{c.waiting_on_people}</td>
+                      <td className={`px-3 py-2 text-right ${c.open_blockers ? 'font-semibold text-red-700 dark:text-red-400' : ''}`}>{c.open_blockers}</td>
+                    </tr>
+                  )),
+                ])}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -16,10 +16,10 @@ import type { Phase } from '@/lib/phases';
 import { ago, type NextView, type RoundStep, type RoundSummary, type RoundView, type RoundWho } from './types';
 
 /** A track name as a small chip (under the title, in Properties, in the flow card). */
-export function TrackChip({ label }: { label: string }) {
+export function TrackChip({ label, parent }: { label: string; /** The track it extends: "Mobile › iOS". */ parent?: string | null }) {
   return (
     <span className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-sky-300 bg-sky-50 px-2 text-[12px] font-semibold text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300">
-      <Route aria-hidden className="h-3 w-3" /> {label}
+      <Route aria-hidden className="h-3 w-3" /> {parent && <span className="font-medium">{parent} ›</span>}{label}
     </span>
   );
 }
@@ -123,7 +123,7 @@ export function RoundHeader({ next, onCustomize }: { next: NextView; onCustomize
   const phases = next.phases;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2 text-[13px]">
-      {phases?.track && <TrackChip label={phases.track.label} />}
+      {phases?.track && <TrackChip label={phases.track.label} parent={phases.track.parent?.label} />}
       {round ? (
         <>
           <span className="font-semibold">Round {round.number}</span>

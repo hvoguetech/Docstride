@@ -54,9 +54,10 @@ def build(db: Session, workspace, since: Optional[datetime] = None) -> Optional[
             waiting += 1
     if not (changes or outputs or drafts or waiting):
         return None
+    from .track_rollup import rollup   # open issues by track, children under their parent (agent-loop §2.3)
     return {"workspace": workspace.slug, "since": since.isoformat(), "issue_changes": changes,
             "outputs": len(outputs), "stale_outputs": stale_outputs, "pending_drafts": len(drafts),
-            "questions_waiting": waiting, "undone": undone}
+            "questions_waiting": waiting, "undone": undone, "by_track": rollup(db, repo_ids)}
 
 
 def render(d: dict) -> str:
@@ -70,6 +71,10 @@ def render(d: dict) -> str:
         lines.append(f"• {d['pending_drafts']} agent draft{'s' if d['pending_drafts'] != 1 else ''} waiting for review")
     if d["questions_waiting"]:
         lines.append(f"• {d['questions_waiting']} question{'s' if d['questions_waiting'] != 1 else ''} from agents waiting on people")
+    from .track_rollup import digest_line
+    by_track = digest_line(d.get("by_track") or [])
+    if by_track:
+        lines.append(f"• {by_track}")
     lines.append("Review: Agent changes in the workspace sidebar.")
     return "\n".join(lines)
 

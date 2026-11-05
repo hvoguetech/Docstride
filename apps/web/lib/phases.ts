@@ -15,8 +15,21 @@ export interface Phase {
   auto?: { command: string };
 }
 
-export interface TrackRef { id: string; key: string; label: string }
-export interface Track extends TrackRef { is_default: boolean; sort: number; parent_track_id: string | null; phases: Phase[] }
+/** A track; `parent` is the track it extends (docs/agent-loop-plan.md §2.3 — one level). */
+export interface TrackRef { id: string; key: string; label: string; parent?: { id: string; key: string; label: string } | null }
+export type PhaseSource = 'own' | 'inherited' | 'changed' | 'added';
+export interface Track extends TrackRef {
+  is_default: boolean; sort: number; parent_track_id: string | null; phases: Phase[];
+  /** Per phase: its own (no parent), or inherited from / changed from / added to the parent's. */
+  phase_sources?: PhaseSource[];
+  /** The parent's phases this track removed. */
+  removed_phases?: { key: string; label: string }[];
+  /** Tracks that extend this one. */
+  children?: { id: string; key: string; label: string }[];
+}
+
+/** "Mobile › iOS" for a track that extends another. */
+export const trackName = (t: TrackRef) => (t.parent ? `${t.parent.label} › ${t.label}` : t.label);
 
 export interface PhaseSuggestions { artifact: string[]; check: string[]; owner_kinds: string[] }
 

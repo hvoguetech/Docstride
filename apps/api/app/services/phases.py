@@ -16,6 +16,12 @@ A phase is ``{"key", "label", "owner", "produces"?, "requires"?, "auto"?}``:
 
 People change tracks and phases; agents may not (``require_human``), except a lead agent setting them on
 subtasks it creates (``agent_journal.create_subtasks``). Every change is an issue event.
+
+Hierarchy (§2.3, phase 2): a track may extend one parent — one level. The child starts with the parent's
+phases and stores only what differs: a phase it changed (same key), a phase it added (placed after a given
+phase), a parent phase it removed. Its phases are the parent's, flattened with those differences; an edit to
+the parent flows into it except where it differs. Phases the child inherits keep the parent's order. Setting
+or clearing a parent, or deleting a parent, never changes a track's phases.
 """
 from __future__ import annotations
 
@@ -23,7 +29,7 @@ import re
 from typing import Optional
 
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from ..core.actors import require_human
 from ..models.track import PhaseTemplate, Track
@@ -137,19 +143,72 @@ def _track_key(raw) -> str:
 
 # ── reads ──────────────────────────────────────────────────────────────────────
 
+def _layers(track: Track, depth: int = 0) -> tuple[list[dict], list[str], list[dict]]:
+    """A track's phases flattened over its parent, where each came from (own / inherited / changed / added),
+    and the parent's phases it removed ([{key, label}])."""
+    own = list(track.phases)
+    parent = track.parent if track.parent_track_id else None
+    if parent is None or depth > 0:
+        return [p.as_dict() for p in own], ["own"] * len(own), []
+    base = _layers(parent, depth + 1)[0]
+    base_keys = [b["key"] for b in base]
+    removed = set(track.removed_phase_keys or [])
+    changed = {p.key: p for p in own if p.key in base_keys and p.key not in removed}
+    added = [p for p in own if p.key not in changed]
+    phases, sources = [], []
+    for b in base:
+        if b["key"] in removed:
+            continue
+        if b["key"] in changed:
+            phases.append(changed[b["key"]].as_dict())
+            sources.append("changed")
+        else:
+            phases.append(dict(b))
+            sources.append("inherited")
+    for p in added:   # in their stored order, so a phase added after another added one finds it
+        keys = [x["key"] for x in phases]
+        at = (0 if p.after_key is None else keys.index(p.after_key) + 1 if p.after_key in keys
+              else min(p.position or 0, len(phases)))
+        phases.insert(at, p.as_dict())
+        sources.insert(at, "added")
+    seen: list[str] = []
+    for x in phases:   # a phase can only require phases before it
+        if x.get("requires"):
+            req = [r for r in x["requires"] if r in seen]
+            if req:
+                x["requires"] = req
+            else:
+                x.pop("requires")
+        seen.append(x["key"])
+    gone = [{"key": b["key"], "label": b["label"]} for b in base if b["key"] in removed and b["key"] not in seen]
+    return phases, sources, gone
+
+
 def track_phases(track: Optional[Track]) -> list[dict]:
-    """A track's own phases, in order (phase 2 adds what it inherits from a parent)."""
-    return [p.as_dict() for p in (track.phases if track is not None else [])]
+    """A track's phases, in order — for a child track, its parent's flattened with what it changed."""
+    return _layers(track)[0] if track is not None else []
 
 
 def track_ref(track: Optional[Track]) -> Optional[dict]:
-    return {"id": str(track.id), "key": track.key, "label": track.label} if track is not None else None
+    if track is None:
+        return None
+    parent = track.parent if track.parent_track_id else None
+    return {"id": str(track.id), "key": track.key, "label": track.label,
+            "parent": {"id": str(parent.id), "key": parent.key, "label": parent.label} if parent is not None else None}
+
+
+def children_of(db: Session, track: Track) -> list[Track]:
+    return (db.query(Track).filter(Track.parent_track_id == track.id).order_by(Track.sort, Track.label).all())
 
 
 def track_dict(track: Track) -> dict:
+    phases, sources, removed = _layers(track)
+    db = object_session(track)
+    kids = children_of(db, track) if db is not None else []
     return {**track_ref(track), "is_default": bool(track.is_default), "sort": track.sort,
             "parent_track_id": str(track.parent_track_id) if track.parent_track_id else None,
-            "phases": track_phases(track)}
+            "phases": phases, "phase_sources": sources, "removed_phases": removed,
+            "children": [{"id": str(c.id), "key": c.key, "label": c.label} for c in kids]}
 
 
 def list_tracks(db: Session, workspace_id) -> list[Track]:
@@ -177,8 +236,9 @@ def effective(db: Session, issue, repository) -> dict:
     if issue.phases:
         return {"phases": list(issue.phases), "source": "issue", "track": track_ref(track)}
     for source, t in (("track", own), ("repo", repo_track), ("workspace", ws_track)):
-        if t is not None and t.phases:
-            return {"phases": track_phases(t), "source": source, "track": track_ref(t)}
+        phases = track_phases(t)
+        if phases:
+            return {"phases": phases, "source": source, "track": track_ref(t)}
     return {"phases": [dict(p) for p in BUILTIN_PHASES], "source": "builtin", "track": track_ref(track)}
 
 
@@ -206,30 +266,108 @@ def _make_default(db: Session, track: Track) -> None:
     track.is_default = True
 
 
-def _set_phases(db: Session, track: Track, phases: list[dict]) -> None:
+def _replace_rows(db: Session, track: Track, rows: list[tuple[dict, Optional[str], int]]) -> None:
+    """Replace a track's stored phase rows: (phase, after_key, position) each."""
     for old in list(track.phases):
         track.phases.remove(old)
     db.flush()
-    for pos, p in enumerate(phases):
+    for p, after, pos in rows:
         track.phases.append(PhaseTemplate(position=pos, key=p["key"], label=p["label"], owner=p["owner"],
                                           produces=p.get("produces"), requires=p.get("requires"),
-                                          auto=p.get("auto")))
+                                          auto=p.get("auto"), after_key=after))
+
+
+def _set_phases(db: Session, track: Track, phases: list[dict]) -> None:
+    _replace_rows(db, track, [(p, None, pos) for pos, p in enumerate(phases)])
+
+
+def _common_keys(a: list[str], b: list[str]) -> set[str]:
+    """The keys of the longest run of ``a`` that also appears in ``b`` in the same order."""
+    n, m = len(a), len(b)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            dp[i][j] = dp[i + 1][j + 1] + 1 if a[i] == b[j] else max(dp[i + 1][j], dp[i][j + 1])
+    out, i, j = set(), 0, 0
+    while i < n and j < m:
+        if a[i] == b[j]:
+            out.add(a[i])
+            i, j = i + 1, j + 1
+        elif dp[i + 1][j] >= dp[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _store_child_phases(db: Session, track: Track, phases: list[dict]) -> None:
+    """Store a child track's phase list as its differences from the parent: the parent phases it left out
+    are removed; a phase that differs from the parent's is changed; a phase the parent hasn't (or one moved
+    out of the parent's order) is added after the phase before it. Unchanged ones aren't stored."""
+    base = _layers(track.parent, 1)[0]
+    by_key = {b["key"]: b for b in base}
+    keys = [p["key"] for p in phases]
+    kept = _common_keys([b["key"] for b in base], [k for k in keys if k in by_key])
+    rows = [(p, keys[i - 1] if i else None, i) for i, p in enumerate(phases)
+            if not (p["key"] in kept and p == by_key[p["key"]])]
+    track.removed_phase_keys = [b["key"] for b in base if b["key"] not in kept] or None
+    _replace_rows(db, track, rows)
+
+
+def _check_parent(db: Session, track: Optional[Track], parent: Track, workspace_id) -> None:
+    """One level: a parent extends nothing, and a track others extend can't extend another."""
+    if parent.workspace_id != workspace_id:
+        _bad("That track isn't in this workspace")
+    if track is not None and parent.id == track.id:
+        _bad("A track can't extend itself")
+    if parent.parent_track_id is not None:
+        _bad(f"{parent.label} already extends {parent.parent.label if parent.parent else 'another track'} — "
+             "pick a track that doesn't extend another (one level)")
+    if track is not None and children_of(db, track):
+        _bad(f"Other tracks extend {track.label}, so it can't extend another (one level)")
+
+
+def set_parent(db: Session, track: Track, parent: Optional[Track]) -> Track:
+    """Extend ``parent`` (or, None, stop extending). The track's phases stay exactly as they are: extending
+    stores them as differences from the parent; stopping makes them its own."""
+    current = track_phases(track)
+    if parent is None:
+        if track.parent_track_id is None:
+            return track
+        track.parent_track_id, track.parent, track.removed_phase_keys = None, None, None
+        _set_phases(db, track, current)
+    else:
+        if track.parent_track_id == parent.id:
+            return track
+        _check_parent(db, track, parent, track.workspace_id)
+        track.parent_track_id, track.parent = parent.id, parent
+        _store_child_phases(db, track, current)
+    db.flush()
+    return track
 
 
 def create_track(db: Session, workspace_id, *, key: str, label: str, phases=None,
-                 is_default: bool = False, sort: Optional[int] = None) -> Track:
+                 is_default: bool = False, sort: Optional[int] = None, parent: Optional[Track] = None) -> Track:
     key = _track_key(key)
     label = (label or "").strip()
     if not label or len(label) > 80:
         _bad("The track needs a name (up to 80 characters)")
     if db.query(Track).filter(Track.workspace_id == workspace_id, Track.key == key).first():
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"A track '{key}' already exists")
-    clean = validate_phases(phases) if phases is not None else [dict(p) for p in BUILTIN_PHASES]
+    if parent is not None:
+        _check_parent(db, None, parent, workspace_id)
+    clean = (validate_phases(phases) if phases is not None
+             else None if parent is not None else [dict(p) for p in BUILTIN_PHASES])
     first = not db.query(Track.id).filter(Track.workspace_id == workspace_id).first()
     track = Track(workspace_id=workspace_id, key=key, label=label, sort=sort if sort is not None else 0)
     db.add(track)
     db.flush()
-    _set_phases(db, track, clean)
+    if parent is not None:
+        track.parent_track_id, track.parent = parent.id, parent
+        if clean is not None:     # else it simply inherits every phase
+            _store_child_phases(db, track, clean)
+    else:
+        _set_phases(db, track, clean)
     if is_default or first:
         _make_default(db, track)
     db.flush()
@@ -266,15 +404,24 @@ def update_track(db: Session, track: Track, *, label: Optional[str] = None, is_d
 
 
 def set_track_phases(db: Session, track: Track, phases) -> Track:
-    _set_phases(db, track, validate_phases(phases))
+    """Replace the track's phase list (for a child track: its flattened list — what differs from the parent
+    is stored). Tracks that extend this one follow the change, except where they differ."""
+    clean = validate_phases(phases)
+    if track.parent_track_id is not None and track.parent is not None:
+        _store_child_phases(db, track, clean)
+    else:
+        _set_phases(db, track, clean)
     db.flush()
     return track
 
 
 def delete_track(db: Session, track: Track) -> None:
+    """Delete a track. Tracks that extended it keep the phases they had, now as their own."""
     if track.is_default:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail="This is the default track — make another track the default first")
+    for child in children_of(db, track):
+        set_parent(db, child, None)
     db.delete(track)
     db.flush()
 

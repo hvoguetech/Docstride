@@ -7,17 +7,21 @@
  * role, a named agent or a person), what it produces (an artifact or a check) and the command it runs when
  * handed to. Each project follows a default track; on an issue a person can pick another track or customize
  * its phases. Editing is for the workspace owner or an admin (the API enforces it).
+ *
+ * Hierarchy (§2.3, phase 2): a track can extend another (one level). Its phases start as the parent's; the
+ * editor marks each as from the parent, changed or added here, and lists the parent's phases it removed.
+ * Child tracks are listed under their parent.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowRight, Pencil, Plus, Star, Trash2 } from 'lucide-react';
+import { ArrowRight, CornerDownRight, GitFork, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
-import { phaseKey, type Phase, type PhaseSuggestions, type Track } from '@/lib/phases';
+import { phaseKey, trackName, type Phase, type PhaseSource, type PhaseSuggestions, type Track } from '@/lib/phases';
 import { PhaseEditor, phasesForSave, phasesProblem, type EditablePhase } from '@/components/tracks/phase-editor';
 
 interface Project { id: string; owner: string | null; name: string; default_track_id: string | null }
@@ -30,13 +34,16 @@ const ROUND_LIMITS = [1, 2, 3, 4, 5, 6, 8, 10];
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong');
 
-function PhaseFlow({ phases }: { phases: Phase[] }) {
+function PhaseFlow({ phases, sources }: { phases: Phase[]; sources?: PhaseSource[] }) {
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px]">
       {phases.map((p, i) => (
         <span key={p.key} className="inline-flex items-center gap-1.5">
           {i > 0 && <ArrowRight aria-hidden className="h-3 w-3 text-muted-foreground" />}
           <span className="font-medium">{p.label}</span>
+          {/* On a track that extends another: a dot for a phase changed (amber) or added (primary) here. */}
+          {sources?.[i] === 'changed' && <span title="Changed from the parent" className="-ml-0.5 h-1.5 w-1.5 rounded-full bg-amber-500"><span className="sr-only">(changed)</span></span>}
+          {sources?.[i] === 'added' && <span title="Added here" className="-ml-0.5 h-1.5 w-1.5 rounded-full bg-primary"><span className="sr-only">(added here)</span></span>}
         </span>
       ))}
     </span>
@@ -56,6 +63,7 @@ export default function TracksPage() {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
+  const [newParent, setNewParent] = useState('');
   const [busy, setBusy] = useState(false);
   // Keep keyboard focus in the editor when the control that had it goes away (Make default, rename, delete).
   const renameRef = useRef<HTMLButtonElement>(null);
@@ -71,6 +79,17 @@ export default function TracksPage() {
   const problem = phasesProblem(draft);
 
   const projectCount = (t: Track) => projects.filter((p) => (p.default_track_id ?? defaultTrack?.id) === t.id).length;
+  // Parents first, each followed by the tracks that extend it (one level).
+  const ordered = useMemo(() => {
+    const ids = new Set(tracks.map((t) => t.id));
+    const tops = tracks.filter((t) => !t.parent_track_id || !ids.has(t.parent_track_id));
+    return tops.flatMap((t) => [t, ...tracks.filter((c) => c.parent_track_id === t.id)]);
+  }, [tracks]);
+  // Tracks another can extend: those that don't extend one themselves.
+  const parents = (self?: Track) => tracks.filter((t) => !t.parent_track_id && t.id !== self?.id);
+  const parentOf = (t: Track | null) => (t?.parent_track_id ? tracks.find((x) => x.id === t.parent_track_id) ?? null : null);
+  const parent = parentOf(selected);
+  const kids = selected?.children ?? [];
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -82,8 +101,8 @@ export default function TracksPage() {
     if (!label) return;
     const key = phaseKey(label, tracks.map((t) => t.key));
     void act(async () => {
-      const t = await apiFetch<Track>(`/workspaces/${slug}/tracks`, { method: 'POST', body: JSON.stringify({ key, label }) });
-      setSelectedId(t.id); setCreating(false); setNewName('');
+      const t = await apiFetch<Track>(`/workspaces/${slug}/tracks`, { method: 'POST', body: JSON.stringify({ key, label, parent_track_id: newParent || null }) });
+      setSelectedId(t.id); setCreating(false); setNewName(''); setNewParent('');
     }, `Added the ${label} track`);
   };
 
@@ -93,9 +112,10 @@ export default function TracksPage() {
         <div className="flex items-start gap-4">
           <div className="min-w-0 flex-1">
             <h2 className="text-[15px] font-semibold">Tracks &amp; phases</h2>
-            <p className="text-[13px] text-muted-foreground">
-              A track decides the phases an issue goes through. Each project follows a default track; on an issue, a
-              person can pick another track or customize its phases.
+            <p className="text-[13px] text-foreground/70">
+              A track decides the phases an issue goes through. A track can extend another and change only what
+              differs. Each project follows a default track; on an issue, a person can pick another track or customize
+              its phases.
             </p>
           </div>
           <Button size="sm" variant="outline" className="h-8 gap-1" onClick={() => setCreating(true)}>
@@ -107,27 +127,42 @@ export default function TracksPage() {
           <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); createTrack(); }}>
             <Input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Track name, e.g. Mobile"
               aria-label="New track name" className="h-8 w-60" />
+            <label className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+              Extends
+              <select aria-label="Extends" value={newParent} onChange={(e) => setNewParent(e.target.value)} className="h-8 rounded-md border bg-background px-2 text-sm text-foreground">
+                <option value="">Nothing</option>
+                {parents().map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+              </select>
+            </label>
             <Button type="submit" size="sm" className="h-8" disabled={!newName.trim() || busy}>Add track</Button>
-            <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => { setCreating(false); setNewName(''); }}>Cancel</Button>
-            <span className="text-[12px] text-muted-foreground">It starts as Implement → Review; change its phases below.</span>
+            <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => { setCreating(false); setNewName(''); setNewParent(''); }}>Cancel</Button>
+            <span className="text-[12px] text-muted-foreground">
+              {newParent ? `It starts with ${tracks.find((t) => t.id === newParent)?.label}’s phases; change them below.` : 'It starts as Implement → Review; change its phases below.'}
+            </span>
           </form>
         )}
 
         <div ref={tracksRef} role="group" aria-label="Tracks" className="divide-y overflow-hidden rounded-lg border bg-card">
           {tracks.length === 0 && <p className="px-3 py-3 text-[13px] text-muted-foreground">No tracks yet.</p>}
-          {tracks.map((t) => {
+          {ordered.map((t) => {
             const on = selected?.id === t.id;
             const n = projectCount(t);
+            const ext = t.children?.length ?? 0;
+            const child = !!parentOf(t);
             return (
               <button key={t.id} type="button" aria-pressed={on} onClick={() => setSelectedId(t.id)}
+                aria-label={child ? `${t.label}, extends ${parentOf(t)?.label}` : undefined}
                 className={cn('grid w-full grid-cols-[170px_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 text-left outline-none transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                   on && 'bg-primary/[0.06]')}>
-                <span className="flex min-w-0 items-center gap-2">
+                <span className={cn('flex min-w-0 items-center gap-2', child && 'pl-4')}>
+                  {child && <CornerDownRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
                   <span className="truncate text-sm font-semibold">{t.label}</span>
                   {t.is_default && <span className="shrink-0 rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-accent-foreground">Default</span>}
                 </span>
-                <PhaseFlow phases={t.phases} />
-                <span className={cn('text-[12px]', on ? 'text-foreground/75' : 'text-muted-foreground')}>{n} project{n === 1 ? '' : 's'}</span>
+                <PhaseFlow phases={t.phases} sources={child ? t.phase_sources : undefined} />
+                <span className={cn('text-[12px]', on ? 'text-foreground/75' : 'text-muted-foreground')}>
+                  {n} project{n === 1 ? '' : 's'}{ext > 0 && ` · ${ext} extend it`}
+                </span>
               </button>
             );
           })}
@@ -152,6 +187,21 @@ export default function TracksPage() {
                   <code className="text-[12px] text-muted-foreground">{selected.key}</code>
                 </>
               )}
+              <label className="ml-2 inline-flex items-center gap-2 text-[13px] text-muted-foreground"
+                title={kids.length ? `${kids.map((k) => k.label).join(' and ')} extend ${selected.label}, so it can’t extend another` : undefined}>
+                Extends
+                <select aria-label="Extends" value={selected.parent_track_id ?? ''} disabled={busy || kids.length > 0}
+                  className="h-8 rounded-md border bg-background px-2 text-sm text-foreground disabled:opacity-60"
+                  onChange={(e) => {
+                    const id = e.target.value || null;
+                    const to = tracks.find((t) => t.id === id);
+                    void act(() => apiFetch(`/workspaces/${slug}/tracks/${selected.id}`, { method: 'PATCH', body: JSON.stringify({ parent_track_id: id }) }),
+                      to ? `${selected.label} now extends ${to.label} — its phases are unchanged` : `${selected.label} no longer extends a track — its phases are its own now`);
+                  }}>
+                  <option value="">Nothing</option>
+                  {parents(selected).map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </select>
+              </label>
               <span className="ml-auto flex items-center gap-1">
                 {!selected.is_default && (
                   <Button size="sm" variant="ghost" className="h-8 gap-1.5" disabled={busy}
@@ -175,9 +225,20 @@ export default function TracksPage() {
                 </Button>
               </span>
             </div>
-            <PhaseEditor value={draft} onChange={setDraft} showAuto suggestions={data?.suggestions} />
+            {parent && (
+              <p className="flex items-start gap-2 border-b bg-primary/[0.03] px-3 py-2 text-[12.5px] text-muted-foreground">
+                <GitFork aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                Starts with {parent.label}’s phases. Change a phase to override it here, add phases, or remove one — whatever you leave alone keeps following {parent.label}.
+              </p>
+            )}
+            <PhaseEditor value={draft} onChange={setDraft} showAuto suggestions={data?.suggestions}
+              origin={parent ? { label: parent.label, phases: parent.phases } : undefined} />
             <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2.5">
-              <span className="text-[12px] text-muted-foreground">{problem ?? 'Issues already in a round keep the phases they started with.'}</span>
+              <span className="text-[12px] text-muted-foreground">
+                {problem ?? (parent ? `Only ${selected.label} changes. Issues already in a round keep the phases they started with.`
+                  : kids.length ? <><strong className="font-semibold text-foreground">{kids.map((k) => k.label).join(' and ')} extend{kids.length === 1 ? 's' : ''} {selected.label}</strong> — changes here flow into {kids.length === 1 ? 'it' : 'them'}, except phases {kids.length === 1 ? 'it' : 'they'} changed or removed.</>
+                  : 'Issues already in a round keep the phases they started with.')}
+              </span>
               <span className="ml-auto flex items-center gap-2">
                 {dirty && <Button size="sm" variant="ghost" className="h-8" onClick={() => setDraft(selected.phases.map((p) => ({ ...p })))}>Discard</Button>}
                 <Button size="sm" className="h-8" disabled={!dirty || !!problem || busy}
@@ -207,7 +268,7 @@ export default function TracksPage() {
                 onChange={(e) => act(() => apiFetch(`/repos/${p.owner}/${p.name}/default-track`, { method: 'PUT', body: JSON.stringify({ track_id: e.target.value || null }) }),
                   `${p.name} now follows ${tracks.find((t) => t.id === e.target.value)?.label ?? 'the workspace default'}`)}>
                 <option value="">Workspace default{defaultTrack ? ` (${defaultTrack.label})` : ''}</option>
-                {tracks.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                {ordered.map((t) => <option key={t.id} value={t.id}>{trackName(t)}</option>)}
               </select>
             </div>
           ))}

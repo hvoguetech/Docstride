@@ -5,8 +5,9 @@ issue goes through — e.g. mobile: implement → build APK → device test → 
 track and an issue has one track, plus an optional per-issue phase override (``issues.phases``). The
 phases in effect are resolved in ``services/phases.py``.
 
-``parent_track_id`` is carried from day one; the "extends" behaviour (inherit phases, override by key)
-ships in phase 2.
+Hierarchy (phase 2, §2.3): a track may extend one parent (one level). The child stores only what differs —
+its own ``phases`` rows are phases it changed (same key as the parent's) or added, ``removed_phase_keys`` the
+parent's phases it dropped — and ``services/phases.py`` flattens the two into the child's phases.
 """
 
 import uuid
@@ -28,6 +29,7 @@ class Track(Base):
     key = Column(String(40), nullable=False)          # stable slug, e.g. mobile
     label = Column(String(80), nullable=False)
     parent_track_id = Column(UUID(as_uuid=True), ForeignKey("tracks.id", ondelete="SET NULL"), nullable=True)
+    removed_phase_keys = Column(JSONB, nullable=True)   # a child: the parent's phases it dropped
     is_default = Column(Boolean, nullable=False, default=False, server_default="false")
     sort = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -35,6 +37,7 @@ class Track(Base):
 
     phases = relationship("PhaseTemplate", order_by="PhaseTemplate.position", cascade="all, delete-orphan",
                           back_populates="track")
+    parent = relationship("Track", remote_side=[id], foreign_keys=[parent_track_id])
 
     def __repr__(self) -> str:
         return f"<Track(key={self.key}, workspace={self.workspace_id})>"
@@ -56,6 +59,8 @@ class PhaseTemplate(Base):
     produces = Column(JSONB, nullable=True)
     requires = Column(JSONB, nullable=True)
     auto = Column(JSONB, nullable=True)
+    # On a child track: the phase of the flattened list this one follows (NULL = first). Phase 2.
+    after_key = Column(String(40), nullable=True)
 
     track = relationship("Track", back_populates="phases")
 

@@ -1,4 +1,4 @@
-"""Tracks and phases API (docs/agent-loop-plan.md, step 1).
+"""Tracks and phases API (docs/agent-loop-plan.md, step 1; hierarchy §2.3, phase 2).
 
 * ``ws_tracks_router``   (``/workspaces/{slug}/tracks``) — list (members) and manage (owner / admin, people
   only) the workspace's tracks and each track's phases.
@@ -35,15 +35,18 @@ issue_phases_router = APIRouter()
 class TrackIn(BaseModel):
     key: str = Field(..., min_length=1, max_length=40)
     label: str = Field(..., min_length=1, max_length=80)
-    phases: Optional[List[dict]] = None      # omitted → implement → review
+    phases: Optional[List[dict]] = None      # omitted → implement → review (or, extending, the parent's)
     is_default: bool = False
     sort: Optional[int] = None
+    parent_track_id: Optional[uuid.UUID] = Field(None, description="The track this one extends (one level)")
 
 
 class TrackPatch(BaseModel):
     label: Optional[str] = Field(None, min_length=1, max_length=80)
     is_default: Optional[bool] = None
     sort: Optional[int] = None
+    parent_track_id: Optional[uuid.UUID] = Field(None, description="Extend this track; null = stop extending. "
+                                                                    "Either way the track's phases stay as they are.")
 
 
 class PhasesIn(BaseModel):
@@ -138,8 +141,9 @@ async def update_round_settings(slug: str, data: RoundSettingsIn, db: Session = 
 async def create_track(slug: str, data: TrackIn, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> Any:
     ws = _manager_ws(slug, db, current_user)
+    parent = _track(ws, data.parent_track_id, db) if data.parent_track_id else None
     t = svc.create_track(db, ws.id, key=data.key, label=data.label, phases=data.phases,
-                         is_default=data.is_default, sort=data.sort)
+                         is_default=data.is_default, sort=data.sort, parent=parent)
     db.commit()
     return svc.track_dict(t)
 
@@ -149,6 +153,8 @@ async def update_track(slug: str, track_id: uuid.UUID, data: TrackPatch, db: Ses
                        current_user: User = Depends(get_current_user)) -> Any:
     ws = _manager_ws(slug, db, current_user)
     t = svc.update_track(db, _track(ws, track_id, db), label=data.label, is_default=data.is_default, sort=data.sort)
+    if "parent_track_id" in data.model_fields_set:
+        svc.set_parent(db, t, _track(ws, data.parent_track_id, db) if data.parent_track_id else None)
     db.commit()
     return svc.track_dict(t)
 
@@ -166,7 +172,8 @@ async def set_track_phases(slug: str, track_id: uuid.UUID, data: PhasesIn, db: S
 @ws_tracks_router.delete("/{track_id}", status_code=204)
 async def delete_track(slug: str, track_id: uuid.UUID, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)):
-    """Delete a track. Projects and issues on it fall back to their defaults."""
+    """Delete a track. Projects and issues on it fall back to their defaults; tracks that extended it keep
+    their phases as their own."""
     ws = _manager_ws(slug, db, current_user)
     svc.delete_track(db, _track(ws, track_id, db))
     db.commit()

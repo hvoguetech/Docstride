@@ -22,6 +22,7 @@ current tables.
 | 2026-11-04 | **A failed check loops by itself, then asks.** It closes the round and opens the next one back to the implementer; once a workspace's round limit is reached (default 3, Settings › Tracks & phases › Rounds; "never ask" = 0) the accountable person gets a check-in instead: start the next round, or send it back with a note. |
 | 2026-11-04 | **Builds live in the Files card** ("Builds & reports" above the input files): kind, build number, round, built from (commit / PR) by whom, size, sha256, who read it and the latest check per kind; a newer build of the same kind supersedes the older one. Fetching a build is logged. |
 | 2026-11-04 | **Feedback is its own card under Definition of done.** A send-back's reason becomes a **blocker** item for the next round (the agent's answer to the send-back question addresses it); any open blocker is a Definition of done row. Agents address items with what resolved them; only a person drops a blocker. |
+| 2026-11-05 | **Track hierarchy (phase 2) as planned, one level.** A child stores only what differs (changed phases by key, added phases placed after a phase, removed parent phases); phases it inherits keep the parent's order. Setting or clearing a parent, and deleting a parent, never change a track's phases. An issue shows its track as "Mobile › iOS". Roll-ups: a "By track" section on Agents live and a line in the daily digest, each child counted under its parent. |
 
 ## 1. Concepts
 
