@@ -1,0 +1,88 @@
+"""Feedback items on an issue (docs/agent-loop-plan.md, step 5).
+
+GET   /repos/{owner}/{repo}/issues/{n}/feedback-items                the items, open first, with "3 of 4 addressed · 1 blocker open"
+POST  /repos/{owner}/{repo}/issues/{n}/feedback-items                give feedback (add_feedback)
+POST  /repos/{owner}/{repo}/issues/{n}/feedback-items/{id}/address   addressed / won't fix, with what resolved it (address_feedback)
+PATCH /repos/{owner}/{repo}/issues/{n}/feedback-items/{id}           a person changes severity or reopens it
+"""
+from typing import Optional
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from ..core.database import get_db
+from ..middleware.auth import get_current_user_or_api_key
+from ..models.user import User
+from ..services import feedback
+
+router = APIRouter()
+
+
+def _issue(owner: str, repo: str, number: int, db: Session, user: User):
+    from .issues import _get_issue_or_404
+    return _get_issue_or_404(owner, repo, number, db, user)
+
+
+class FeedbackIn(BaseModel):
+    body: str = Field(..., min_length=1, max_length=8000, description="What should change")
+    severity: str = Field("should", description="blocker | should | nit")
+    artifact_id: Optional[str] = Field(None, max_length=80, description="About a build on this issue")
+    ac: Optional[str] = Field(None, max_length=80, description="…or an acceptance criterion (id or ref, e.g. AC-2)")
+    file: Optional[str] = Field(None, max_length=500, description="…or a file in the code")
+    line: Optional[int] = Field(None, ge=1)
+
+
+class AddressIn(BaseModel):
+    status: str = Field("addressed", description="addressed | wont_fix")
+    commit: Optional[str] = Field(None, max_length=80)
+    pr: Optional[int] = Field(None, ge=1)
+    artifact_id: Optional[str] = Field(None, max_length=80, description="The build with the fix")
+    note: Optional[str] = Field(None, max_length=2000, description="How, or why not (required for won't fix)")
+
+
+class FeedbackPatch(BaseModel):
+    severity: Optional[str] = None
+    status: Optional[str] = Field(None, description="open | needs_more | addressed | wont_fix")
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+@router.get("/{number}/feedback-items")
+async def list_items(owner: str, repo: str, number: int, db: Session = Depends(get_db),
+                     current_user: User = Depends(get_current_user_or_api_key)):
+    _repository, issue = _issue(owner, repo, number, db, current_user)
+    return feedback.list_view(db, issue)
+
+
+@router.post("/{number}/feedback-items", status_code=201)
+async def add_item(owner: str, repo: str, number: int, data: FeedbackIn, db: Session = Depends(get_db),
+                   current_user: User = Depends(get_current_user_or_api_key)):
+    """Give feedback on the issue — about a build, an acceptance criterion, a file and line, or in general."""
+    _repository, issue = _issue(owner, repo, number, db, current_user)
+    it = feedback.add(db, issue, current_user, body=data.body, severity=data.severity, artifact_id=data.artifact_id,
+                      ac=data.ac, file=data.file, line=data.line)
+    db.commit()
+    db.refresh(it)
+    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}
+
+
+@router.post("/{number}/feedback-items/{item_id}/address")
+async def address_item(owner: str, repo: str, number: int, item_id: str, data: AddressIn = AddressIn(),
+                       db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    """Mark a feedback item addressed (with the commit / PR / build that did it) or won't fix (say why)."""
+    _repository, issue = _issue(owner, repo, number, db, current_user)
+    it = feedback.address(db, issue, current_user, item_id, status=data.status, commit=data.commit, pr=data.pr,
+                          artifact_id=data.artifact_id, note=data.note)
+    db.commit()
+    db.refresh(it)
+    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}
+
+
+@router.patch("/{number}/feedback-items/{item_id}")
+async def update_item(owner: str, repo: str, number: int, item_id: str, data: FeedbackPatch,
+                      db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key)):
+    _repository, issue = _issue(owner, repo, number, db, current_user)
+    it = feedback.update(db, issue, current_user, item_id, severity=data.severity, status=data.status, note=data.note)
+    db.commit()
+    db.refresh(it)
+    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}

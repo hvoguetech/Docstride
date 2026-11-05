@@ -782,7 +782,11 @@ def post_progress(issue_number: int, summary: str, step: str = "", percent: Opti
 def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: str = "") -> Any:
     """What people said on the issue since you last checked: their comments (incl. comments on
     plan steps), answers to your questions, and review decisions on the linked specs — oldest
-    first. Each call moves your read position (peek=True doesn't). Check it between steps."""
+    first. Each call moves your read position (peek=True doesn't). Check it between steps.
+    Also ``feedback_items``: every remark still to deal with (open or needs more), each with what
+    it's about (a build, an AC, file + line, general), severity (blocker / should / nit) and the
+    round it was given in, plus ``feedback_summary`` ("3 of 4 addressed · 1 blocker open"). Fix
+    them, then address_feedback(item_id, …) each one."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/feedback",
                     params={"peek": "true"} if peek else None)
@@ -791,11 +795,39 @@ def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: s
 @mcp.tool()
 def mark_feedback_addressed(issue_number: int, comment_id: str, note: str = "",
                             owner: str = "", repo: str = "") -> Any:
-    """Mark a piece of feedback as dealt with (shown as "Addressed" on the issue). An optional
-    note is posted as a reply."""
+    """Mark a comment as dealt with (shown as "Addressed" on the issue); it becomes an addressed
+    feedback item. An optional note is posted as a reply. For feedback items prefer
+    address_feedback, which records what resolved it."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback/{comment_id}/addressed",
                     json={"note": note or None})
+
+
+@mcp.tool()
+def address_feedback(issue_number: int, item_id: str, status: str = "addressed", commit: str = "", pr: int = 0,
+                     artifact_id: str = "", note: str = "", owner: str = "", repo: str = "") -> Any:
+    """Close a feedback item from get_feedback's feedback_items: status "addressed" with what
+    resolved it (commit, pr and/or the artifact_id of the build with the fix), or "wont_fix" with a
+    note saying why. You can't drop a blocker — ask the accountable person instead. Shown on the
+    issue as "addressed in round N by you · <commit>"."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"status": status, "commit": commit, "pr": pr or None, "artifact_id": artifact_id,
+                              "note": note}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback-items/{item_id}/address", json=body)
+
+
+@mcp.tool()
+def add_feedback(issue_number: int, body: str, severity: str = "should", artifact_id: str = "", ac: str = "",
+                 file: str = "", line: int = 0, owner: str = "", repo: str = "") -> Any:
+    """Give feedback on an issue's work as a tracked item: what should change (body), how much it
+    matters (severity: blocker / should / nit) and what it's about — a build (artifact_id), an
+    acceptance criterion (ac, e.g. "AC-2"), a place in the code (file + line), or nothing for
+    general. An open blocker keeps the issue from done. Whoever works the issue sees it in
+    get_feedback and addresses it."""
+    o, r = _repo(owner, repo)
+    payload = {k: v for k, v in {"body": body, "severity": severity, "artifact_id": artifact_id, "ac": ac,
+                                 "file": file, "line": line or None}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback-items", json=payload)
 
 
 @mcp.tool()

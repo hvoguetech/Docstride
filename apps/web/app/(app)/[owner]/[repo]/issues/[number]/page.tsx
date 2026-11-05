@@ -24,6 +24,7 @@ import { IssueFilesSection } from './issue-files-section';
 import { WorkCard, AddressedMark, type AgentActivity, type AgentLane, type JournalComment } from './agent-journal';
 import { TeamCard } from './team-card';
 import { DonePanel } from './done-panel';
+import { FeedbackCard } from './feedback-card';
 import { SplitDialog } from './split-dialog';
 import { FlowCard, WhoSection, SpecReadiness, TrackChip, useIssueNext, handoffTargets } from './issue-flow';
 import { CustomizePhasesDialog } from './customize-phases-dialog';
@@ -547,7 +548,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
-        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', phases_changed: 'changed the phases',
+        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', artifact_recorded: 'recorded a build', feedback_added: 'gave feedback', feedback_addressed: 'addressed feedback', feedback_updated: 'updated feedback', phases_changed: 'changed the phases',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
@@ -1347,6 +1348,9 @@ export default function IssuePage() {
 
             {/* Definition of done — what must hold before this can close (open issues only). */}
             {flow && issueState === 'open' && <DonePanel done={flow.done} stage={flow.stage.key} />}
+
+            {/* Feedback items — each remark with severity, what it's about and where it stands (step 5). */}
+            <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={reloadFlow} closed={issueState !== 'open'} />
 
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (

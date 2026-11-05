@@ -353,7 +353,11 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
         elif view.last_viewed_at is None or newest > view.last_viewed_at:
             view.last_viewed_at = newest
         db.commit()
+    # Feedback items (step 5): what's still to deal with, whatever the read position — address each with
+    # address_feedback(item_id, …) once it's done.
+    from . import feedback
     return {"issue_number": issue.number, "since": _iso(since), "items": items,
+            "feedback_items": feedback.open_for_agent(db, issue), "feedback_summary": feedback.summary(db, issue),
             "waiting_on": _open_question(db, issue),
             "questions_for_you": questions_for_agent(db, issue),
             "built_from_stale": issue_files.stale_snapshots_for(db, issue, user)}
@@ -438,6 +442,9 @@ def mark_addressed(db: Session, issue: Issue, comment_id: str, user, note: Optio
     if note and note.strip():
         db.add(Comment(issue_id=issue.id, author_id=user.id, body=note.strip()[:8000], kind="comment",
                        meta={"reply_to": str(c.id)}))
+    # Feedback items (step 5): the comment is (or becomes) an addressed feedback item.
+    from . import feedback
+    feedback.from_comment(db, issue, c, user, note=note)
     db.commit()
     db.refresh(c)
     return _comment_dict(db, c)
@@ -574,6 +581,11 @@ def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice
                               old_value=old_status, new_value=issue.status, comment=body[:500])
     queue_event(db, "answer", issue, user, {"direction": direction, "question": q.body, "answer": body,
                                             "choice": choice})
+    if direction == "to_agent":
+        # A send-back is asked as a question and kept as a blocker feedback item (step 5): the agent's
+        # answer says how it was addressed.
+        from . import feedback
+        feedback.address_from_answer(db, issue, q, user, body)
     db.commit()
     db.refresh(a)
     return {"answer": _comment_dict(db, a), "question": question_view(db, issue, q),

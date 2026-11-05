@@ -14,6 +14,7 @@ the hand-off, the close gate) and served by ``GET /issues/{n}/next`` to the page
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -148,6 +149,11 @@ def done_gate(db: Session, issue: Issue) -> dict:
     round_checks = checks.gate_item(db, issue)
     if round_checks:
         items.append(round_checks)
+    # open blocker feedback (step 5)
+    from . import feedback
+    blockers = feedback.gate_item(db, issue)
+    if blockers:
+        items.append(blockers)
     # PR
     prs = db.query(LinkedPullRequest).filter(LinkedPullRequest.issue_id == issue.id).all()
     items.append({"key": "pr_linked", "label": "A pull request is linked", "ok": bool(prs), "resolves": "agent",
@@ -632,10 +638,21 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
     # Rounds (step 2): this round closes as sent back; the next opens with the reason as its goal and its
     # first phase back with whoever did it.
     from . import rounds
+    # Feedback (step 5): the reason is a blocker on the round being sent back — addressed in the next.
+    from . import feedback
+    item = feedback.add(db, issue, user, body=reason, severity="blocker")
     rounds.on_send_back(db, issue, repository, user, reason)
     db.commit()
-    return agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
-                                       to="agent", options=[], allow_other=True)
+    out = agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
+                                      to="agent", options=[], allow_other=True)
+    try:   # the question is the same remark — addressing it (mark_feedback_addressed) addresses the item
+        from ..models.feedback import FeedbackItem
+        item = db.get(FeedbackItem, item.id)
+        item.comment_id = uuid.UUID(out["question"]["id"])
+        db.commit()
+    except Exception:  # pragma: no cover - the link is a convenience
+        db.rollback()
+    return out
 
 
 def unblock(db: Session, issue: Issue, user) -> None:

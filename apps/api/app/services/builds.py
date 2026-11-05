@@ -48,6 +48,18 @@ def _uuid(v, what: str = "id") -> uuid.UUID:
         raise HTTPException(status_code=422, detail=f"'{v}' isn't an {what}")
 
 
+# Build numbers name built binaries; a preview link or a report is named by its kind (and round).
+NUMBERED_KINDS = ("apk", "aab", "ipa", "image", "binary", "archive", "other")
+
+
+def build_text(a: Artifact) -> str:
+    """'APK build #2' for a binary; 'Test report (round 2)' / 'Preview (round 2)' otherwise."""
+    if a.kind in NUMBERED_KINDS and a.build_number:
+        return f"{kind_label(a.kind)} build #{a.build_number}"
+    rnd = a.round.number if getattr(a, "round", None) is not None else None
+    return f"{kind_label(a.kind)} (round {rnd})" if rnd else kind_label(a.kind)
+
+
 def builds_of(db: Session, issue):
     """The issue's builds and reports — artifacts recorded with provenance, newest first."""
     return (db.query(Artifact).filter(Artifact.owner_type == "issue", Artifact.owner_id == issue.id,

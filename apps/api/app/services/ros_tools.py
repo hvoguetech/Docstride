@@ -31,6 +31,7 @@ _RAW: dict[tuple[str, str], str] = {
     # ── reads (incl. POST-reads) ──────────────────────────────────────────────
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/plan"):                                 "get_plan",
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback"):                             "get_feedback",
+    ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback-items"):                       "get_feedback",
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/questions"):                            "list_questions",
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/files"):                                "list_issue_files",
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/team"):                                 "get_issue_team",
@@ -72,6 +73,8 @@ _RAW: dict[tuple[str, str], str] = {
     ("PATCH",  "/api/v1/repos/{owner}/{repo}/issues/{n}/plan/steps/{step}"):                    "update_plan_step",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/progress"):                             "post_progress",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback/{c}/addressed"):               "mark_feedback_addressed",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback-items"):                       "add_feedback",
+    ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/feedback-items/{item_id}/address"):     "address_feedback",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/questions"):                            "ask_question",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/questions/{q}/answer"):                 "answer_question",
     ("POST",   "/api/v1/repos/{owner}/{repo}/issues/{n}/subtasks"):                             "create_subtasks",

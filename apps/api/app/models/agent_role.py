@@ -79,7 +79,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "list_issue_files", "read_issue_file", "get_issue_team", "get_issue_next", "get_issue_links", "list_issues",
             "list_ready_work", "find_similar_issues", "search_code", "assemble_context",
             "get_prior_directions", "claim_issue", "release_claim", "list_my_claims", "update_section_status",
-            "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "ask_question",
+            "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "address_feedback", "ask_question",
             "answer_question",
             "create_subtasks",
             "update_acceptance_criterion", "link_commit", "link_pull_request", "add_comment",
@@ -97,8 +97,8 @@ BUILTIN_ROLES: dict[str, dict] = {
             "list_ready_work", "find_similar_issues", "assemble_context", "get_prior_directions",
             "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
             "attach_issue_to_release", "update_issue", "add_comment", "report_blocker", "release_claim",
-            "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "ask_question",
-            "answer_question",
+            "set_plan", "update_plan_step", "post_progress", "mark_feedback_addressed", "address_feedback", "ask_question",
+            "answer_question", "add_feedback",
             "create_subtasks",
             "create_proposal", "promote_direction", "save_carryover",
             "create_milestone", "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
@@ -130,6 +130,7 @@ BUILTIN_ROLES: dict[str, dict] = {
     # Agent loop (docs/agent-loop-plan.md): the owners of build and test phases. Narrow on purpose —
     # reads, progress, questions, taking and passing on a hand-off, and the one output each produces.
     # Step 3 adds record_check / list_checks; step 4 record_artifact / list_artifacts / read_artifact.
+    # Step 5: address_feedback (both); the tester (and the program manager) also give feedback (add_feedback).
     "builder": {
         "label": "Builder",
         "description": "Builds what a phase asks for (an APK, an image, a preview) from a commit and attaches it to "
@@ -140,7 +141,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "list_issue_files", "read_issue_file", "get_issue_team", "search_code", "assemble_context",
             "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims", "post_progress",
             "ask_question", "answer_question", "add_comment", "report_blocker", "attach_artifact", "link_commit",
-            "list_checks", "record_artifact", "list_artifacts", "read_artifact",
+            "list_checks", "record_artifact", "list_artifacts", "read_artifact", "address_feedback",
         ],
     },
     "tester": {
@@ -154,7 +155,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "assemble_context", "claim_issue", "claim_handoff", "hand_off", "release_claim", "list_my_claims",
             "post_progress", "ask_question", "answer_question", "add_comment", "report_blocker",
             "update_acceptance_criterion", "record_check", "list_checks", "attach_artifact", "record_artifact",
-            "list_artifacts", "read_artifact",
+            "list_artifacts", "read_artifact", "add_feedback", "address_feedback",
         ],
     },
     CUSTOM_ROLE_KEY: {

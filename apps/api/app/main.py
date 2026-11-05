@@ -178,6 +178,7 @@ from .api.issue_next import router as issue_next_router
 from .api.tracks import ws_tracks_router, repo_track_router, issue_phases_router
 from .api.checks import router as checks_router
 from .api.builds import router as builds_router
+from .api.feedback import router as feedback_router
 from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
 _rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
@@ -257,6 +258,7 @@ app.include_router(repo_track_router, prefix=f"{settings.API_V1_STR}/repos/{{own
 app.include_router(ws_tracks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tracks", tags=["tracks"])
 app.include_router(checks_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["checks"])
 app.include_router(builds_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["builds"])
+app.include_router(feedback_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["feedback"])
 app.include_router(progress_sinks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/progress-sinks", tags=["progress-sinks"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])

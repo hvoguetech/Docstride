@@ -610,15 +610,14 @@ def about_view(db: Session, about: Optional[dict]) -> Optional[dict]:
     if not about or not about.get("artifact_id"):
         return about
     from ..models.artifact import Artifact
-    from .builds import kind_label
+    from .builds import build_text
     try:
         art = db.get(Artifact, uuid.UUID(str(about["artifact_id"])))
     except (ValueError, TypeError):
         art = None
     if art is None:
         return about
-    text = f"{kind_label(art.kind)} build #{art.build_number}" if art.build_number else kind_label(art.kind)
-    return {**about, "artifact_text": text}
+    return {**about, "artifact_text": build_text(art)}
 
 
 def handoff_dict(db: Session, h: Handoff, issue, repository) -> dict:

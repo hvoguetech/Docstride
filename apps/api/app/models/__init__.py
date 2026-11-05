@@ -12,6 +12,7 @@ from .orchestration import CommandSchedule, EventOutbox, IdempotencyKey
 from .track import Track, PhaseTemplate
 from .round import IssueRound, Handoff
 from .check import Check
+from .feedback import FeedbackItem
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
