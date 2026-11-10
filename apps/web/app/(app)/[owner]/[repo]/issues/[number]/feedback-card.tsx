@@ -8,20 +8,36 @@
  * type; agents get the open items from get_feedback and address them. A note's type is one of the workspace's
  * feedback types (Blocker / Should / Nit by default; Settings › Feedback types adds more) and decides what it
  * does: whether it sends the work back, keeps the issue from done, or only a person can drop it.
+ *
+ * A note can carry up to 5 files (a .md brief, a screenshot, a log…), attached while writing it. They show as
+ * chips under the note; the person who wrote an open note can take one off. Agents read .md / .txt files inline
+ * and get the other files as links (get_feedback).
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Ban, CheckCircle2, CircleDot, FileCode, ListChecks, Loader2, MessageSquare, MoreHorizontal, Plus, RotateCcw, Smartphone } from 'lucide-react';
+import { Ban, CheckCircle2, CircleDot, FileCode, FileDown, FileText, ListChecks, Loader2, MessageSquare, MoreHorizontal, Plus, RotateCcw, Smartphone, X } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
 import { behaviourSummary, typeTone, type FeedbackType } from '@/lib/feedback-types';
 import { ago } from './types';
 
 type Status = 'open' | 'addressed' | 'wont_fix' | 'needs_more';
+
+/** A file attached to a note (the most a note takes — keep in step with MAX_ATTACHMENTS in the API). */
+const MAX_FILES = 5;
+export interface FeedbackFile {
+  id: string;
+  filename: string;
+  content_type?: string | null;
+  size?: number | null;
+  is_image: boolean;
+  url: string;
+}
 
 export interface FeedbackItemView {
   id: string;
@@ -41,6 +57,10 @@ export interface FeedbackItemView {
   addressed_at: string | null;
   resolved_by: { commit?: string; pr?: number; artifact_id?: string; note?: string; reopen_note?: string } | null;
   created_at: string | null;
+  /** Files attached to the note. */
+  attachments?: FeedbackFile[];
+  /** Is the person looking at this the note's author, and is it still open — can they take a file off? */
+  can_remove_files?: boolean;
 }
 interface Summary { total: number; addressed: number; open: number; blockers_open: number; text: string }
 interface FeedbackList {
@@ -67,6 +87,13 @@ const STATUS_TONE: Record<Status, string> = {
 };
 const STATUS_ICON = { open: CircleDot, needs_more: RotateCcw, addressed: CheckCircle2, wont_fix: Ban } as const;
 const ABOUT_ICON = { artifact: Smartphone, ac: ListChecks, file: FileCode, general: MessageSquare } as const;
+
+function prettySize(bytes?: number | null): string {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /** "charlie · round 1 · addressed in round 2 by coder-agent · a1b2c3d" */
 function metaLine(it: FeedbackItemView) {
@@ -113,10 +140,10 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
     return () => clearInterval(t);
   }, [load]);
 
-  const act = async (id: string, path: string, method: 'POST' | 'PATCH', body: object, done: string) => {
+  const act = async (id: string, path: string, method: 'POST' | 'PATCH' | 'DELETE', body: object | null, done: string) => {
     setBusy(id);
     try {
-      await apiFetch(`${base}${path}`, { method, body: JSON.stringify(body) });
+      await apiFetch(`${base}${path}`, body === null ? { method } : { method, body: JSON.stringify(body) });
       await load();
       onChanged?.();
       toast.success(done);
@@ -168,6 +195,29 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
                     </span>
                   </div>
                   <p className="mt-0.5 text-[12px] leading-[17px] text-muted-foreground">{metaLine(it)}</p>
+                  {!!it.attachments?.length && (
+                    <ul aria-label="Attached files" className="mt-1.5 flex flex-wrap gap-1.5">
+                      {it.attachments.map((f) => (
+                        <li key={f.id} className="inline-flex max-w-full items-center rounded border bg-muted text-[12px]">
+                          <a href={f.url} target="_blank" rel="noreferrer" title={f.filename}
+                            className="inline-flex min-w-0 items-center gap-1.5 rounded px-2 py-0.5 outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
+                            {/\.(md|markdown|txt)$/i.test(f.filename)
+                              ? <FileText aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                              : <FileDown aria-hidden className="h-3.5 w-3.5 shrink-0" />}
+                            <span className="max-w-[16rem] truncate">{f.filename}</span>
+                            {!!f.size && <span className="shrink-0 text-muted-foreground">{prettySize(f.size)}</span>}
+                          </a>
+                          {it.can_remove_files && !closed && (
+                            <button type="button" aria-label={`Remove ${f.filename}`} disabled={busy === it.id}
+                              onClick={() => act(it.id, `/${it.id}/attachments/${f.id}`, 'DELETE', null, 'File removed from the note')}
+                              className="mr-0.5 grid h-5 w-5 shrink-0 place-items-center rounded text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60">
+                              <X aria-hidden className="h-3 w-3" />
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </div>
                 <span className={cn('mt-0.5 inline-flex shrink-0 items-center gap-1 text-[12px] font-medium', STATUS_TONE[it.status])}>
                   <StatusIcon aria-hidden className="h-3.5 w-3.5" />{it.status_label}
@@ -212,7 +262,7 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
       )}
 
       {adding && (
-        <AddFeedback base={base} options={data.about_options} types={types} canSendBack={!!data.can_send_back}
+        <AddFeedback base={base} owner={owner} repo={repo} options={data.about_options} types={types} canSendBack={!!data.can_send_back}
           onDone={async (added) => {
             setAdding(false);
             if (added) { await load(); onChanged?.(); }
@@ -223,8 +273,8 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
   );
 }
 
-function AddFeedback({ base, options, types, canSendBack, onDone }: {
-  base: string; options: FeedbackList['about_options']; types: FeedbackType[]; canSendBack: boolean;
+function AddFeedback({ base, owner, repo, options, types, canSendBack, onDone }: {
+  base: string; owner: string; repo: string; options: FeedbackList['about_options']; types: FeedbackType[]; canSendBack: boolean;
   onDone: (added: boolean) => void;
 }) {
   const [severity, setSeverity] = useState<string>(() => (types.some((t) => t.key === 'should') ? 'should' : types[0]?.key ?? 'should'));
@@ -234,18 +284,24 @@ function AddFeedback({ base, options, types, canSendBack, onDone }: {
   const [about, setAbout] = useState('general');
   const [body, setBody] = useState('');
   const [saving, setSaving] = useState(false);
+  const [files, setFiles] = useState<UploadedAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
   const ids = useId();
   const text = useRef<HTMLTextAreaElement>(null);
   useEffect(() => { text.current?.focus(); }, []);
 
   const submit = async () => {
-    if (!body.trim() || saving) return;
+    if (!body.trim() || saving || uploading) return;
     setSaving(true);
     const [kind, id] = about.split(':');
     try {
       const res = await apiFetch<{ sent_back?: number | null }>(base, {
         method: 'POST',
-        body: JSON.stringify({ body: body.trim(), severity, ...(kind === 'build' ? { artifact_id: id } : kind === 'ac' ? { ac: id } : {}) }),
+        body: JSON.stringify({
+          body: body.trim(), severity,
+          ...(kind === 'build' ? { artifact_id: id } : kind === 'ac' ? { ac: id } : {}),
+          ...(files.length ? { attachment_ids: files.map((f) => f.id) } : {}),
+        }),
       });
       toast.success(res?.sent_back ? `Feedback added — sent back for round ${res.sent_back}` : 'Feedback added');
       onDone(true);
@@ -284,6 +340,8 @@ function AddFeedback({ base, options, types, canSendBack, onDone }: {
         placeholder="What should change?" aria-describedby={`${ids}-hint`}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }}
         className="block w-full resize-y rounded-md border bg-background px-2.5 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
+      <AttachmentUploader owner={owner} repo={repo} filesOnly maxFiles={MAX_FILES} value={files} onChange={setFiles}
+        onUploadingChange={setUploading} />
       <div className="flex items-center gap-2">
         <span id={`${ids}-hint`} className="text-[11.5px] text-muted-foreground">
           {willSendBack
@@ -294,7 +352,7 @@ function AddFeedback({ base, options, types, canSendBack, onDone }: {
         </span>
         <button type="button" onClick={() => onDone(false)}
           className="ml-auto h-7 rounded-md px-2.5 text-[12.5px] font-medium text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
-        <button type="submit" disabled={!body.trim() || saving}
+        <button type="submit" disabled={!body.trim() || saving || uploading}
           className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-3 text-[12.5px] font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:opacity-60">
           {saving && <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />}{willSendBack ? 'Add & send back' : 'Add'}
         </button>

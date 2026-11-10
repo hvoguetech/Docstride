@@ -78,17 +78,84 @@ def plan_rollup(steps) -> dict:
             "skipped": counts["skipped"], "pending": counts["pending"]}
 
 
-def plan_view(db: Session, issue: Issue) -> dict:
+def snapshot_plan(db: Session, issue: Issue, rnd) -> None:
+    """A round is ending: keep the plan as it stands on the round (step 4). An issue with no plan stores
+    nothing. Called from ``rounds._close``, the one place every round ends (sent back, check failed,
+    superseded, accepted)."""
     steps = _steps(db, issue)
+    if not steps:
+        rnd.plan_snapshot = None
+        return
+    roll = plan_rollup(steps)
+    rnd.plan_snapshot = {
+        "steps": [{"title": s.title, "detail": s.detail, "status": s.status} for s in steps],
+        "done": roll["done"], "total": roll["total"], "skipped": roll["skipped"],
+        "version": issue.plan_version or 0,
+    }
+
+
+def carry_over_plan(db: Session, issue: Issue, rnd) -> None:
+    """The next round opened: it starts with only the steps that were not finished (step 4). Finished and
+    skipped steps leave the live plan — the closed round's snapshot has them. Pending steps stay; a step that
+    was "doing" goes back to pending, since nobody is doing it yet. Carried steps are tagged with the new
+    round. The plan version moves on, so an agent holding the old copy gets the "the plan changed meanwhile"
+    409 rather than overwriting this round's plan. An issue with no plan is left alone."""
+    steps = _steps(db, issue)
+    if not steps:
+        return
+    left = []
+    for st in steps:
+        if st.status in ("done", "skipped"):
+            db.delete(st)
+        else:
+            if st.status == "doing":
+                st.status = "pending"
+            left.append(st)
+    for i, st in enumerate(left):
+        st.position = i
+        st.round_id = rnd.id
+    issue.plan_version = (issue.plan_version or 0) + 1
+    issue.plan_updated_at = func.now()
+    db.flush()
+
+
+def _earlier_rounds(db: Session, issue: Issue, shown_id) -> list[dict]:
+    """Rounds that ended with a plan, newest first, each with its steps and counts (read-only)."""
+    from ..models.round import IssueRound
+    rows = (db.query(IssueRound).filter(IssueRound.issue_id == issue.id, IssueRound.plan_snapshot.isnot(None))
+            .order_by(IssueRound.number.desc()).all())
+    out = []
+    for r in rows:
+        if shown_id is not None and r.id == shown_id:
+            continue
+        snap = r.plan_snapshot or {}
+        out.append({"id": str(r.id), "number": r.number, "outcome": r.outcome, "trigger": r.trigger,
+                    "closed_at": _iso(r.closed_at),
+                    "done": snap.get("done", 0), "total": snap.get("total", len(snap.get("steps") or [])),
+                    "skipped": snap.get("skipped", 0),
+                    "steps": [{"position": i + 1, "title": x.get("title"), "detail": x.get("detail"),
+                               "status": x.get("status")} for i, x in enumerate(snap.get("steps") or [])]})
+    return out
+
+
+def plan_view(db: Session, issue: Issue) -> dict:
+    from . import rounds
+    steps = _steps(db, issue)
+    closed_issue = getattr(issue.state, "value", issue.state) == "closed"
+    rnd = rounds.current_round(db, issue) or (rounds.latest_round(db, issue) if closed_issue else None)
     return {
         "issue_number": issue.number,
         "version": issue.plan_version or 0,
         "updated_at": _iso(issue.plan_updated_at),
         "updated_by": _user_ref(db, issue.plan_updated_by_id),
         "written_by": _user_ref(db, issue.plan_written_by_id or issue.plan_updated_by_id),
+        # The steps are the current round's plan (step 4); earlier rounds' final plans are read-only below.
+        "round": ({"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal}
+                  if rnd is not None else None),
         "steps": [{"id": str(s.id), "position": i + 1, "title": s.title, "text": s.title, "detail": s.detail,
                    "status": s.status, "updated_at": _iso(s.updated_at)} for i, s in enumerate(steps)],
         "rollup": plan_rollup(steps),
+        "earlier_rounds": _earlier_rounds(db, issue, rnd.id if rnd is not None else None),
     }
 
 

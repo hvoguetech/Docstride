@@ -92,6 +92,25 @@ async def send_back(owner: str, repo: str, number: int, data: SendBackIn, db: Se
     return issue_next.next_view(db, issue, repository, current_user)
 
 
+class SpecChangeIn(BaseModel):
+    action: str = Field(..., description="start_round | keep_going")
+
+
+@router.post("/{number}/rounds/spec-change")
+async def spec_change(owner: str, repo: str, number: int, data: SpecChangeIn, db: Session = Depends(get_db),
+                      current_user: User = Depends(get_current_user_or_api_key)):
+    """A linked spec changed while a round is open: start the next round against the new version, or keep
+    going on it (people only — an agent never decides). 409 when someone already handled it."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
+    out = issue_next.spec_change(db, repository, issue, current_user, data.action)
+    from ..services import rounds
+    await rounds.flush_events(db, repository, current_user)
+    from .agent import _emit_status_changed
+    await _emit_status_changed(issue, out["old_status"], issue.status, current_user, repository)
+    return issue_next.next_view(db, issue, repository, current_user)
+
+
 @router.post("/{number}/next/unblock")
 async def unblock(owner: str, repo: str, number: int, db: Session = Depends(get_db),
                   current_user: User = Depends(get_current_user)):

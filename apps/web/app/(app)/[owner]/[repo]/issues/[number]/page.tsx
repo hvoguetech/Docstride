@@ -548,7 +548,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
-        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', artifact_recorded: 'recorded a build', feedback_added: 'gave feedback', feedback_addressed: 'addressed feedback', feedback_updated: 'updated feedback', phases_changed: 'changed the phases',
+        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', artifact_recorded: 'recorded a build', feedback_added: 'gave feedback', feedback_addressed: 'addressed feedback', feedback_updated: 'updated feedback', phases_changed: 'changed the phases', spec_change_decided: 'handled a spec change',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
@@ -630,8 +630,9 @@ export default function IssuePage() {
       })
       .catch(() => {});
   };
-  // After a flow action (pick up, route, hand to, split, close…): refresh the flow and the work.
-  const onFlowChanged = () => { refreshJournal(); void reloadFlow(); };
+  // After a flow action (pick up, route, hand to, split, close…): refresh the flow and the work — and the linked
+  // documents, since starting a round after a spec change (or keeping going) moves the pin to the new version.
+  const onFlowChanged = () => { refreshJournal(); void reloadFlow(); void refetchLinkedDocs().catch(() => {}); };
   // Tracks and phases (docs/agent-loop-plan.md, step 1): the tracks this issue can move to and whether it
   // picked one itself (null = it follows the project's default).
   const [customizeOpen, setCustomizeOpen] = useState(false);

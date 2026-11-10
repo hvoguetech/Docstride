@@ -760,7 +760,11 @@ def update_plan_step(issue_number: int, step: str, status: str = "", title: str 
 
 @mcp.tool()
 def get_plan(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """The issue's current plan: steps with status, version, and a done/total rollup."""
+    """The issue's plan for the round that is open: `steps` with status, `version`, a done/total `rollup`
+    and `round` (its number and goal). Each round has its own plan: when a round ends its plan is saved and
+    the next round starts with only the steps that were not finished (a step you were "doing" goes back to
+    pending), so re-read the plan when a new round opens. `earlier_rounds` (newest first) holds what each
+    earlier round's plan finished, read-only — start there in round 2 or later to see what is already done."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/plan")
 
@@ -787,8 +791,11 @@ def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: s
     it's about (a build, an AC, file + line, general), its type (blocker / should / nit by default,
     or one your workspace added — ``severity`` holds the type's key; ``type`` says what it does) and
     the round it was given in, plus ``feedback_summary`` ("3 of 4 addressed · 1 blocker open") and
-    ``feedback_types`` (the types you can give). Fix them, then address_feedback(item_id, …) each
-    one."""
+    ``feedback_types`` (the types you can give). A person can attach files to a note: each item's
+    ``attachments`` lists them (name, size, ``url``); a .md or .txt file also carries its ``text``
+    (``text_truncated`` when cut, ``text_omitted`` when it is too big to inline — download the
+    ``url`` then). Read them before you start. Fix the items, then address_feedback(item_id, …)
+    each one."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/feedback",
                     params={"peek": "true"} if peek else None)

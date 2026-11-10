@@ -38,6 +38,9 @@ class IssueRound(Base):
     closed_at = Column(DateTime(timezone=True), nullable=True)
     closed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     outcome = Column(String(20), nullable=True)           # ROUND_OUTCOMES
+    # The issue's plan as it stood when the round ended (step 4): {steps: [{title, detail, status}], done,
+    # total, skipped, version}. NULL = the issue had no plan then (or the round ended before this existed).
+    plan_snapshot = Column(JSONB, nullable=True)
 
     opened_by = relationship("User", foreign_keys=[opened_by_id])
     closed_by = relationship("User", foreign_keys=[closed_by_id])

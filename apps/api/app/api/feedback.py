@@ -4,6 +4,10 @@ GET   /repos/{owner}/{repo}/issues/{n}/feedback-items                the items, 
 POST  /repos/{owner}/{repo}/issues/{n}/feedback-items                give feedback (add_feedback)
 POST  /repos/{owner}/{repo}/issues/{n}/feedback-items/{id}/address   addressed / won't fix, with what resolved it (address_feedback)
 PATCH /repos/{owner}/{repo}/issues/{n}/feedback-items/{id}           a person changes severity or reopens it
+DELETE /repos/{owner}/{repo}/issues/{n}/feedback-items/{id}/attachments/{attachment_id}   the note's author removes a file
+
+A note carries up to 5 files: upload each with POST /repos/{owner}/{repo}/attachments, then send the ids as
+``attachment_ids`` when giving the feedback.
 """
 from typing import Optional
 
@@ -32,6 +36,8 @@ class FeedbackIn(BaseModel):
     ac: Optional[str] = Field(None, max_length=80, description="…or an acceptance criterion (id or ref, e.g. AC-2)")
     file: Optional[str] = Field(None, max_length=500, description="…or a file in the code")
     line: Optional[int] = Field(None, ge=1)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=20,
+                                      description="Files to attach (up to 5): ids from POST /repos/{owner}/{repo}/attachments")
 
 
 class AddressIn(BaseModel):
@@ -52,7 +58,7 @@ class FeedbackPatch(BaseModel):
 async def list_items(owner: str, repo: str, number: int, db: Session = Depends(get_db),
                      current_user: User = Depends(get_current_user_or_api_key)):
     _repository, issue = _issue(owner, repo, number, db, current_user)
-    return feedback.list_view(db, issue)
+    return feedback.list_view(db, issue, current_user)
 
 
 @router.post("/{number}/feedback-items", status_code=201)
@@ -67,7 +73,7 @@ async def add_item(owner: str, repo: str, number: int, data: FeedbackIn, db: Ses
     repository, issue = _issue(owner, repo, number, db, current_user)
     issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.add(db, issue, current_user, body=data.body, severity=data.severity, artifact_id=data.artifact_id,
-                      ac=data.ac, file=data.file, line=data.line)
+                      ac=data.ac, file=data.file, line=data.line, attachment_ids=data.attachment_ids)
     sent_back = feedback.maybe_send_back(db, repository, issue, current_user, it)
     db.commit()
     db.refresh(it)
@@ -82,6 +88,19 @@ async def address_item(owner: str, repo: str, number: int, item_id: str, data: A
     issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.address(db, issue, current_user, item_id, status=data.status, commit=data.commit, pr=data.pr,
                           artifact_id=data.artifact_id, note=data.note)
+    db.commit()
+    db.refresh(it)
+    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}
+
+
+@router.delete("/{number}/feedback-items/{item_id}/attachments/{attachment_id}")
+async def remove_item_attachment(owner: str, repo: str, number: int, item_id: str, attachment_id: str,
+                                 db: Session = Depends(get_db),
+                                 current_user: User = Depends(get_current_user_or_api_key)):
+    """The person who wrote a note takes one of its files off, while the note is still open."""
+    _repository, issue = _issue(owner, repo, number, db, current_user)
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
+    it = feedback.remove_attachment(db, issue, current_user, item_id, attachment_id)
     db.commit()
     db.refresh(it)
     return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}

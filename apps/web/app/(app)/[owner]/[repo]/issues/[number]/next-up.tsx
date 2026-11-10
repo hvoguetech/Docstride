@@ -10,7 +10,7 @@ import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
-import { AlertTriangle, Bell, Bot, CheckCircle2, CircleDot, Clock, FileText, Hand, HelpCircle, Loader2, MessageSquare, Pause, Play, Undo2, Unlock, User, Users } from 'lucide-react';
+import { AlertTriangle, Bell, Bot, CheckCircle2, CircleDot, Clock, FastForward, FileText, Hand, HelpCircle, Loader2, MessageSquare, Pause, Play, Repeat, Undo2, Unlock, User, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { formatDateTime } from '@/lib/format-date';
 import { ago, type LedgerAction, type LedgerItem, type NextView, type Owner } from './types';
@@ -35,6 +35,7 @@ const KIND_ICON: Record<string, JSX.Element> = {
   blocked: <Pause className="h-4 w-4 text-red-600" />,
   stuck: <AlertTriangle className="h-4 w-4 text-red-600" />,
   spec: <FileText className="h-4 w-4 text-amber-600" />,
+  spec_change: <FileText className="h-4 w-4 text-amber-600" />,
   blocked_by: <Pause className="h-4 w-4 text-muted-foreground" />,
   owes_answer: <HelpCircle className="h-4 w-4 text-indigo-600" />,
   building: <CircleDot className="h-4 w-4 text-indigo-600" />,
@@ -54,6 +55,8 @@ const ACTION_ICON: Partial<Record<LedgerAction['key'], JSX.Element>> = {
   ask_agent: <MessageSquare aria-hidden className="mr-1 h-3.5 w-3.5" />,
   send_back: <Undo2 aria-hidden className="mr-1 h-3.5 w-3.5" />,
   unblock: <Play aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  start_round: <Repeat aria-hidden className="mr-1 h-3.5 w-3.5" />,
+  keep_going: <FastForward aria-hidden className="mr-1 h-3.5 w-3.5" />,
 };
 
 export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare }: {
@@ -79,6 +82,9 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
       onChanged();
     } catch (e: any) {
       toast.error(e?.message || 'That didn’t work');
+      // A 409 means someone else moved first: redraw so the line is gone (or says what it says now), rather than
+      // leaving a button that can't work (step 6).
+      if (e?.status === 409) onChanged();
     } finally { setBusy(null); }
   };
 
@@ -111,6 +117,12 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
       case 'continue_round':
         // A check failed past the round limit: the person starts the next round (step 3).
         return run(k, () => apiFetch(`${base}/rounds/continue`, { method: 'POST' }), 'Started the next round');
+      case 'start_round':
+        // A linked spec moved on while this round is open: replace the round and start the next (step 5).
+        return run(k, () => apiFetch(`${base}/rounds/spec-change`, { method: 'POST', body: JSON.stringify({ action: 'start_round' }) }), 'Started the next round');
+      case 'keep_going':
+        // …or carry on with the new version of the spec, same round.
+        return run(k, () => apiFetch(`${base}/rounds/spec-change`, { method: 'POST', body: JSON.stringify({ action: 'keep_going' }) }), 'Kept going on the new spec');
       case 'route':
         setRouting(true);
         return;
@@ -206,7 +218,7 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
                             </span>
                           );
                         }
-                        const primary = a.key === 'close' || a.key === 'pick_up' || a.key === 'continue_round';
+                        const primary = a.key === 'close' || a.key === 'pick_up' || a.key === 'continue_round' || a.key === 'start_round';
                         return (
                           <Button key={k} size="sm" variant={primary ? 'default' : 'outline'} className="h-7 px-2.5 text-xs"
                             disabled={busy === k || a.enabled === false} title={a.enabled === false ? 'The definition of done isn’t met yet' : undefined}

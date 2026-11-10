@@ -258,3 +258,99 @@ def test_two_admins_adding_the_same_feedback_type_give_one_201_and_one_409():
             s.query(Workspace).filter(Workspace.id == ws_id).delete()
             s.query(User).filter(User.id == user_id).delete()
             s.commit()
+
+
+def test_two_clicks_on_the_spec_change_prompt_give_one_200_and_one_409():
+    """A linked spec moves on while a round is open, and two people press the prompt's buttons at the same moment
+    — one Start round, one Keep going. The issue lock lets one through; the other then finds the spec already
+    re-pinned and is told someone already handled it. So the issue ends with one decision applied whole: either a
+    second round (and a re-pinned link) or the same single round (and a re-pinned link) — never both.
+
+    Writes a throwaway user, repository, issue, spec and round, committed so both requests (each with its own
+    connection) can see them, and removes them again."""
+    import threading
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import and_
+
+    from app.core.security import get_password_hash
+    from app.main import app
+    from app.middleware.auth import get_current_user, get_current_user_or_api_key
+    from app.models.document import Document, DocumentRevision
+    from app.models.issue import IssueState
+    from app.models.reference import issue_document_table
+    from app.models.repository import Repository, RepositoryVisibility
+    from app.models.round import Handoff, IssueRound
+    from app.models.user import User
+    from app.services import rounds
+
+    tag = uuid.uuid4().hex[:8]
+    with Session(engine, expire_on_commit=False) as s:
+        user = User(username=f"race_{tag}", email=f"race_{tag}@test.local",
+                    password_hash=get_password_hash("password123"), user_type="human")
+        s.add(user)
+        s.flush()
+        repo = Repository(owner_id=user.id, name=f"race_{tag}", visibility=RepositoryVisibility.PRIVATE)
+        s.add(repo)
+        s.flush()
+        issue = Issue(repository_id=repo.id, number=1, title="Race", author_id=user.id, state=IssueState.OPEN)
+        s.add(issue)
+        doc = Document(repository_id=repo.id, title=f"Spec {tag}", author_id=user.id, readiness="agent_ready")
+        s.add(doc)
+        s.flush()
+        revs = []
+        for n in (1, 2):
+            rev = DocumentRevision(document_id=doc.id, revision_number=n, editor_id=user.id, title=doc.title,
+                                   content_json={"type": "doc", "content": []}, content_html="", content_text=f"v{n}")
+            s.add(rev)
+            s.flush()
+            revs.append(rev)
+        doc.current_revision_id = revs[1].id          # the spec is at v2 …
+        s.execute(issue_document_table.insert().values(issue_id=issue.id, document_id=doc.id,
+                                                       linked_revision_id=revs[0].id))   # … the issue was built on v1
+        rounds.on_claim(s, issue, repo, user)         # round 1 is open, the user holds its first phase
+        s.commit()
+        owner_name, repo_name, issue_id, issue_number, repo_id, doc_id, user_id = (
+            user.username, repo.name, issue.id, issue.number, repo.id, doc.id, user.id)
+        v2 = revs[1].id
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_current_user_or_api_key] = lambda: user
+    results, gate = [], threading.Barrier(2)
+
+    def press(action):
+        client = TestClient(app)
+        gate.wait()                                           # both press together
+        r = client.post(f"/api/v1/repos/{owner_name}/{repo_name}/issues/{issue_number}/rounds/spec-change",
+                        json={"action": action})
+        results.append((r.status_code, action, r.json()))
+
+    try:
+        threads = [threading.Thread(target=press, args=(a,)) for a in ("start_round", "keep_going")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert sorted(code for code, _, _ in results) == [200, 409], results
+        winner = next(action for code, action, _ in results if code == 200)
+        loser = next(body for code, _, body in results if code == 409)
+        assert loser["detail"] == "Someone already handled this spec change", loser
+        with Session(engine) as s:
+            numbers = [r.number for r in s.query(IssueRound).filter(IssueRound.issue_id == issue_id).order_by(IssueRound.number)]
+            pinned = s.execute(issue_document_table.select().where(and_(
+                issue_document_table.c.issue_id == issue_id, issue_document_table.c.document_id == doc_id))).first()
+            assert pinned.linked_revision_id == v2                      # re-pinned once, to where the spec is now
+            assert numbers == ([1, 2] if winner == "start_round" else [1])   # exactly the winner's decision
+    finally:
+        app.dependency_overrides.clear()
+        with Session(engine) as s:
+            s.query(Handoff).filter(Handoff.issue_id == issue_id).delete()
+            s.query(IssueRound).filter(IssueRound.issue_id == issue_id).delete()
+            s.execute(issue_document_table.delete().where(issue_document_table.c.issue_id == issue_id))
+            s.query(Document).filter(Document.id == doc_id).update({"current_revision_id": None})
+            s.query(DocumentRevision).filter(DocumentRevision.document_id == doc_id).delete()
+            s.query(Document).filter(Document.id == doc_id).delete()
+            s.query(Issue).filter(Issue.id == issue_id).delete()
+            s.query(Repository).filter(Repository.id == repo_id).delete()
+            s.query(User).filter(User.id == user_id).delete()
+            s.commit()

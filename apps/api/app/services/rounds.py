@@ -292,9 +292,14 @@ def _new_handoff(db: Session, rnd: IssueRound, issue, repository, phase: dict, a
 
 
 def _close(db: Session, rnd: IssueRound, actor, outcome: str, result: Optional[dict] = None) -> None:
+    from ..models.issue import Issue
+    from . import agent_journal
     now = _now()
     rnd.closed_at, rnd.outcome = now, outcome
     rnd.closed_by_id = actor.id if actor is not None else None
+    issue = db.get(Issue, rnd.issue_id)
+    if issue is not None:
+        agent_journal.snapshot_plan(db, issue, rnd)   # the plan as the round leaves it (step 4)
     for h in db.query(Handoff).filter(Handoff.round_id == rnd.id, Handoff.status.in_(OPEN_HANDOFF)).all():
         h.status = "cancelled" if outcome == "superseded" else "done"
         h.done_at = now
@@ -316,6 +321,10 @@ def open_round(db: Session, issue, repository, actor, *, trigger: str, goal: Opt
                      opened_by_id=actor.id if actor is not None else None)
     db.add(rnd)
     db.flush()
+    if last is not None:
+        # The next round starts with what was not finished (step 4); round 1 keeps any plan written before it.
+        from . import agent_journal
+        agent_journal.carry_over_plan(db, issue, rnd)
     activity_log.record_event(db, "round_opened", issue=issue, actor=actor.username if actor else None,
                               actor_id=actor.id if actor else None, new_value=f"Round {rnd.number}",
                               comment=goal or TRIGGER_TEXT.get(trigger, trigger))
@@ -556,13 +565,26 @@ def continue_round(db: Session, issue, repository, user) -> IssueRound:
     rnd = current_round(db, issue)
     h = open_handoff(db, rnd)
     if h is None or not (h.result or {}).get("check_in"):
-        _conflict(f"#{issue.number} isn't waiting for a person to start another round")
+        _conflict(f"Someone already started the next round on #{issue.number}.")
     check = db.get(Check, h.result.get("check_id")) if h.result.get("check_id") else None
     new = _next_round(db, issue, repository, user, outcome="check_failed", trigger="check_failed",
                       goal=h.result.get("goal") or h.note or "A check failed",
                       result={"check_id": h.result.get("check_id"), "continued_by": user.username})
     if check is not None:
         check.opened_round_id = new.id
+    return new
+
+
+def on_spec_change(db: Session, issue, repository, actor, goal: str) -> IssueRound:
+    """A person starts the next round because a linked spec moved on (step 5). The open round closes as
+    *superseded* — whoever holds a hand-off in it (an agent mid-build included) has it cancelled — and round
+    N+1 opens with the change as its goal. Its first phase goes back to whoever implemented last round, as a
+    pending hand-off: an agent reads the new goal in ``get_issue_next`` and takes it with ``claim_handoff``.
+    The claim-lock is released with the cancelled hand-off and the board status is back to in progress."""
+    new = _next_round(db, issue, repository, actor, outcome="superseded", trigger="spec_change", goal=goal,
+                      result={"spec_change": True})
+    issue.is_locked, issue.locked_by_id, issue.locked_at, issue.lock_reason = False, None, None, None
+    issue.status = "in_progress"
     return new
 
 
@@ -696,9 +718,12 @@ def history(db: Session, issue, exclude: Optional[str] = None) -> list[dict]:
             if name and (not chain or chain[-1] != name):
                 chain.append(name)
         reason = next(((x.result or {}).get("reason") for x in rnd.handoffs if (x.result or {}).get("reason")), None)
+        snap = rnd.plan_snapshot or None
         out.append({"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal,
                     "outcome": rnd.outcome, "opened_at": _iso(rnd.opened_at), "closed_at": _iso(rnd.closed_at),
-                    "closed_by": _ref(rnd.closed_by), "reason": reason, "chain": chain})
+                    "closed_by": _ref(rnd.closed_by), "reason": reason, "chain": chain,
+                    # what the plan read when the round ended — "2 of 3 steps" (step 4); None = no plan then
+                    "plan": ({"done": snap.get("done", 0), "total": snap.get("total", 0)} if snap else None)})
     return out
 
 

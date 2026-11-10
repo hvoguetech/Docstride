@@ -7,7 +7,7 @@ export interface Owner { kind: OwnerKind; username: string | null }
 
 export interface LedgerAction {
   key: 'answer' | 'close' | 'send_back' | 'open_spec' | 'unblock' | 'nudge' | 'release' | 'open_issue'
-    | 'ask_agent' | 'route' | 'pick_up' | 'hand_on' | 'continue_round';
+    | 'ask_agent' | 'route' | 'pick_up' | 'hand_on' | 'continue_round' | 'start_round' | 'keep_going';
   label?: string;
   enabled?: boolean;
   question_id?: string;
@@ -117,6 +117,8 @@ export interface RoundSummary {
   closed_by: UserRef | null;
   reason: string | null;
   chain: string[];
+  /** What the plan read when the round ended ("2 of 3 steps"); null when it had no plan. */
+  plan?: { done: number; total: number } | null;
 }
 
 export interface NextView {

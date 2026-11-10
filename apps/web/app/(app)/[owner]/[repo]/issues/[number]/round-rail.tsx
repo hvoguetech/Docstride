@@ -112,7 +112,7 @@ function roundLine(round: RoundView) {
     return <>· sent back{by ? ` by ${by}` : ''}{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
   if (round.trigger === 'feedback')
     return <>· sent back{by ? ` by ${by}` : ''} with feedback{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
-  if (round.trigger === 'check_failed' && round.goal) {
+  if ((round.trigger === 'check_failed' || round.trigger === 'spec_change') && round.goal) {
     const at = round.goal.indexOf(': ');
     return at > 0 ? <>· {round.goal.slice(0, at).replace(/^./, (c) => c.toLowerCase())}: <q className="text-foreground">{round.goal.slice(at + 2)}</q></> : <>· {round.goal}</>;
   }
@@ -218,6 +218,7 @@ export function RoundSummaryRow({ r }: { r: RoundSummary }) {
         </span>
       )}
       {(r.reason || r.goal) && <span className="min-w-0 truncate">· <q className="text-foreground/80">{r.reason || r.goal}</q></span>}
+      {r.plan && r.plan.total > 0 && <span className="shrink-0">· plan {r.plan.done} of {r.plan.total}</span>}
       {r.closed_at && <span className="ml-auto shrink-0">{ago(r.closed_at)}</span>}
     </li>
   );

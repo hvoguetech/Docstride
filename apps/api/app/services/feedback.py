@@ -10,6 +10,9 @@ tagged with the round it was given in and the round, actor and commit / PR / bui
 * ``update`` — a person changes severity or status (reopen → needs_more).
 * ``from_comment`` — the old ``mark_feedback_addressed`` on a comment keeps working: the comment becomes an
   addressed item.
+* attachments — a person can attach up to ``MAX_ATTACHMENTS`` files to a note (uploaded first through the
+  repo's attachments endpoint, then linked here as source ``feedback_item``). The Feedback card lists them; an
+  agent's ``get_feedback`` gets .md / .txt files as text and every other file as a link.
 * ``summary`` / ``gate_item`` — "3 of 4 addressed · 1 blocker open"; an open note of a type that blocks
   closing keeps the issue from done.
 
@@ -31,6 +34,15 @@ from ..models.feedback import FEEDBACK_STATUSES, RESOLVED_STATUSES, FeedbackItem
 from . import feedback_types
 
 STATUS_LABEL = {"open": "open", "addressed": "addressed", "wont_fix": "won't fix", "needs_more": "needs more"}
+
+# Files on a note. Text files go to the agent as text (a Markdown brief, a log), capped so one note can't flood
+# a get_feedback answer; every other file reaches it as a link.
+ATTACHMENT_SOURCE = "feedback_item"
+MAX_ATTACHMENTS = 5
+INLINE_TEXT_EXTENSIONS = ("md", "markdown", "txt")
+INLINE_TEXT_LIMIT = 20_000            # characters of one file handed to an agent
+INLINE_TEXT_MAX_FILE_BYTES = 1_000_000  # a bigger text file is a link only (not read at all)
+INLINE_TEXT_BUDGET = 60_000           # characters of file text in one get_feedback answer
 
 
 def _iso(dt) -> Optional[str]:
@@ -127,10 +139,74 @@ def _tmap_of_item(db: Session, it: FeedbackItem) -> dict:
     return _tmap(db, issue) if issue is not None else feedback_types.type_map(db, None)
 
 
-def item_dict(db: Session, it: FeedbackItem, tmap: Optional[dict] = None) -> dict:
+def _repo_ref(db: Session, issue) -> tuple[str, str]:
+    """(owner, repo) names of the issue's repository — what an attachment's download URL is built from."""
+    repository = issue.repository
+    return repository.owner.username, repository.name
+
+
+def _attachments_by_item(db: Session, item_ids) -> dict:
+    """The files of several notes in one query: {item id → [Attachment, …]} in the order they were added."""
+    from ..models.attachment import Attachment
+    ids = list(item_ids)
+    out: dict = {}
+    if not ids:
+        return out
+    rows = (db.query(Attachment).filter(Attachment.source_type == ATTACHMENT_SOURCE, Attachment.source_id.in_(ids))
+            .order_by(Attachment.created_at, Attachment.filename).all())
+    for a in rows:
+        out.setdefault(a.source_id, []).append(a)
+    return out
+
+
+def _is_text_file(a) -> bool:
+    name = (a.filename or "").rsplit(".", 1)
+    return len(name) == 2 and name[1].lower() in INLINE_TEXT_EXTENSIONS
+
+
+def _attachment_view(a, owner: str, repo: str, budget: Optional[list] = None) -> dict:
+    """One file of a note. ``budget`` (a one-item list: characters left) is given when an agent is reading:
+    a .md / .txt file then carries its text (``text``; ``text_truncated`` when it was cut) — or
+    ``text_omitted`` when it is too big, or the answer already holds enough text, and the link is what's left."""
+    from . import attachments as attachments_service
+    out = {"id": str(a.id), "filename": a.filename, "content_type": a.content_type, "size": a.size_bytes,
+           "is_image": bool(a.is_image), "url": attachments_service.download_url(owner, repo, a)}
+    if budget is None or not _is_text_file(a):
+        return out
+    if (a.size_bytes or 0) > INLINE_TEXT_MAX_FILE_BYTES or budget[0] <= 0 or not a.blob_key:
+        out["text_omitted"] = True
+        return out
+    from .object_store import blob_store
+    try:
+        raw = blob_store.get_bytes(a.blob_key)
+    except Exception:
+        out["text_omitted"] = True
+        return out
+    text = raw.decode("utf-8", errors="replace")
+    room = min(INLINE_TEXT_LIMIT, budget[0])
+    out["text_truncated"] = len(text) > room
+    out["text"] = text[:room]
+    budget[0] -= len(out["text"])
+    return out
+
+
+def item_dict(db: Session, it: FeedbackItem, tmap: Optional[dict] = None, *, files: Optional[dict] = None,
+              repo_ref: Optional[tuple] = None, budget: Optional[list] = None, viewer_id=None) -> dict:
+    """``files`` ({item id → attachments}) and ``repo_ref`` ((owner, repo)) come from a caller listing many
+    notes, so they cost one query between them; ``budget`` turns on the agent's view of the files (text);
+    ``viewer_id`` (the person looking) decides ``can_remove_files``: the note's author, while it is still open."""
     rb = it.resolved_by or {}
     t = feedback_types.type_for(db, None, it.severity, tmap if tmap is not None else _tmap_of_item(db, it))
+    if files is None:
+        files = _attachments_by_item(db, [it.id])
+    mine = files.get(it.id, [])
+    if mine and repo_ref is None:
+        from ..models.issue import Issue
+        repo_ref = _repo_ref(db, db.get(Issue, it.issue_id))
     return {"id": str(it.id), "body": it.body, "severity": it.severity,
+            "attachments": [_attachment_view(a, repo_ref[0], repo_ref[1], budget) for a in mine],
+            "can_remove_files": bool(mine and viewer_id is not None and it.author_id == viewer_id
+                                     and it.status not in RESOLVED_STATUSES),
             "type": {"key": t.key, "label": t.label, "color": t.color, "sends_back": t.sends_back,
                      "blocks_closing": t.blocks_closing, "person_only_drop": t.person_only_drop},
             "status": it.status,
@@ -174,11 +250,12 @@ def can_send_back(db: Session, issue) -> bool:
     return issue.status == "dev_done" or (h is not None and h.status == "pending" and h.to_kind == "person")
 
 
-def list_view(db: Session, issue) -> dict:
+def list_view(db: Session, issue, viewer=None) -> dict:
     tmap = _tmap(db, issue)
     rows = items_of(db, issue, tmap)
     active = sorted((t for t in tmap.values() if not t.hidden), key=lambda t: (t.position, t.key))
-    return {"issue_number": issue.number, "items": [item_dict(db, r, tmap) for r in rows],
+    files, ref = _attachments_by_item(db, [r.id for r in rows]), _repo_ref(db, issue)
+    return {"issue_number": issue.number, "items": [item_dict(db, r, tmap, files=files, repo_ref=ref, viewer_id=getattr(viewer, "id", None)) for r in rows],
             "summary": summary(db, issue, rows, tmap), "about_options": about_options(db, issue),
             # The workspace's types the Add feedback form offers, and whether a sending-back note would send the
             # work back right now (the form's button reads "Add & send back" then).
@@ -204,12 +281,35 @@ def _log(db: Session, event: str, issue, actor, it: FeedbackItem, comment: str) 
                               actor_id=actor.id if actor else None, new_value=it.severity, comment=comment)
 
 
+def _claim_files(db: Session, issue, actor, attachment_ids) -> list:
+    """The uploads a note may carry: at most MAX_ATTACHMENTS, each uploaded by ``actor`` to this issue's repository
+    as a plain file and not attached to anything yet. Anything else is refused outright — a file the person
+    thinks they attached must not be dropped without a word."""
+    from ..models.attachment import Attachment
+    ids = list(dict.fromkeys(str(i) for i in (attachment_ids or []) if i))
+    if not ids:
+        return []
+    if len(ids) > MAX_ATTACHMENTS:
+        raise HTTPException(status_code=422, detail=f"Attach at most {MAX_ATTACHMENTS} files to one note")
+    wanted = [_uuid(i, "attachment id") for i in ids]
+    rows = []
+    if actor is not None:
+        rows = (db.query(Attachment)
+                .filter(Attachment.id.in_(wanted), Attachment.repository_id == issue.repository_id,
+                        Attachment.uploader_id == actor.id, Attachment.source_id.is_(None),
+                        (Attachment.kind == "file") | Attachment.kind.is_(None)).all())
+    if len(rows) != len(wanted):
+        raise HTTPException(status_code=422, detail="One of the attached files can't be used — attach it again")
+    by_id = {a.id: a for a in rows}
+    return [by_id[w] for w in wanted]
+
+
 def add(db: Session, issue, actor, *, body: str, severity: str = "should", artifact_id: Optional[str] = None,
         ac: Optional[str] = None, file: Optional[str] = None, line: Optional[int] = None,
-        comment_id=None, allow_hidden: bool = False) -> FeedbackItem:
+        comment_id=None, allow_hidden: bool = False, attachment_ids=None) -> FeedbackItem:
     """``severity`` is a type key of the issue's workspace (blocker / should / nit, or one it added). A hidden
     type is refused unless ``allow_hidden`` (the Send back button files its reason as a blocker whatever the
-    workspace shows)."""
+    workspace shows). ``attachment_ids`` are uploads (``POST …/attachments``) to link to the note."""
     body = (body or "").strip()
     if not body:
         raise HTTPException(status_code=422, detail="Say what should change")
@@ -219,13 +319,40 @@ def add(db: Session, issue, actor, *, body: str, severity: str = "should", artif
     if t is None or (t.hidden and not allow_hidden):
         raise HTTPException(status_code=422, detail="severity must be one of "
                             + ", ".join(x.key for x in sorted(tmap.values(), key=lambda x: (x.position, x.key)) if not x.hidden))
+    files = _claim_files(db, issue, actor, attachment_ids)
     rnd = _round_of(db, issue)
     it = FeedbackItem(issue_id=issue.id, round_id=rnd.id if rnd is not None else None, author_id=actor.id if actor else None,
                       about=_about(db, issue, artifact_id=artifact_id, ac=ac, file=file, line=line),
                       body=body[:8000], severity=severity, status="open", comment_id=comment_id)
     db.add(it)
     db.flush()
-    _log(db, "feedback_added", issue, actor, it, f"{severity}: {_short(body)}")
+    for a in files:
+        a.source_type, a.source_id = ATTACHMENT_SOURCE, it.id
+    if files:
+        db.flush()
+    _log(db, "feedback_added", issue, actor, it,
+         f"{severity}: {_short(body)}" + (f" ({len(files)} file{'s' if len(files) != 1 else ''} attached)" if files else ""))
+    return it
+
+
+def remove_attachment(db: Session, issue, actor, item_id: str, attachment_id: str) -> FeedbackItem:
+    """The person who wrote a note takes one of its files off while the note is still being dealt with. The
+    upload isn't deleted (nothing attached to an issue is); it just no longer belongs to the note."""
+    from ..core.actors import require_human
+    from ..models.attachment import Attachment
+    require_human(actor, "Only a person can remove a file from a note")
+    it = get(db, issue, item_id)
+    if it.author_id is None or actor is None or it.author_id != actor.id:
+        raise HTTPException(status_code=403, detail="Only the person who wrote the note can remove its files")
+    if it.status in RESOLVED_STATUSES:
+        raise HTTPException(status_code=409, detail="This note is already dealt with — its files stay as the record")
+    a = (db.query(Attachment).filter(Attachment.id == _uuid(attachment_id, "attachment id"),
+                                     Attachment.source_type == ATTACHMENT_SOURCE, Attachment.source_id == it.id).first())
+    if a is None:
+        raise HTTPException(status_code=404, detail="That file isn't attached to this note")
+    a.source_type, a.source_id = None, None
+    db.flush()
+    _log(db, "feedback_updated", issue, actor, it, f"Removed {a.filename}: {_short(it.body)}")
     return it
 
 
@@ -338,17 +465,21 @@ def address_from_answer(db: Session, issue, question, actor, answer: str) -> Opt
 
 
 def open_for_agent(db: Session, issue) -> list[dict]:
-    """What get_feedback hands an agent: the items still to deal with (open or needs more)."""
-    return [item_dict(db, r) for r in items_of(db, issue) if r.status not in RESOLVED_STATUSES]
+    """What get_feedback hands an agent: the items still to deal with (open or needs more). A note's .md / .txt
+    files arrive as text (see ``_attachment_view``), any other file as a link."""
+    tmap = _tmap(db, issue)
+    rows = [r for r in items_of(db, issue, tmap) if r.status not in RESOLVED_STATUSES]
+    files, ref, budget = _attachments_by_item(db, [r.id for r in rows]), _repo_ref(db, issue), [INLINE_TEXT_BUDGET]
+    return [item_dict(db, r, tmap, files=files, repo_ref=ref, budget=budget) for r in rows]
 
 
 def types_for_agent(db: Session, issue) -> list[dict]:
     """The types an agent can give (the workspace's visible ones) and what each does — so it picks a key that
     behaves as it means: a note that blocks closing keeps the issue from done; one that sends back only does
     so when a person gives it."""
-    return [{"key": t["key"], "label": t["label"], "blocks_closing": t["blocks_closing"],
-             "person_only_drop": t["person_only_drop"], "sends_back": t["sends_back"]}
-            for t in list_view(db, issue)["types"]]
+    active = sorted((t for t in _tmap(db, issue).values() if not t.hidden), key=lambda t: (t.position, t.key))
+    return [{"key": t.key, "label": t.label, "blocks_closing": t.blocks_closing,
+             "person_only_drop": t.person_only_drop, "sends_back": t.sends_back} for t in active]
 
 
 def gate_item(db: Session, issue) -> Optional[dict]:

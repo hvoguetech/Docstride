@@ -38,7 +38,18 @@ export interface AgentLane {
   holds_claim?: boolean;
 }
 interface PlanStep { id: string; position: number; title: string; detail?: string | null; status: string; updated_at?: string | null }
+/** An earlier round's plan as it stood when that round ended — read-only (the plan per round, step 4). */
+interface EarlierRoundPlan {
+  id: string; number: number; outcome: string | null; done: number; total: number; skipped: number;
+  steps: { position: number; title: string; detail?: string | null; status: string }[];
+}
+const OUTCOME_WORDS: Record<string, string> = {
+  sent_back: 'sent back', check_failed: 'a check failed', accepted: 'accepted', superseded: 'replaced', handed_off: 'handed off',
+};
 interface Plan {
+  /** The round whose plan `steps` is. */
+  round?: { id: string; number: number; trigger?: string; goal?: string | null } | null;
+  earlier_rounds?: EarlierRoundPlan[];
   version: number;
   updated_at?: string | null;
   updated_by?: { username: string; type?: string } | null;
@@ -222,7 +233,7 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
   );
 }
 
-function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onChanged }: {
+export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onChanged }: {
   owner: string; repo: string; issueNumber: number; plan: Plan | null; progress: JournalComment[];
   stepComments: Record<string, JournalComment[]>; onChanged: () => void;
 }) {
@@ -231,6 +242,7 @@ function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onCha
   const [editing, setEditing] = useState(false);
   const [rows, setRows] = useState<string[]>([]);
   const [showDone, setShowDone] = useState(false);
+  const [openRound, setOpenRound] = useState<string | null>(null);
   const [commentFor, setCommentFor] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -286,11 +298,58 @@ function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onCha
     );
   }
 
+  const round = plan?.round ?? null;
+  const earlier = plan?.earlier_rounds ?? [];
+  // From round 2 on, say whose plan this is, and let the earlier rounds' final plans be read (not edited).
+  const heading = round && round.number > 1 ? (
+    <div className="flex items-baseline gap-2 border-b bg-muted/20 px-4 py-1.5">
+      <h3 className="text-[12.5px] font-semibold">Round {round.number} plan</h3>
+      <span className="text-[11.5px] text-muted-foreground">what is left from the earlier rounds, plus whatever is added</span>
+    </div>
+  ) : null;
+  const earlierRounds = earlier.length > 0 ? (
+    <ul aria-label="Earlier rounds’ plans" className="divide-y border-t">
+      {earlier.map((e) => {
+        const open = openRound === e.id;
+        return (
+          <li key={e.id}>
+            <button type="button" aria-expanded={open} onClick={() => setOpenRound(open ? null : e.id)}
+              className="flex w-full items-center gap-1.5 px-4 py-1.5 text-left text-[12px] text-muted-foreground hover:text-foreground">
+              {open ? <ChevronDown aria-hidden className="h-3 w-3" /> : <ChevronRight aria-hidden className="h-3 w-3" />}
+              <span className="font-semibold text-foreground">Round {e.number}</span>
+              <span>· {e.done} of {e.total} step{e.total === 1 ? '' : 's'} done{e.outcome && OUTCOME_WORDS[e.outcome] ? ` · ${OUTCOME_WORDS[e.outcome]}` : ''}</span>
+            </button>
+            {open && (
+              <ol aria-label={`Round ${e.number} plan`} className="space-y-1 px-4 pb-2.5 pl-9">
+                {e.steps.map((s) => (
+                  <li key={s.position} className="flex items-start gap-2 text-[12.5px]">
+                    <span className="mt-0.5">{STEP_ICON[s.status] ?? STEP_ICON.pending}</span>
+                    <span className={cn(s.status === 'skipped' && 'text-muted-foreground line-through')}>
+                      <span className="mr-1 text-muted-foreground">{s.position}.</span>{s.title}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  ) : null;
+
   if (!steps.length) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-[13px] text-muted-foreground">
-        <span>No plan yet. Write one, or the agent will publish its plan here when it starts.</span>
-        <Button size="sm" variant="outline" className="h-7" onClick={startEdit}>Write a plan</Button>
+      <div>
+        {heading}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-4 text-[13px] text-muted-foreground">
+          <span>
+            {round && round.number > 1 && earlier.length > 0
+              ? `Round ${round.number} has no plan yet — what the earlier rounds planned is finished. Write one, or the agent will add its plan here.`
+              : 'No plan yet. Write one, or the agent will publish its plan here when it starts.'}
+          </span>
+          <Button size="sm" variant="outline" className="h-7" onClick={startEdit}>Write a plan</Button>
+        </div>
+        {earlierRounds}
       </div>
     );
   }
@@ -301,6 +360,7 @@ function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onCha
 
   return (
     <div>
+      {heading}
       {done.length > 0 && (
         <button type="button" onClick={() => setShowDone(!showDone)}
           className="flex w-full items-center gap-1.5 border-b px-4 py-1.5 text-left text-[12px] text-muted-foreground hover:text-foreground">
@@ -355,6 +415,7 @@ function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments, onCha
         <span>· {ago(plan?.updated_at)} · v{plan?.version}</span>
         <button type="button" onClick={startEdit} className="ml-auto text-foreground/80 underline-offset-2 hover:underline">Edit plan</button>
       </div>
+      {earlierRounds}
     </div>
   );
 }

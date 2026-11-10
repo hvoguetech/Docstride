@@ -161,7 +161,9 @@ def test_round_limit_check_in(client, db, support_ws, ws_repo, mobile, crew, spe
     assert r.json()["round"]["number"] == 2 and r.json()["round"]["trigger"] == "check_failed"
     assert r.json()["round"]["handoff"]["to"]["username"] == crew["coder"].username
     assert db.query(Check).filter(Check.issue_id == issue.id).one().opened_round.number == 2
-    assert client.post(f"{_iss(ws_repo, issue)}/rounds/continue").status_code == 409
+    again = client.post(f"{_iss(ws_repo, issue)}/rounds/continue")        # the second person to click
+    assert again.status_code == 409
+    assert again.json()["detail"] == f"Someone already started the next round on #{issue.number}."
 
 
 def test_send_back_answers_a_check_in(client, db, support_ws, ws_repo, mobile, crew, spec_issue, owner):
