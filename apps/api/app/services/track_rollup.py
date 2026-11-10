@@ -41,10 +41,16 @@ def rollup(db: Session, repo_ids: list) -> list[dict]:
         return []
     in_round = {iid for (iid,) in db.query(IssueRound.issue_id)
                 .filter(IssueRound.issue_id.in_(ids), IssueRound.closed_at.is_(None)).distinct()}
-    blockers = dict(db.query(FeedbackItem.issue_id, func.count(FeedbackItem.id))
-                    .filter(FeedbackItem.issue_id.in_(ids), FeedbackItem.severity == "blocker",
-                            FeedbackItem.status.notin_(RESOLVED_STATUSES))
-                    .group_by(FeedbackItem.issue_id).all())
+    # Open notes of the types that count in Agents live (Blocker by default; a workspace picks others).
+    from .feedback_types import keys_with, type_map
+    live_keys = {w: keys_with(db, w, "counts_in_live", type_map(db, w)) for w in ws_ids}
+    ws_of_issue = {iid: repos[rid].workspace_id for iid, rid, _t, _s in issues}
+    blockers: dict = {}
+    for iid, sev, n in (db.query(FeedbackItem.issue_id, FeedbackItem.severity, func.count(FeedbackItem.id))
+                        .filter(FeedbackItem.issue_id.in_(ids), FeedbackItem.status.notin_(RESOLVED_STATUSES))
+                        .group_by(FeedbackItem.issue_id, FeedbackItem.severity).all()):
+        if sev in live_keys.get(ws_of_issue.get(iid), ()):
+            blockers[iid] = blockers.get(iid, 0) + int(n)
     counts: dict = {}
     for iid, rid, tid, st in issues:
         repo = repos[rid]

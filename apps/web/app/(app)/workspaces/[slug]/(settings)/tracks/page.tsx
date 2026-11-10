@@ -16,7 +16,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { ArrowRight, CornerDownRight, GitFork, Pencil, Plus, Star, Trash2 } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CornerDownRight, GitFork, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
@@ -72,9 +72,16 @@ export default function TracksPage() {
 
   // The editor works on a copy of the selected track's phases. It resets when another track is picked or that
   // track's saved phases change, not on every refetch, so unsaved edits survive saving something else here.
+  // `resetN` forces a reset when the person asks for the saved version ("Reload their version").
+  const [resetN, setResetN] = useState(0);
   const savedPhases = selected ? JSON.stringify(selected.phases) : '';
-  useEffect(() => { setDraft(selected ? selected.phases.map((p) => ({ ...p })) : []); }, [selected?.id, savedPhases]);
+  useEffect(() => { setDraft(selected ? selected.phases.map((p) => ({ ...p })) : []); }, [selected?.id, savedPhases, resetN]);
   useEffect(() => { setRenaming(null); }, [selected?.id]);
+  // Someone else saved this track while the editor was open: Save phases got a 409 (`track_changed`). The
+  // banner keeps the person's edits and pauses Save until they reload the saved version or save over it.
+  const [staleTrackId, setStaleTrackId] = useState<string | null>(null);
+  const stale = !!selected && staleTrackId === selected.id;
+  useEffect(() => { setStaleTrackId(null); }, [selected?.id]);
   const dirty = useMemo(() => !!selected && JSON.stringify(phasesForSave(draft)) !== JSON.stringify(selected.phases), [draft, selected]);
   const problem = phasesProblem(draft);
 
@@ -94,6 +101,33 @@ export default function TracksPage() {
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
     try { await fn(); toast.success(ok); await refetch(); } catch (e) { toast.error(errText(e)); } finally { setBusy(false); }
+  };
+
+  // Save the phases the editor shows. The track's version stamp goes with the save, so the API can tell this
+  // copy is old. `overwrite` ("Save mine anyway") re-reads the stamp first: a third change in the meantime is
+  // still caught, and only what the person has seen is replaced.
+  const savePhases = async (overwrite = false) => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const expected = overwrite
+        ? (await apiFetch<TracksPayload>(`/workspaces/${slug}/tracks`)).tracks.find((t) => t.id === selected.id)?.updated_at
+        : selected.updated_at;
+      await apiFetch(`/workspaces/${slug}/tracks/${selected.id}/phases`, {
+        method: 'PUT', body: JSON.stringify({ phases: phasesForSave(draft), expected_updated_at: expected ?? undefined }),
+      });
+      setStaleTrackId(null);
+      toast.success(`Saved the ${selected.label} phases`);
+      await refetch();
+    } catch (e) {
+      if ((e as Error & { code?: string }).code === 'track_changed') setStaleTrackId(selected.id);
+      else toast.error(errText(e));
+    } finally { setBusy(false); }
+  };
+  // "Reload their version": drop the person's unsaved edits and show what is saved now.
+  const reloadSaved = async () => {
+    setBusy(true);
+    try { await refetch(); setStaleTrackId(null); setResetN((n) => n + 1); } finally { setBusy(false); }
   };
 
   const createTrack = () => {
@@ -231,18 +265,34 @@ export default function TracksPage() {
                 Starts with {parent.label}’s phases. Change a phase to override it here, add phases, or remove one — whatever you leave alone keeps following {parent.label}.
               </p>
             )}
+            {stale && (
+              <div role="alert" className="flex items-start gap-2.5 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2.5">
+                <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div>
+                    <p className="text-[13px] font-semibold">Someone else changed this track while you were editing it.</p>
+                    <p className="text-[12.5px] text-foreground/75">Your edits are still here. Reload to see their version, or save yours over it.</p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" className="h-8" disabled={busy} onClick={() => void reloadSaved()}>Reload their version</Button>
+                    <Button size="sm" variant="outline" className="h-8" disabled={busy} onClick={() => void savePhases(true)}>Save mine anyway</Button>
+                  </div>
+                </div>
+              </div>
+            )}
             <PhaseEditor value={draft} onChange={setDraft} showAuto suggestions={data?.suggestions}
               origin={parent ? { label: parent.label, phases: parent.phases } : undefined} />
             <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2.5">
               <span className="text-[12px] text-muted-foreground">
-                {problem ?? (parent ? `Only ${selected.label} changes. Issues already in a round keep the phases they started with.`
+                {stale ? 'Save is paused until you choose.' : problem ?? (parent ? `Only ${selected.label} changes. Issues already in a round keep the phases they started with.`
                   : kids.length ? <><strong className="font-semibold text-foreground">{kids.map((k) => k.label).join(' and ')} extend{kids.length === 1 ? 's' : ''} {selected.label}</strong> — changes here flow into {kids.length === 1 ? 'it' : 'them'}, except phases {kids.length === 1 ? 'it' : 'they'} changed or removed.</>
                   : 'Issues already in a round keep the phases they started with.')}
               </span>
               <span className="ml-auto flex items-center gap-2">
-                {dirty && <Button size="sm" variant="ghost" className="h-8" onClick={() => setDraft(selected.phases.map((p) => ({ ...p })))}>Discard</Button>}
-                <Button size="sm" className="h-8" disabled={!dirty || !!problem || busy}
-                  onClick={() => act(() => apiFetch(`/workspaces/${slug}/tracks/${selected.id}/phases`, { method: 'PUT', body: JSON.stringify({ phases: phasesForSave(draft) }) }), `Saved the ${selected.label} phases`)}>
+                {dirty && <Button size="sm" variant="ghost" className="h-8" disabled={busy}
+                  onClick={() => (stale ? void reloadSaved() : setDraft(selected.phases.map((p) => ({ ...p }))))}>Discard</Button>}
+                <Button size="sm" className="h-8" disabled={!dirty || !!problem || busy || stale}
+                  onClick={() => void savePhases()}>
                   Save phases
                 </Button>
               </span>

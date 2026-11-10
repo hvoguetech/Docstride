@@ -447,7 +447,7 @@ def _round_detail(rnd: dict, ho: dict) -> str:
     if ho.get("from") and first and rnd.get("trigger") == "check_failed":
         parts.append(f"started by {ho['from']['username']} after a failed check" if ho["from"].get("type") == "human"
                      else f"after a failed check by {ho['from']['username']}")
-    elif ho.get("from") and first and rnd.get("trigger") == "send_back":
+    elif ho.get("from") and first and rnd.get("trigger") in ("send_back", "feedback"):
         parts.append(f"sent back by {ho['from']['username']}")
     elif ho.get("from"):
         parts.append(f"handed off by {ho['from']['username']}")
@@ -617,9 +617,13 @@ def nudge(db: Session, repository, issue: Issue, user) -> dict:
         "Status check: where are you on this, and is anything in the way?"], to="agent", options=[], allow_other=True)
 
 
-def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
+def send_back(db: Session, repository, issue: Issue, user, reason: str, *, item=None, trigger: str = "send_back") -> dict:
     """Return a hand-off to the agent with a reason: status back to in_progress, the reason asked as a
-    question the agent must answer before handing off again."""
+    question the agent must answer before handing off again.
+
+    The Send back button files the reason as a blocker note. When a person's note of a type that sends back
+    does this (``feedback.maybe_send_back``), that note is passed as ``item`` — it is the reason, so no second
+    note is filed — and the next round's trigger is "feedback"."""
     from fastapi import HTTPException
     from ..core.actors import require_human
     from . import activity_log, agent_journal
@@ -640,8 +644,9 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
     from . import rounds
     # Feedback (step 5): the reason is a blocker on the round being sent back — addressed in the next.
     from . import feedback
-    item = feedback.add(db, issue, user, body=reason, severity="blocker")
-    rounds.on_send_back(db, issue, repository, user, reason)
+    if item is None:
+        item = feedback.add(db, issue, user, body=reason, severity="blocker", allow_hidden=True)
+    rounds.on_send_back(db, issue, repository, user, reason, trigger=trigger)
     db.commit()
     out = agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
                                       to="agent", options=[], allow_other=True)

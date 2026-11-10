@@ -500,10 +500,11 @@ def _next_round(db: Session, issue, repository, actor, *, outcome: str, trigger:
     return new
 
 
-def on_send_back(db: Session, issue, repository, actor, reason: str) -> IssueRound:
+def on_send_back(db: Session, issue, repository, actor, reason: str, *, trigger: str = "send_back") -> IssueRound:
     """A person sends the round back: it closes as sent_back and the next round opens with the reason as
-    its goal; its first phase goes back to whoever did it last round."""
-    return _next_round(db, issue, repository, actor, outcome="sent_back", trigger="send_back", goal=reason)
+    its goal; its first phase goes back to whoever did it last round. ``trigger`` is "send_back" for the Send
+    back button and "feedback" when a person's note of a sending-back type did it (step 3 follow-up)."""
+    return _next_round(db, issue, repository, actor, outcome="sent_back", trigger=trigger, goal=reason)
 
 
 def check_in_after(db: Session, repository) -> int:

@@ -29,7 +29,7 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `set_plan` / `update_plan_step` / `get_plan` | `PUT/PATCH/GET /issues/{n}/plan` | your plan for an issue; mark steps doing/done |
 | `post_progress` | `POST /issues/{n}/progress` | frequent progress updates (quiet; latest shown on the issue) |
 | `get_feedback` / `mark_feedback_addressed` | `GET /issues/{n}/feedback` | only what people said since you last checked, plus the feedback items still open |
-| `address_feedback` / `add_feedback` | `POST /issues/{n}/feedback-items[/{id}/address]` | close a feedback item (addressed with the commit / PR / build, or won't fix with why); give one (blocker / should / nit, about a build, an AC, a file + line) |
+| `address_feedback` / `add_feedback` | `POST /issues/{n}/feedback-items[/{id}/address]` | close a feedback item (addressed with the commit / PR / build, or won't fix with why); give one (a feedback type — blocker / should / nit by default — about a build, an AC, a file + line) |
 | `ask_question` | `POST /issues/{n}/questions` | ask a person (options); issue waits; answer arrives in `get_feedback` |
 | `list_questions` / `answer_question` | `GET /issues/{n}/questions`, `POST …/questions/{id}/answer` | people's questions to you; answer each (open ones block `mark_dev_done`) |
 | `get_issue_next` | `GET /issues/{n}/next` | whose turn it is and for what: the open round (phases, who has each, the open hand-off), earlier rounds, owner-tagged to-do ledger, close gate, accountable person |

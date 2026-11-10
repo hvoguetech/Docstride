@@ -20,6 +20,8 @@ export interface TrackRef { id: string; key: string; label: string; parent?: { i
 export type PhaseSource = 'own' | 'inherited' | 'changed' | 'added';
 export interface Track extends TrackRef {
   is_default: boolean; sort: number; parent_track_id: string | null; phases: Phase[];
+  /** Version stamp: sent back with a phase save as `expected_updated_at` so an old copy can't overwrite a newer one. */
+  updated_at?: string | null;
   /** Per phase: its own (no parent), or inherited from / changed from / added to the parent's. */
   phase_sources?: PhaseSource[];
   /** The parent's phases this track removed. */

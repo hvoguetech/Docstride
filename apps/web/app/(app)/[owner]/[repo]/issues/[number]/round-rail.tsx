@@ -110,6 +110,8 @@ function roundLine(round: RoundView) {
   if (round.outcome === 'accepted') return <>· accepted{round.closed_at ? ` ${ago(round.closed_at)}` : ''}</>;
   if (round.trigger === 'send_back')
     return <>· sent back{by ? ` by ${by}` : ''}{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
+  if (round.trigger === 'feedback')
+    return <>· sent back{by ? ` by ${by}` : ''} with feedback{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
   if (round.trigger === 'check_failed' && round.goal) {
     const at = round.goal.indexOf(': ');
     return at > 0 ? <>· {round.goal.slice(0, at).replace(/^./, (c) => c.toLowerCase())}: <q className="text-foreground">{round.goal.slice(at + 2)}</q></> : <>· {round.goal}</>;

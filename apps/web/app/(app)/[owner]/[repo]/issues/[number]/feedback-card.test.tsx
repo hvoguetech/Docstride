@@ -6,15 +6,19 @@ import { createElement } from 'react';
 import { act } from 'react-dom/test-utils';
 import { createRoot, type Root } from 'react-dom/client';
 
-const posts: { path: string; body: unknown }[] = [];
+const posts: { path: string; body: unknown; method?: string }[] = [];
 let list: unknown;
+let postResult: unknown = {};
+const toasts: string[] = [];
+vi.mock('sonner', () => ({ toast: { success: (m: string) => { toasts.push(m); }, error: (m: string) => { toasts.push(`ERR ${m}`); } } }));
 vi.mock('@/lib/use-api', () => ({
   apiFetch: async (path: string, opts?: { method?: string; body?: string }) => {
-    if (opts?.method === 'POST') { posts.push({ path, body: JSON.parse(opts.body ?? '{}') }); return {}; }
+    if (opts?.method === 'POST' || opts?.method === 'PATCH') { posts.push({ path, body: JSON.parse(opts.body ?? '{}'), method: opts.method }); return postResult; }
     return list;
   },
 }));
 import { FeedbackCard, type FeedbackItemView } from './feedback-card';
+import type { FeedbackType } from '@/lib/feedback-types';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const now = new Date().toISOString();
@@ -24,6 +28,15 @@ const item = (x: Partial<FeedbackItemView>): FeedbackItemView => ({
   about: { kind: 'general', text: 'general' }, author: who('alice'), round: 2, addressed_in_round: null, addressed_by: null,
   addressed_at: null, resolved_by: null, created_at: now, ...x,
 });
+const T = (key: string, label: string, color: string, o: Partial<FeedbackType> = {}): FeedbackType => ({
+  key, label, color, sends_back: false, blocks_closing: false, person_only_drop: false, counts_in_live: false, ...o,
+});
+const BUILTINS = [
+  T('blocker', 'Blocker', 'red', { sends_back: true, blocks_closing: true, person_only_drop: true, counts_in_live: true }),
+  T('should', 'Should', 'amber'),
+  T('nit', 'Nit', 'grey'),
+];
+const EMPTY = { items: [], summary: { total: 0, addressed: 0, open: 0, blockers_open: 0, text: 'No feedback yet' }, about_options: { builds: [], criteria: [] } };
 const FULL = {
   items: [
     item({ body: 'Crash on Pixel 8 with a work account', severity: 'blocker', about: { kind: 'artifact', text: 'APK build #2', artifact_id: 'b2' }, author: who('tester-agent', 'agent'), round: 3 }),
@@ -38,7 +51,7 @@ const FULL = {
 };
 
 let root: Root; let host: HTMLDivElement;
-beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); posts.length = 0; });
+beforeEach(() => { host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); posts.length = 0; toasts.length = 0; postResult = {}; });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 async function render(data: unknown, props: { closed?: boolean; onChanged?: () => void } = {}) {
   list = data;
@@ -85,7 +98,56 @@ describe('FeedbackCard', () => {
     await act(async () => { setValue(sev, 'blocker'); setValue(about, 'build:b2'); setValue(body, 'Save button hidden on small screens'); });
     const submit = Array.from(host.querySelectorAll('form button')).find((b) => b.textContent?.trim() === 'Add') as HTMLButtonElement;
     await act(async () => { submit.click(); await new Promise((r) => setTimeout(r, 0)); });
-    expect(posts).toEqual([{ path: '/repos/alice/demo/issues/15/feedback-items', body: { body: 'Save button hidden on small screens', severity: 'blocker', artifact_id: 'b2' } }]);
+    expect(posts).toEqual([{ path: '/repos/alice/demo/issues/15/feedback-items', method: 'POST', body: { body: 'Save button hidden on small screens', severity: 'blocker', artifact_id: 'b2' } }]);
     expect(onChanged).toHaveBeenCalled();
+  });
+  it('shows a workspace’s own type by its name and colour, wherever the note has it', async () => {
+    const legal = T('legal', 'Legal', 'purple', { blocks_closing: true });
+    await render({
+      ...FULL,
+      items: [item({ body: 'Add the privacy notice', severity: 'legal', type: legal })],
+      summary: { total: 1, addressed: 0, open: 1, blockers_open: 1, text: '0 of 1 addressed · 1 blocker open' },
+      types: [...BUILTINS, legal],
+    });
+    const chip = host.querySelector('ul[aria-label="Feedback items"] > li span')!;
+    expect(chip.textContent).toBe('LEGAL');
+    expect(chip.className).toContain('violet');                              // the purple tone
+    expect(chip.getAttribute('title')).toBe('Blocks closing');               // what it does, on hover
+  });
+
+  it('offers the workspace’s visible types in the form and the change menu', async () => {
+    const legal = T('legal', 'Legal', 'purple', { blocks_closing: true });
+    await render({ ...FULL, types: [BUILTINS[1], legal] });                  // Blocker and Nit hidden here
+    await act(async () => { (Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Add feedback')) as HTMLButtonElement).click(); });
+    const sev = host.querySelector('form select') as HTMLSelectElement;
+    expect(Array.from(sev.options).map((o) => o.value)).toEqual(['should', 'legal']);
+    expect(Array.from(sev.options).map((o) => o.textContent)).toEqual(['Should — just a note', 'Legal — blocks closing']);
+    expect(sev.value).toBe('should');                                        // Should is still the default
+  });
+
+  it('says it will send the work back, and adds a sending-back note as “Add & send back”', async () => {
+    postResult = { sent_back: 2 };
+    const onChanged = vi.fn();
+    await render({ ...EMPTY, types: BUILTINS, can_send_back: true }, { onChanged });
+    await act(async () => { (Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Add feedback')) as HTMLButtonElement).click(); });
+    const [sev] = Array.from(host.querySelectorAll('form select')) as HTMLSelectElement[];
+    const submitLabel = () => (Array.from(host.querySelectorAll('form button')).find((b) => /^Add/.test(b.textContent?.trim() ?? '')) as HTMLButtonElement).textContent?.trim();
+    expect(submitLabel()).toBe('Add');                                       // Should doesn't send back
+    await act(async () => { setValue(sev, 'blocker'); });
+    expect(submitLabel()).toBe('Add & send back');
+    expect(host.querySelector('form')!.textContent).toContain('This sends the work back to the agent and opens the next round.');
+    await act(async () => { setValue(host.querySelector('form textarea') as HTMLTextAreaElement, 'Login crashes on Android 14'); });
+    await act(async () => { (Array.from(host.querySelectorAll('form button')).find((b) => b.textContent?.includes('Add & send back')) as HTMLButtonElement).click(); await new Promise((r) => setTimeout(r, 0)); });
+    expect(posts).toEqual([{ path: '/repos/alice/demo/issues/15/feedback-items', method: 'POST', body: { body: 'Login crashes on Android 14', severity: 'blocker' } }]);
+    expect(toasts).toContain('Feedback added — sent back for round 2');
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('says a sending-back note will simply join the round that is running when nothing waits for review', async () => {
+    await render({ ...EMPTY, types: BUILTINS, can_send_back: false });
+    await act(async () => { (Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Add feedback')) as HTMLButtonElement).click(); });
+    await act(async () => { setValue(host.querySelector('form select') as HTMLSelectElement, 'blocker'); });
+    expect(host.querySelector('form')!.textContent).toContain('joins the round that’s running');
+    expect(Array.from(host.querySelectorAll('form button')).some((b) => b.textContent?.includes('send back'))).toBe(false);
   });
 });

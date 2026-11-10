@@ -62,6 +62,9 @@ export async function apiFetch<T>(path: string, options: RequestInit = {}): Prom
     // Attach the HTTP status so callers can branch (e.g. show an "owner-only" note on 403).
     const err = new Error(data.detail || `API Error ${res.status}`);
     (err as Error & { status?: number }).status = res.status;
+    // A few conflicts carry a machine-readable `code` (e.g. "track_changed") so a page can offer a way out
+    // instead of only showing the message.
+    if (typeof data.code === 'string') (err as Error & { code?: string }).code = data.code;
     throw err;
   }
   return data as T;

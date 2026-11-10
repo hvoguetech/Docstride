@@ -784,9 +784,11 @@ def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: s
     plan steps), answers to your questions, and review decisions on the linked specs — oldest
     first. Each call moves your read position (peek=True doesn't). Check it between steps.
     Also ``feedback_items``: every remark still to deal with (open or needs more), each with what
-    it's about (a build, an AC, file + line, general), severity (blocker / should / nit) and the
-    round it was given in, plus ``feedback_summary`` ("3 of 4 addressed · 1 blocker open"). Fix
-    them, then address_feedback(item_id, …) each one."""
+    it's about (a build, an AC, file + line, general), its type (blocker / should / nit by default,
+    or one your workspace added — ``severity`` holds the type's key; ``type`` says what it does) and
+    the round it was given in, plus ``feedback_summary`` ("3 of 4 addressed · 1 blocker open") and
+    ``feedback_types`` (the types you can give). Fix them, then address_feedback(item_id, …) each
+    one."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/feedback",
                     params={"peek": "true"} if peek else None)
@@ -808,7 +810,8 @@ def address_feedback(issue_number: int, item_id: str, status: str = "addressed",
                      artifact_id: str = "", note: str = "", owner: str = "", repo: str = "") -> Any:
     """Close a feedback item from get_feedback's feedback_items: status "addressed" with what
     resolved it (commit, pr and/or the artifact_id of the build with the fix), or "wont_fix" with a
-    note saying why. You can't drop a blocker — ask the accountable person instead. Shown on the
+    note saying why. You can't drop a type marked "only a person can drop it" (a blocker, by
+    default) — ask the accountable person instead. Shown on the
     issue as "addressed in round N by you · <commit>"."""
     o, r = _repo(owner, repo)
     body = {k: v for k, v in {"status": status, "commit": commit, "pr": pr or None, "artifact_id": artifact_id,
@@ -820,9 +823,11 @@ def address_feedback(issue_number: int, item_id: str, status: str = "addressed",
 def add_feedback(issue_number: int, body: str, severity: str = "should", artifact_id: str = "", ac: str = "",
                  file: str = "", line: int = 0, owner: str = "", repo: str = "") -> Any:
     """Give feedback on an issue's work as a tracked item: what should change (body), how much it
-    matters (severity: blocker / should / nit) and what it's about — a build (artifact_id), an
-    acceptance criterion (ac, e.g. "AC-2"), a place in the code (file + line), or nothing for
-    general. An open blocker keeps the issue from done. Whoever works the issue sees it in
+    matters (severity: a feedback type's key — blocker / should / nit by default, or one your
+    workspace added; get_feedback lists them in ``feedback_types``) and what it's about — a build
+    (artifact_id), an acceptance criterion (ac, e.g. "AC-2"), a place in the code (file + line), or
+    nothing for general. A type that blocks closing keeps the issue from done while it's open. Your
+    notes never send the work back — only a person's do. Whoever works the issue sees it in
     get_feedback and addresses it."""
     o, r = _repo(owner, repo)
     payload = {k: v for k, v in {"body": body, "severity": severity, "artifact_id": artifact_id, "ac": ac,

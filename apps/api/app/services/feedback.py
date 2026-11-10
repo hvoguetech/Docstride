@@ -10,7 +10,12 @@ tagged with the round it was given in and the round, actor and commit / PR / bui
 * ``update`` — a person changes severity or status (reopen → needs_more).
 * ``from_comment`` — the old ``mark_feedback_addressed`` on a comment keeps working: the comment becomes an
   addressed item.
-* ``summary`` / ``gate_item`` — "3 of 4 addressed · 1 blocker open"; an open blocker keeps the issue from done.
+* ``summary`` / ``gate_item`` — "3 of 4 addressed · 1 blocker open"; an open note of a type that blocks
+  closing keeps the issue from done.
+
+What a note does is decided by its **type** (``services/feedback_types.py``: Blocker, Should, Nit, and any a
+workspace adds) — ``severity`` stores the type's key: whether it sends the work back (``maybe_send_back``),
+blocks closing (``gate_item``), can only be dropped by a person (``address``) and counts in Agents live.
 """
 from __future__ import annotations
 
@@ -22,9 +27,9 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from ..core.actors import is_agent_account
-from ..models.feedback import FEEDBACK_SEVERITIES, FEEDBACK_STATUSES, RESOLVED_STATUSES, FeedbackItem
+from ..models.feedback import FEEDBACK_STATUSES, RESOLVED_STATUSES, FeedbackItem
+from . import feedback_types
 
-SEVERITY_ORDER = {s: i for i, s in enumerate(FEEDBACK_SEVERITIES)}
 STATUS_LABEL = {"open": "open", "addressed": "addressed", "wont_fix": "won't fix", "needs_more": "needs more"}
 
 
@@ -111,9 +116,24 @@ def _round_of(db: Session, issue):
     return rounds.current_round(db, issue) or rounds.latest_round(db, issue)
 
 
-def item_dict(db: Session, it: FeedbackItem) -> dict:
+def _tmap(db: Session, issue) -> dict:
+    """The issue's workspace's feedback types by key."""
+    return feedback_types.type_map(db, feedback_types.workspace_id_of(db, issue))
+
+
+def _tmap_of_item(db: Session, it: FeedbackItem) -> dict:
+    from ..models.issue import Issue
+    issue = db.get(Issue, it.issue_id)
+    return _tmap(db, issue) if issue is not None else feedback_types.type_map(db, None)
+
+
+def item_dict(db: Session, it: FeedbackItem, tmap: Optional[dict] = None) -> dict:
     rb = it.resolved_by or {}
-    return {"id": str(it.id), "body": it.body, "severity": it.severity, "status": it.status,
+    t = feedback_types.type_for(db, None, it.severity, tmap if tmap is not None else _tmap_of_item(db, it))
+    return {"id": str(it.id), "body": it.body, "severity": it.severity,
+            "type": {"key": t.key, "label": t.label, "color": t.color, "sends_back": t.sends_back,
+                     "blocks_closing": t.blocks_closing, "person_only_drop": t.person_only_drop},
+            "status": it.status,
             "status_label": STATUS_LABEL.get(it.status, it.status), "resolved": it.status in RESOLVED_STATUSES,
             "about": {**(it.about or {"kind": "general"}), "text": about_text(db, it.about)},
             "author": _ref(it.author), "round": it.round.number if it.round is not None else None,
@@ -124,18 +144,21 @@ def item_dict(db: Session, it: FeedbackItem) -> dict:
             "created_at": _iso(it.created_at), "updated_at": _iso(it.updated_at)}
 
 
-def items_of(db: Session, issue) -> list[FeedbackItem]:
-    """Open first (blockers on top), then resolved; newest first within each."""
+def items_of(db: Session, issue, tmap: Optional[dict] = None) -> list[FeedbackItem]:
+    """Open first (the types listed first on top — blockers by default), then resolved; newest first within each."""
+    tmap = _tmap(db, issue) if tmap is None else tmap
     rows = db.query(FeedbackItem).filter(FeedbackItem.issue_id == issue.id).all()
-    return sorted(rows, key=lambda r: (r.status in RESOLVED_STATUSES, SEVERITY_ORDER.get(r.severity, 9),
+    return sorted(rows, key=lambda r: (r.status in RESOLVED_STATUSES, tmap[r.severity].position if r.severity in tmap else 99,
                                        -(r.created_at.timestamp() if r.created_at else 0)))
 
 
-def summary(db: Session, issue, rows: Optional[list] = None) -> dict:
-    rows = items_of(db, issue) if rows is None else rows
+def summary(db: Session, issue, rows: Optional[list] = None, tmap: Optional[dict] = None) -> dict:
+    tmap = _tmap(db, issue) if tmap is None else tmap
+    rows = items_of(db, issue, tmap) if rows is None else rows
     total = len(rows)
     resolved = sum(1 for r in rows if r.status in RESOLVED_STATUSES)
-    blockers = sum(1 for r in rows if r.severity == "blocker" and r.status not in RESOLVED_STATUSES)
+    blocking = feedback_types.keys_with(db, None, "blocks_closing", tmap)
+    blockers = sum(1 for r in rows if r.severity in blocking and r.status not in RESOLVED_STATUSES)
     parts = [f"{resolved} of {total} addressed"] if total else []
     if blockers:
         parts.append(f"{blockers} blocker{'s' if blockers != 1 else ''} open")
@@ -143,10 +166,23 @@ def summary(db: Session, issue, rows: Optional[list] = None) -> dict:
             "text": " · ".join(parts) or "No feedback yet"}
 
 
+def can_send_back(db: Session, issue) -> bool:
+    """Would a person's note of a sending-back type send the work back right now? Only while the round waits
+    for a person's review (the same test as the Send back button)."""
+    from . import rounds
+    h = rounds.open_handoff(db, rounds.current_round(db, issue))
+    return issue.status == "dev_done" or (h is not None and h.status == "pending" and h.to_kind == "person")
+
+
 def list_view(db: Session, issue) -> dict:
-    rows = items_of(db, issue)
-    return {"issue_number": issue.number, "items": [item_dict(db, r) for r in rows], "summary": summary(db, issue, rows),
-            "about_options": about_options(db, issue)}
+    tmap = _tmap(db, issue)
+    rows = items_of(db, issue, tmap)
+    active = sorted((t for t in tmap.values() if not t.hidden), key=lambda t: (t.position, t.key))
+    return {"issue_number": issue.number, "items": [item_dict(db, r, tmap) for r in rows],
+            "summary": summary(db, issue, rows, tmap), "about_options": about_options(db, issue),
+            # The workspace's types the Add feedback form offers, and whether a sending-back note would send the
+            # work back right now (the form's button reads "Add & send back" then).
+            "types": [feedback_types.type_dict(t) for t in active], "can_send_back": can_send_back(db, issue)}
 
 
 def about_options(db: Session, issue) -> dict:
@@ -170,13 +206,19 @@ def _log(db: Session, event: str, issue, actor, it: FeedbackItem, comment: str) 
 
 def add(db: Session, issue, actor, *, body: str, severity: str = "should", artifact_id: Optional[str] = None,
         ac: Optional[str] = None, file: Optional[str] = None, line: Optional[int] = None,
-        comment_id=None) -> FeedbackItem:
+        comment_id=None, allow_hidden: bool = False) -> FeedbackItem:
+    """``severity`` is a type key of the issue's workspace (blocker / should / nit, or one it added). A hidden
+    type is refused unless ``allow_hidden`` (the Send back button files its reason as a blocker whatever the
+    workspace shows)."""
     body = (body or "").strip()
     if not body:
         raise HTTPException(status_code=422, detail="Say what should change")
     severity = (severity or "should").strip().lower()
-    if severity not in FEEDBACK_SEVERITIES:
-        raise HTTPException(status_code=422, detail=f"severity must be one of {', '.join(FEEDBACK_SEVERITIES)}")
+    tmap = _tmap(db, issue)
+    t = tmap.get(severity)
+    if t is None or (t.hidden and not allow_hidden):
+        raise HTTPException(status_code=422, detail="severity must be one of "
+                            + ", ".join(x.key for x in sorted(tmap.values(), key=lambda x: (x.position, x.key)) if not x.hidden))
     rnd = _round_of(db, issue)
     it = FeedbackItem(issue_id=issue.id, round_id=rnd.id if rnd is not None else None, author_id=actor.id if actor else None,
                       about=_about(db, issue, artifact_id=artifact_id, ac=ac, file=file, line=line),
@@ -185,6 +227,23 @@ def add(db: Session, issue, actor, *, body: str, severity: str = "should", artif
     db.flush()
     _log(db, "feedback_added", issue, actor, it, f"{severity}: {_short(body)}")
     return it
+
+
+def maybe_send_back(db: Session, repository, issue, actor, it: FeedbackItem) -> Optional[int]:
+    """A person's note of a type that sends back, added while the round waits for review, sends the work back:
+    the round closes as sent back and the next one opens with the note as its goal, the work going to whoever
+    implemented last — exactly what the Send back button does, with the note as the reason. Anything else (an
+    agent's note, a type that doesn't send back, a round that is still being worked) leaves the note saved: it
+    simply joins the round that is running. Returns the new round's number, or None."""
+    if actor is None or is_agent_account(actor):
+        return None
+    t = feedback_types.type_for(db, feedback_types.workspace_id_of(db, issue), it.severity)
+    if not t.sends_back or not can_send_back(db, issue):
+        return None
+    from . import issue_next, rounds
+    issue_next.send_back(db, repository, issue, actor, it.body, item=it, trigger="feedback")
+    rnd = rounds.current_round(db, issue)
+    return rnd.number if rnd is not None else None
 
 
 def address(db: Session, issue, actor, item_id: str, *, status: str = "addressed", commit: Optional[str] = None,
@@ -198,8 +257,11 @@ def address(db: Session, issue, actor, item_id: str, *, status: str = "addressed
     if status == "wont_fix":
         if not note and is_agent_account(actor):
             raise HTTPException(status_code=422, detail="Say why it won't be fixed")
-        if it.severity == "blocker" and is_agent_account(actor):
-            raise HTTPException(status_code=403, detail="Only a person can drop a blocker — ask the accountable person")
+        if is_agent_account(actor):
+            t = feedback_types.type_for(db, feedback_types.workspace_id_of(db, issue), it.severity)
+            if t.person_only_drop:
+                raise HTTPException(status_code=403,
+                                    detail=f"Only a person can drop a {t.label.lower()} — ask the accountable person")
     resolved = {}
     if commit:
         resolved["commit"] = str(commit).strip()[:80]
@@ -227,9 +289,12 @@ def update(db: Session, issue, actor, item_id: str, *, severity: Optional[str] =
     it = get(db, issue, item_id)
     if severity is not None:
         severity = severity.strip().lower()
-        if severity not in FEEDBACK_SEVERITIES:
-            raise HTTPException(status_code=422, detail=f"severity must be one of {', '.join(FEEDBACK_SEVERITIES)}")
-        it.severity = severity
+        tmap = _tmap(db, issue)
+        t = tmap.get(severity)
+        if t is None or (t.hidden and severity != it.severity):   # a note may keep a type that was hidden since
+            raise HTTPException(status_code=422, detail="severity must be one of "
+                                + ", ".join(x.key for x in sorted(tmap.values(), key=lambda x: (x.position, x.key)) if not x.hidden))
+        it.severity = severity          # changing a note's type never sends anything back
     if status is not None:
         status = status.strip().lower()
         if status not in FEEDBACK_STATUSES:
@@ -277,9 +342,20 @@ def open_for_agent(db: Session, issue) -> list[dict]:
     return [item_dict(db, r) for r in items_of(db, issue) if r.status not in RESOLVED_STATUSES]
 
 
+def types_for_agent(db: Session, issue) -> list[dict]:
+    """The types an agent can give (the workspace's visible ones) and what each does — so it picks a key that
+    behaves as it means: a note that blocks closing keeps the issue from done; one that sends back only does
+    so when a person gives it."""
+    return [{"key": t["key"], "label": t["label"], "blocks_closing": t["blocks_closing"],
+             "person_only_drop": t["person_only_drop"], "sends_back": t["sends_back"]}
+            for t in list_view(db, issue)["types"]]
+
+
 def gate_item(db: Session, issue) -> Optional[dict]:
-    """'No open blocker feedback' — shown once the issue has had a blocker."""
-    blockers = (db.query(FeedbackItem).filter(FeedbackItem.issue_id == issue.id, FeedbackItem.severity == "blocker")
+    """'No open blocker feedback' — shown once the issue has had a note of a type that blocks closing (Blocker,
+    and any type the workspace set to block)."""
+    blocking = feedback_types.keys_with(db, feedback_types.workspace_id_of(db, issue), "blocks_closing")
+    blockers = (db.query(FeedbackItem).filter(FeedbackItem.issue_id == issue.id, FeedbackItem.severity.in_(list(blocking)))
                 .order_by(FeedbackItem.created_at).all())
     if not blockers:
         return None

@@ -5,8 +5,9 @@
  * review remark as an item with what it's about (a build, an acceptance criterion, a file and line, or the
  * issue in general), how much it matters, and where it stands — "addressed in round 2 by coder-agent ·
  * a1b2c3d". People add feedback here and can mark an item addressed / won't fix, reopen it, or change its
- * severity; agents get the open items from get_feedback and address them. An open blocker keeps the issue
- * from done (it shows in Definition of done).
+ * type; agents get the open items from get_feedback and address them. A note's type is one of the workspace's
+ * feedback types (Blocker / Should / Nit by default; Settings › Feedback types adds more) and decides what it
+ * does: whether it sends the work back, keeps the issue from done, or only a person can drop it.
  */
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
@@ -17,15 +18,18 @@ import { cn } from '@/lib/utils';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { behaviourSummary, typeTone, type FeedbackType } from '@/lib/feedback-types';
 import { ago } from './types';
 
-type Severity = 'blocker' | 'should' | 'nit';
 type Status = 'open' | 'addressed' | 'wont_fix' | 'needs_more';
 
 export interface FeedbackItemView {
   id: string;
   body: string;
-  severity: Severity;
+  /** The key of the note's type. */
+  severity: string;
+  /** What the type is called and does now (a rename or a change in behaviour reads straight away). */
+  type?: { key: string; label: string; color: string; sends_back: boolean; blocks_closing: boolean; person_only_drop: boolean };
   status: Status;
   status_label: string;
   resolved: boolean;
@@ -43,13 +47,18 @@ interface FeedbackList {
   items: FeedbackItemView[];
   summary: Summary;
   about_options: { builds: { id: string; text: string }[]; criteria: { id: string; ref: string | null; text: string }[] };
+  /** The workspace's visible types, in order — what the Add feedback form and the change menu offer. */
+  types?: FeedbackType[];
+  /** Would a note of a sending-back type send the work back right now (the round is waiting for review)? */
+  can_send_back?: boolean;
 }
 
-const SEV_TONE: Record<Severity, string> = {
-  blocker: 'bg-red-50 text-red-800 ring-red-200 dark:bg-red-950/50 dark:text-red-300 dark:ring-red-900',
-  should: 'bg-amber-50 text-amber-900 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:ring-amber-900',
-  nit: 'bg-muted text-foreground/75 ring-border',
-};
+/** The built-ins, for an older API that doesn't send the list. */
+const FALLBACK_TYPES: FeedbackType[] = [
+  { key: 'blocker', label: 'Blocker', color: 'red', sends_back: true, blocks_closing: true, person_only_drop: true },
+  { key: 'should', label: 'Should', color: 'amber', sends_back: false, blocks_closing: false, person_only_drop: false },
+  { key: 'nit', label: 'Nit', color: 'grey', sends_back: false, blocks_closing: false, person_only_drop: false },
+];
 const STATUS_TONE: Record<Status, string> = {
   open: 'text-foreground/80',
   needs_more: 'text-amber-800 dark:text-amber-300',
@@ -119,6 +128,7 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
   if (!data) return null;
   if (closed && data.items.length === 0) return null;
   const { items, summary } = data;
+  const types = data.types?.length ? data.types : FALLBACK_TYPES;
 
   return (
     <section aria-labelledby={headingId} className="overflow-hidden rounded-xl border bg-card">
@@ -145,8 +155,9 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
             const StatusIcon = STATUS_ICON[it.status];
             return (
               <li key={it.id} className="flex items-start gap-3 px-4 py-2.5">
-                <span className={cn('mt-px inline-flex h-5 w-[58px] shrink-0 items-center justify-center rounded text-[10.5px] font-bold tracking-wide ring-1 ring-inset', SEV_TONE[it.severity])}>
-                  {it.severity.toUpperCase()}
+                <span title={it.type ? behaviourSummary(it.type) : undefined}
+                  className={cn('mt-px inline-flex h-5 min-w-[58px] max-w-[132px] shrink-0 items-center justify-center truncate rounded px-1.5 text-[10.5px] font-bold tracking-wide ring-1 ring-inset', typeTone(it.type?.color))}>
+                  {(it.type?.label ?? it.severity).toUpperCase()}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -185,10 +196,10 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
                         </>
                       )}
                       <DropdownMenuSeparator />
-                      <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">Severity</DropdownMenuLabel>
-                      {(['blocker', 'should', 'nit'] as Severity[]).filter((s) => s !== it.severity).map((s) => (
-                        <DropdownMenuItem key={s} onSelect={() => act(it.id, `/${it.id}`, 'PATCH', { severity: s }, `Now a ${s}`)}>
-                          Make it {s === 'should' ? 'a should' : `a ${s}`}
+                      <DropdownMenuLabel className="text-[11px] font-medium text-muted-foreground">Type</DropdownMenuLabel>
+                      {types.filter((t) => t.key !== it.severity).map((t) => (
+                        <DropdownMenuItem key={t.key} onSelect={() => act(it.id, `/${it.id}`, 'PATCH', { severity: t.key }, `Now ${t.label}`)}>
+                          Change to {t.label}
                         </DropdownMenuItem>
                       ))}
                     </DropdownMenuContent>
@@ -201,7 +212,7 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
       )}
 
       {adding && (
-        <AddFeedback base={base} options={data.about_options}
+        <AddFeedback base={base} options={data.about_options} types={types} canSendBack={!!data.can_send_back}
           onDone={async (added) => {
             setAdding(false);
             if (added) { await load(); onChanged?.(); }
@@ -212,10 +223,14 @@ export function FeedbackCard({ owner, repo, issueNumber, onChanged, closed }: {
   );
 }
 
-function AddFeedback({ base, options, onDone }: {
-  base: string; options: FeedbackList['about_options']; onDone: (added: boolean) => void;
+function AddFeedback({ base, options, types, canSendBack, onDone }: {
+  base: string; options: FeedbackList['about_options']; types: FeedbackType[]; canSendBack: boolean;
+  onDone: (added: boolean) => void;
 }) {
-  const [severity, setSeverity] = useState<Severity>('should');
+  const [severity, setSeverity] = useState<string>(() => (types.some((t) => t.key === 'should') ? 'should' : types[0]?.key ?? 'should'));
+  const chosen = types.find((t) => t.key === severity);
+  // A person's note of a sending-back type, given while the round waits for review, sends the work back.
+  const willSendBack = !!chosen?.sends_back && canSendBack;
   const [about, setAbout] = useState('general');
   const [body, setBody] = useState('');
   const [saving, setSaving] = useState(false);
@@ -228,11 +243,11 @@ function AddFeedback({ base, options, onDone }: {
     setSaving(true);
     const [kind, id] = about.split(':');
     try {
-      await apiFetch(base, {
+      const res = await apiFetch<{ sent_back?: number | null }>(base, {
         method: 'POST',
         body: JSON.stringify({ body: body.trim(), severity, ...(kind === 'build' ? { artifact_id: id } : kind === 'ac' ? { ac: id } : {}) }),
       });
-      toast.success('Feedback added');
+      toast.success(res?.sent_back ? `Feedback added — sent back for round ${res.sent_back}` : 'Feedback added');
       onDone(true);
     } catch (e: any) {
       toast.error(e?.message || 'Could not add the feedback');
@@ -245,11 +260,9 @@ function AddFeedback({ base, options, onDone }: {
     <form onSubmit={(e) => { e.preventDefault(); void submit(); }} className="space-y-2 border-t bg-muted/30 px-4 py-3"
       onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onDone(false); } }}>
       <div className="flex flex-wrap items-center gap-2">
-        <label htmlFor={`${ids}-sev`} className="sr-only">Severity</label>
-        <select id={`${ids}-sev`} value={severity} onChange={(e) => setSeverity(e.target.value as Severity)} className={field}>
-          <option value="blocker">Blocker — must change before done</option>
-          <option value="should">Should — expected to change</option>
-          <option value="nit">Nit — small, optional</option>
+        <label htmlFor={`${ids}-sev`} className="sr-only">Type of feedback</label>
+        <select id={`${ids}-sev`} value={severity} onChange={(e) => setSeverity(e.target.value)} className={cn(field, 'max-w-[320px]')}>
+          {types.map((t) => <option key={t.key} value={t.key}>{t.label} — {behaviourSummary(t, false)}</option>)}
         </select>
         <label htmlFor={`${ids}-about`} className="sr-only">About</label>
         <select id={`${ids}-about`} value={about} onChange={(e) => setAbout(e.target.value)} className={cn(field, 'max-w-[260px]')}>
@@ -272,12 +285,18 @@ function AddFeedback({ base, options, onDone }: {
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); } }}
         className="block w-full resize-y rounded-md border bg-background px-2.5 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" />
       <div className="flex items-center gap-2">
-        <span id={`${ids}-hint`} className="text-[11.5px] text-muted-foreground">Whoever works the issue gets it as an item to address. ⌘/Ctrl+Enter adds it.</span>
+        <span id={`${ids}-hint`} className="text-[11.5px] text-muted-foreground">
+          {willSendBack
+            ? 'This sends the work back to the agent and opens the next round.'
+            : chosen?.sends_back
+              ? 'The work isn’t waiting for review, so this joins the round that’s running.'
+              : 'Whoever works the issue gets it as an item to address.'} ⌘/Ctrl+Enter adds it.
+        </span>
         <button type="button" onClick={() => onDone(false)}
           className="ml-auto h-7 rounded-md px-2.5 text-[12.5px] font-medium text-foreground/80 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">Cancel</button>
         <button type="submit" disabled={!body.trim() || saving}
           className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-3 text-[12.5px] font-medium text-primary-foreground outline-none hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 disabled:opacity-60">
-          {saving && <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />}Add
+          {saving && <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" />}{willSendBack ? 'Add & send back' : 'Add'}
         </button>
       </div>
     </form>

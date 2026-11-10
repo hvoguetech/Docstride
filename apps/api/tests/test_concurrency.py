@@ -119,3 +119,142 @@ def test_other_database_errors_still_answer_500():
 def test_every_connection_bounds_its_lock_waits():
     with engine.connect() as c:
         assert c.exec_driver_sql("SHOW lock_timeout").scalar() == "15s"
+
+
+def test_two_phase_saves_from_the_same_stamp_give_one_200_and_one_409():
+    """Two admins press Save on the same copy of a track at the same moment. The workspace lock lets one
+    through; the other then finds the track changed and is stopped (409 ``track_changed``), so exactly one
+    set of phases is saved and nothing is silently overwritten.
+
+    Unlike the tests above this writes — a throwaway user, workspace and track, committed so the two requests
+    (each with its own connection) can see them — and removes them again."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from app.core.security import get_password_hash
+    from app.main import app
+    from app.middleware.auth import get_current_user, get_current_user_or_api_key
+    from app.models.track import Track
+    from app.models.user import User
+    from app.models.workspace import Workspace
+    from app.services import phases as phases_svc
+
+    tag = uuid.uuid4().hex[:8]
+    people = [{"key": "implement", "label": "Implement", "owner": {"kind": "agent_role", "role": "developer"}},
+              {"key": "review", "label": "Review", "owner": {"kind": "person"}}]
+    with Session(engine, expire_on_commit=False) as s:
+        user = User(username=f"race_{tag}", email=f"race_{tag}@test.local",
+                    password_hash=get_password_hash("password123"), user_type="human")
+        s.add(user)
+        s.flush()
+        ws = Workspace(name=f"Race {tag}", slug=f"race-{tag}", owner_id=user.id)
+        s.add(ws)
+        s.flush()
+        track = phases_svc.create_track(s, ws.id, key="docs", label="Docs", phases=people, is_default=True,
+                                        sort=None, parent=None)
+        s.commit()
+        stamp = phases_svc.track_dict(track)["updated_at"]
+        slug, track_id, ws_id, user_id = ws.slug, track.id, ws.id, user.id
+
+    def lists(label):
+        return [people[0], {"key": "extra", "label": label, "owner": {"kind": "person"}}, people[1]]
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_current_user_or_api_key] = lambda: user
+    results, gate = [], threading.Barrier(2)
+
+    def press_save(label):
+        client = TestClient(app)
+        gate.wait()                                           # both press Save together
+        r = client.put(f"/api/v1/workspaces/{slug}/tracks/{track_id}/phases",
+                       json={"phases": lists(label), "expected_updated_at": stamp})
+        results.append((r.status_code, label, r.json()))
+
+    try:
+        threads = [threading.Thread(target=press_save, args=(n,)) for n in ("Alice's phase", "Bob's phase")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert sorted(code for code, _, _ in results) == [200, 409], results
+        winner = next(label for code, label, _ in results if code == 200)
+        loser_body = next(body for code, _, body in results if code == 409)
+        assert loser_body["code"] == "track_changed"
+        with Session(engine) as s:
+            saved = [p.label for p in s.get(Track, track_id).phases]
+        assert saved == ["Implement", winner, "Review"]       # exactly one person's phases, whole
+        assert [p["label"] for p in loser_body["track"]["phases"]] == saved
+    finally:
+        app.dependency_overrides.clear()
+        with Session(engine) as s:
+            s.query(Workspace).filter(Workspace.id == ws_id).delete()   # its tracks and phases go with it
+            s.query(User).filter(User.id == user_id).delete()
+            s.commit()
+
+
+def test_two_admins_adding_the_same_feedback_type_give_one_201_and_one_409():
+    """Two admins add a feedback type with the same key at the same moment. The workspace's feedback-types
+    lock lets one through; the other then finds the key taken and gets a clear 409 — not a 500 from the
+    database's unique index — and the workspace ends with exactly one such type (and one set of built-ins,
+    stored once).
+
+    Writes a throwaway user and workspace, committed so both requests (each with its own connection) can see
+    them, and removes them again."""
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from app.core.security import get_password_hash
+    from app.main import app
+    from app.middleware.auth import get_current_user, get_current_user_or_api_key
+    from app.models.feedback_type import FeedbackType
+    from app.models.user import User
+    from app.models.workspace import Workspace
+
+    tag = uuid.uuid4().hex[:8]
+    with Session(engine, expire_on_commit=False) as s:
+        user = User(username=f"race_{tag}", email=f"race_{tag}@test.local",
+                    password_hash=get_password_hash("password123"), user_type="human")
+        s.add(user)
+        s.flush()
+        ws = Workspace(name=f"Race {tag}", slug=f"race-{tag}", owner_id=user.id)
+        s.add(ws)
+        s.commit()
+        slug, ws_id, user_id = ws.slug, ws.id, user.id
+
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_current_user_or_api_key] = lambda: user
+    results, gate = [], threading.Barrier(2)
+
+    def add(label):
+        client = TestClient(app)
+        gate.wait()                                           # both press Add together
+        r = client.post(f"/api/v1/workspaces/{slug}/feedback-types", json={"key": "legal", "label": label})
+        results.append((r.status_code, label, r.json()))
+
+    try:
+        threads = [threading.Thread(target=add, args=(n,)) for n in ("Legal (Alice)", "Legal (Bob)")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        assert sorted(code for code, _, _ in results) == [201, 409], results
+        winner = next(label for code, label, _ in results if code == 201)
+        loser = next(body for code, _, body in results if code == 409)
+        # the second admin is told plainly (the lock made it look, find the key taken and say so) — without the
+        # lock it would run into the database's unique index and get the generic duplicate message instead
+        assert loser["detail"] == "There's already a feedback type with that key", loser
+        with Session(engine) as s:
+            rows = s.query(FeedbackType).filter(FeedbackType.workspace_id == ws_id).all()
+            keys = sorted(r.key for r in rows)
+            legal = next(r for r in rows if r.key == "legal")
+            assert keys == ["blocker", "legal", "nit", "should"]      # one of each: the built-ins weren't stored twice
+            assert legal.label == winner                              # exactly one admin's version, whole
+    finally:
+        app.dependency_overrides.clear()
+        with Session(engine) as s:
+            s.query(FeedbackType).filter(FeedbackType.workspace_id == ws_id).delete()
+            s.query(Workspace).filter(Workspace.id == ws_id).delete()
+            s.query(User).filter(User.id == user_id).delete()
+            s.commit()

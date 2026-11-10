@@ -64,11 +64,13 @@ auth, gates, and enforcement server-side.
    `record_artifact(issue_number, kind, filename+content | url)` — it records the build number and
    what it was built from — then `hand_off(artifact_id=…)`; testers `read_artifact` it and
    `record_check(..., artifact_id=…)`.
-   **Feedback items** — `get_feedback` lists `feedback_items` still open (blocker / should / nit,
-   about a build, an AC, a file + line, or general; a send-back's reason is a blocker). Fix each
-   and close it with `address_feedback(issue_number, item_id, commit=…, pr=…)`, or
-   `status="wont_fix", note=why` for a should / nit. An open blocker keeps the issue from done;
-   only a person can drop one.
+   **Feedback items** — `get_feedback` lists `feedback_items` still open (each has a `type` — blocker /
+   should / nit by default, or one your workspace added — about a build, an AC, a file + line, or
+   general; a send-back's reason is a blocker), and `feedback_types`, the types you can give and what
+   each does. Fix each and close it with `address_feedback(issue_number, item_id, commit=…, pr=…)`, or
+   `status="wont_fix", note=why`. A type that blocks closing keeps the issue from done while one is
+   open; a type marked "only a person can drop it" (a blocker, by default) you can't mark won't fix —
+   ask the accountable person. A note you give never sends the work back; only a person's does.
 8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
    and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
    it didn't take, the hand-off is **NOT done** — say so and retry; don't report it complete.

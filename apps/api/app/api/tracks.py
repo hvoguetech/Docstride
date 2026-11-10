@@ -10,9 +10,11 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -52,6 +54,10 @@ class TrackPatch(BaseModel):
 
 class PhasesIn(BaseModel):
     phases: List[dict]
+    expected_updated_at: Optional[datetime] = Field(
+        None, description="The track's updated_at the editor was showing. If the track has changed since, the "
+                          "save is refused with a 409 (code track_changed) instead of overwriting the other "
+                          "person's phases. Optional: leave it out and the save goes through as before.")
 
 
 class IssuePhasesIn(BaseModel):
@@ -165,10 +171,17 @@ async def update_track(slug: str, track_id: uuid.UUID, data: TrackPatch, db: Ses
 @ws_tracks_router.put("/{track_id}/phases")
 async def set_track_phases(slug: str, track_id: uuid.UUID, data: PhasesIn, db: Session = Depends(get_db),
                            current_user: User = Depends(get_current_user)) -> Any:
-    """Replace the track's phase list. Rounds already open keep the phases they started with (step 2)."""
+    """Replace the track's phase list. Rounds already open keep the phases they started with (step 2).
+
+    With ``expected_updated_at`` the save only goes through if the track is still the version the editor was
+    showing; otherwise 409 ``track_changed`` carries the current track so the page can offer to reload it."""
     ws = _manager_ws(slug, db, current_user)
     await lock_workspace_tracks(db, ws)   # one change at a time to this workspace's tracks
-    t = svc.set_track_phases(db, _track(ws, track_id, db), data.phases)
+    t = _track(ws, track_id, db)          # read under the lock, so it is the latest committed version
+    if data.expected_updated_at is not None and not svc.same_stamp(t.updated_at, data.expected_updated_at):
+        return JSONResponse(status_code=status.HTTP_409_CONFLICT,
+                            content={"detail": svc.TRACK_CHANGED, "code": "track_changed", "track": svc.track_dict(t)})
+    t = svc.set_track_phases(db, t, data.phases)
     db.commit()
     return svc.track_dict(t)
 

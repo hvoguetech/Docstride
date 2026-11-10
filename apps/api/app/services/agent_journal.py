@@ -358,6 +358,7 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
     from . import feedback
     return {"issue_number": issue.number, "since": _iso(since), "items": items,
             "feedback_items": feedback.open_for_agent(db, issue), "feedback_summary": feedback.summary(db, issue),
+            "feedback_types": feedback.types_for_agent(db, issue),
             "waiting_on": _open_question(db, issue),
             "questions_for_you": questions_for_agent(db, issue),
             "built_from_stale": issue_files.stale_snapshots_for(db, issue, user)}

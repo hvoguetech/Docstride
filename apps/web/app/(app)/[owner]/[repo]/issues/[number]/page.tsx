@@ -1350,7 +1350,7 @@ export default function IssuePage() {
             {flow && issueState === 'open' && <DonePanel done={flow.done} stage={flow.stage.key} />}
 
             {/* Feedback items — each remark with severity, what it's about and where it stands (step 5). */}
-            <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={reloadFlow} closed={issueState !== 'open'} />
+            <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={onFlowChanged} closed={issueState !== 'open'} />
 
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (

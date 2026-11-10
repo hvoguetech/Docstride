@@ -26,9 +26,11 @@ or clearing a parent, or deleting a parent, never changes a track's phases.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session, object_session
 
 from ..core.actors import require_human
@@ -39,6 +41,21 @@ OWNER_KINDS = ("agent_role", "agent", "person")
 ARTIFACT_KINDS = ("apk", "aab", "ipa", "image", "preview_url", "test_report", "screenshot", "log", "other")
 CHECK_KINDS = ("unit_tests", "e2e", "device_test", "lint", "ci", "manual_qa", "ac_verification")
 MAX_PHASES = 12
+
+TRACK_CHANGED = "Someone else changed this track while you were editing it. Reload to see their version."
+
+
+def same_stamp(current: Optional[datetime], expected: datetime) -> bool:
+    """Is ``expected`` (what the editor was showing) still the track's ``updated_at``? A stamp without a time
+    zone is read as UTC. Both sides keep microseconds, so equal means untouched."""
+    if current is None:
+        return True
+    if expected.tzinfo is None:
+        expected = expected.replace(tzinfo=timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current == expected
+
 
 BUILTIN_PHASES: list[dict] = [
     {"key": "implement", "label": "Implement", "owner": {"kind": "agent_role", "role": "developer"}},
@@ -206,6 +223,9 @@ def track_dict(track: Track) -> dict:
     db = object_session(track)
     kids = children_of(db, track) if db is not None else []
     return {**track_ref(track), "is_default": bool(track.is_default), "sort": track.sort,
+            # The version stamp: a client sends it back with a phase save (``expected_updated_at``) so the API
+            # can tell the person was looking at an old copy.
+            "updated_at": track.updated_at.isoformat() if track.updated_at is not None else None,
             "parent_track_id": str(track.parent_track_id) if track.parent_track_id else None,
             "phases": phases, "phase_sources": sources, "removed_phases": removed,
             "children": [{"id": str(c.id), "key": c.key, "label": c.label} for c in kids]}
@@ -411,7 +431,12 @@ def set_track_phases(db: Session, track: Track, phases) -> Track:
         _store_child_phases(db, track, clean)
     else:
         _set_phases(db, track, clean)
+    # A phase edit rewrites phase_templates rows and never touches the track row, so the database would not
+    # move ``updated_at`` on its own — and the stamp is what tells the next person their copy is old.
+    # clock_timestamp() (not now()) so two saves in one second never share a stamp.
+    track.updated_at = func.clock_timestamp()
     db.flush()
+    db.refresh(track, ["updated_at"])
     return track
 
 

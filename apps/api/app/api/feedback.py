@@ -27,7 +27,7 @@ def _issue(owner: str, repo: str, number: int, db: Session, user: User):
 
 class FeedbackIn(BaseModel):
     body: str = Field(..., min_length=1, max_length=8000, description="What should change")
-    severity: str = Field("should", description="blocker | should | nit")
+    severity: str = Field("should", description="A feedback type's key: blocker | should | nit, or a type the workspace added")
     artifact_id: Optional[str] = Field(None, max_length=80, description="About a build on this issue")
     ac: Optional[str] = Field(None, max_length=80, description="…or an acceptance criterion (id or ref, e.g. AC-2)")
     file: Optional[str] = Field(None, max_length=500, description="…or a file in the code")
@@ -58,14 +58,20 @@ async def list_items(owner: str, repo: str, number: int, db: Session = Depends(g
 @router.post("/{number}/feedback-items", status_code=201)
 async def add_item(owner: str, repo: str, number: int, data: FeedbackIn, db: Session = Depends(get_db),
                    current_user: User = Depends(get_current_user_or_api_key)):
-    """Give feedback on the issue — about a build, an acceptance criterion, a file and line, or in general."""
-    _repository, issue = _issue(owner, repo, number, db, current_user)
+    """Give feedback on the issue — about a build, an acceptance criterion, a file and line, or in general.
+
+    ``severity`` is a feedback type's key (the workspace's list; blocker / should / nit by default). A person's
+    note of a type that sends back, added while the round waits for review, sends the work back and opens the
+    next round — ``sent_back`` is that round's number, else null. Under the issue lock, so when two people do
+    this at once exactly one new round opens and the other note joins it."""
+    repository, issue = _issue(owner, repo, number, db, current_user)
     issue = await lock_issue(db, issue)   # one change at a time on this issue
     it = feedback.add(db, issue, current_user, body=data.body, severity=data.severity, artifact_id=data.artifact_id,
                       ac=data.ac, file=data.file, line=data.line)
+    sent_back = feedback.maybe_send_back(db, repository, issue, current_user, it)
     db.commit()
     db.refresh(it)
-    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue)}
+    return {"item": feedback.item_dict(db, it), "summary": feedback.summary(db, issue), "sent_back": sent_back}
 
 
 @router.post("/{number}/feedback-items/{item_id}/address")
