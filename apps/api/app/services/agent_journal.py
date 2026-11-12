@@ -88,7 +88,7 @@ def snapshot_plan(db: Session, issue: Issue, rnd) -> None:
         return
     roll = plan_rollup(steps)
     rnd.plan_snapshot = {
-        "steps": [{"title": s.title, "detail": s.detail, "status": s.status} for s in steps],
+        "steps": [{"id": str(s.id), "title": s.title, "detail": s.detail, "status": s.status} for s in steps],
         "done": roll["done"], "total": roll["total"], "skipped": roll["skipped"],
         "version": issue.plan_version or 0,
     }
@@ -133,7 +133,7 @@ def _earlier_rounds(db: Session, issue: Issue, shown_id) -> list[dict]:
                     "closed_at": _iso(r.closed_at),
                     "done": snap.get("done", 0), "total": snap.get("total", len(snap.get("steps") or [])),
                     "skipped": snap.get("skipped", 0),
-                    "steps": [{"position": i + 1, "title": x.get("title"), "detail": x.get("detail"),
+                    "steps": [{"id": x.get("id"), "position": i + 1, "title": x.get("title"), "detail": x.get("detail"),
                                "status": x.get("status")} for i, x in enumerate(snap.get("steps") or [])]})
     return out
 

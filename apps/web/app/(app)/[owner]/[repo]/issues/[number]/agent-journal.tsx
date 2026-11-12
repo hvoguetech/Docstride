@@ -41,7 +41,32 @@ interface PlanStep { id: string; position: number; title: string; detail?: strin
 /** An earlier round's plan as it stood when that round ended — read-only (the plan per round, step 4). */
 interface EarlierRoundPlan {
   id: string; number: number; outcome: string | null; done: number; total: number; skipped: number;
-  steps: { position: number; title: string; detail?: string | null; status: string }[];
+  /** `id` is the step's id while it lived — comments and progress lines point at it. Plans saved before ids were kept have none. */
+  steps: { id?: string | null; position: number; title: string; detail?: string | null; status: string }[];
+}
+
+/**
+ * One round's window in time. The journal (progress updates, questions) is one stream per issue; a round's
+ * entries are the ones made between its opening and the next round's opening (docs/agent-loop-plan.md, step 4).
+ */
+export interface RoundSlot { id: string; number: number; opened_at: string | null; current: boolean }
+
+export function roundSlots(round?: RoundView | null, rounds?: RoundSummary[]): RoundSlot[] {
+  const out: RoundSlot[] = (rounds ?? []).map((r) => ({ id: r.id, number: r.number, opened_at: r.opened_at, current: false }));
+  if (round && !out.some((s) => s.id === round.id)) out.push({ id: round.id, number: round.number, opened_at: round.opened_at, current: true });
+  out.sort((a, b) => a.number - b.number);
+  // A closed issue has no open round: its last round is the one to show first.
+  if (out.length && !out.some((s) => s.current)) out[out.length - 1].current = true;
+  return out;
+}
+
+/** The round an entry made at `iso` belongs to: the latest one opened by then (before the first round → round 1). */
+export function slotOf(iso: string | null | undefined, slots: RoundSlot[]): RoundSlot {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  if (Number.isNaN(t)) return slots.find((s) => s.current) ?? slots[slots.length - 1];
+  let hit = slots[0];
+  for (const s of slots) if (s.opened_at && new Date(s.opened_at).getTime() <= t) hit = s;
+  return hit;
 }
 const OUTCOME_WORDS: Record<string, string> = {
   sent_back: 'sent back', check_failed: 'a check failed', accepted: 'accepted', superseded: 'replaced', handed_off: 'handed off',
@@ -144,6 +169,8 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
   }
   const r = plan?.rollup;
   const pct = r && r.total ? Math.round(((r.done + r.skipped) / r.total) * 100) : 0;
+  // Activity and Questions show the current round first and fold earlier rounds' entries away.
+  const slots = roundSlots(round, rounds);
 
   return (
     <div className="overflow-hidden rounded-lg border bg-card">
@@ -222,8 +249,8 @@ export function WorkCard({ owner, repo, issueNumber, activity, lanes, progress, 
         <PlanTab owner={owner} repo={repo} issueNumber={issueNumber} plan={plan ?? null} progress={progress}
           stepComments={stepComments} onChanged={changed} />
       )}
-      {current === 'questions' && <QuestionsPanel embedded owner={owner} repo={repo} issueNumber={issueNumber} onChanged={changed} />}
-      {current === 'activity' && <ActivityTab progress={progress} steps={steps} />}
+      {current === 'questions' && <QuestionsPanel embedded owner={owner} repo={repo} issueNumber={issueNumber} onChanged={changed} slots={slots} />}
+      {current === 'activity' && <ActivityTab progress={progress} steps={steps} earlier={plan?.earlier_rounds} slots={slots} />}
       {rounds && rounds.length > 0 && (
         <ul aria-label="Earlier rounds" className="divide-y border-t">
           {rounds.map((r) => <RoundSummaryRow key={r.id} r={r} />)}
@@ -307,10 +334,33 @@ export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments
       <span className="text-[11.5px] text-muted-foreground">what is left from the earlier rounds, plus whatever is added</span>
     </div>
   ) : null;
+  // Comments stay with their step after the round closes: under that round's plan when the snapshot knows the
+  // step, and in a section of their own when it does not (a step removed from the plan, or a plan saved before
+  // snapshots kept step ids). Wait for the plan to load, or every comment would look orphaned for a moment.
+  const knownIds = new Set<string>([...steps.map((s) => s.id), ...earlier.flatMap((e) => e.steps.map((s) => s.id).filter((i): i is string => !!i))]);
+  // A step can sit in several rounds' records (it was carried over each time). Its comments belong with the last
+  // round that recorded it, unless it is still in the live plan, where they already show on the step itself.
+  const liveIds = new Set(steps.map((s) => s.id));
+  const homeOf = new Map<string, string>();
+  for (const e of earlier) for (const st of e.steps) if (st.id && !liveIds.has(st.id) && !homeOf.has(st.id)) homeOf.set(st.id, e.id);
+  const commentsAt = (e: EarlierRoundPlan, stepId?: string | null) => (stepId && homeOf.get(stepId) === e.id ? stepComments[stepId] ?? [] : []);
+  const orphans = plan
+    ? Object.entries(stepComments).filter(([id]) => !knownIds.has(id)).flatMap(([, cs]) => cs)
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+    : [];
+  const orphanBlock = orphans.length > 0 ? (
+    <section aria-label="Comments on steps no longer in the plan" className="border-t px-4 py-2">
+      <h4 className="text-[11.5px] font-medium text-muted-foreground">
+        {orphans.length} comment{orphans.length === 1 ? '' : 's'} on steps no longer in the plan
+      </h4>
+      {orphans.map((c) => <StepCommentLine key={c.id} c={c} />)}
+    </section>
+  ) : null;
   const earlierRounds = earlier.length > 0 ? (
     <ul aria-label="Earlier rounds’ plans" className="divide-y border-t">
       {earlier.map((e) => {
         const open = openRound === e.id;
+        const noted = e.steps.reduce((n, s) => n + commentsAt(e, s.id).length, 0);
         return (
           <li key={e.id}>
             <button type="button" aria-expanded={open} onClick={() => setOpenRound(open ? null : e.id)}
@@ -318,14 +368,18 @@ export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments
               {open ? <ChevronDown aria-hidden className="h-3 w-3" /> : <ChevronRight aria-hidden className="h-3 w-3" />}
               <span className="font-semibold text-foreground">Round {e.number}</span>
               <span>· {e.done} of {e.total} step{e.total === 1 ? '' : 's'} done{e.outcome && OUTCOME_WORDS[e.outcome] ? ` · ${OUTCOME_WORDS[e.outcome]}` : ''}</span>
+              {noted > 0 && <span>· {noted} comment{noted === 1 ? '' : 's'}</span>}
             </button>
             {open && (
               <ol aria-label={`Round ${e.number} plan`} className="space-y-1 px-4 pb-2.5 pl-9">
                 {e.steps.map((s) => (
                   <li key={s.position} className="flex items-start gap-2 text-[12.5px]">
                     <span className="mt-0.5">{STEP_ICON[s.status] ?? STEP_ICON.pending}</span>
-                    <span className={cn(s.status === 'skipped' && 'text-muted-foreground line-through')}>
-                      <span className="mr-1 text-muted-foreground">{s.position}.</span>{s.title}
+                    <span className="min-w-0 flex-1">
+                      <span className={cn(s.status === 'skipped' && 'text-muted-foreground line-through')}>
+                        <span className="mr-1 text-muted-foreground">{s.position}.</span>{s.title}
+                      </span>
+                      {commentsAt(e, s.id).map((c) => <StepCommentLine key={c.id} c={c} />)}
                     </span>
                   </li>
                 ))}
@@ -349,6 +403,7 @@ export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments
           </span>
           <Button size="sm" variant="outline" className="h-7" onClick={startEdit}>Write a plan</Button>
         </div>
+        {orphanBlock}
         {earlierRounds}
       </div>
     );
@@ -386,12 +441,7 @@ export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments
                       <Bot className="mr-1 inline h-3 w-3" />{latest.body} <span className="text-muted-foreground">· {ago(latest.createdAt)}</span>
                     </div>
                   )}
-                  {comments.map((c) => (
-                    <div key={c.id} className="mt-1.5 rounded border-l-2 border-primary/40 bg-muted/40 px-2 py-1 text-[12px]">
-                      <span className="font-medium">{c.user.username}</span>: {c.body}
-                      {c.addressed_at && <span className="ml-1.5 text-emerald-700">· addressed</span>}
-                    </div>
-                  ))}
+                  {comments.map((c) => <StepCommentLine key={c.id} c={c} />)}
                   {commentFor === st.id && (
                     <div className="mt-2 flex gap-2">
                       <Input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder="Comment on this step…"
@@ -415,31 +465,93 @@ export function PlanTab({ owner, repo, issueNumber, plan, progress, stepComments
         <span>· {ago(plan?.updated_at)} · v{plan?.version}</span>
         <button type="button" onClick={startEdit} className="ml-auto text-foreground/80 underline-offset-2 hover:underline">Edit plan</button>
       </div>
+      {orphanBlock}
       {earlierRounds}
     </div>
   );
 }
 
-function ActivityTab({ progress, steps }: { progress: JournalComment[]; steps: PlanStep[] }) {
-  if (!progress.length) return <div className="px-4 py-4 text-[13px] text-muted-foreground">No progress updates yet.</div>;
-  const stepOf = (id?: string) => steps.find((s) => s.id === id);
+/** One comment on a plan step (live, in an earlier round's plan, or on a step that is gone). */
+function StepCommentLine({ c }: { c: JournalComment }) {
   return (
-    <ul className="max-h-[360px] divide-y overflow-y-auto">
-      {[...progress].reverse().map((p) => {
-        const st = stepOf(p.meta?.step_id);
+    <div className="mt-1.5 rounded border-l-2 border-primary/40 bg-muted/40 px-2 py-1 text-[12px]">
+      <span className="font-medium">{c.user.username}</span>: {c.body}
+      {c.addressed_at && <span className="ml-1.5 text-emerald-700">· addressed</span>}
+    </div>
+  );
+}
+
+/** "step 2: Title" for a live step; "round 1 · step 2: Title" for one that finished in an earlier round. */
+function stepLabel(id: string | undefined, steps: PlanStep[], earlier: EarlierRoundPlan[]): string {
+  if (!id) return '';
+  const live = steps.find((s) => s.id === id);
+  if (live) return `step ${live.position}: ${live.title}`;
+  for (const e of earlier) {
+    const old = e.steps.find((s) => s.id === id);
+    if (old) return `round ${e.number} · step ${old.position}: ${old.title}`;
+  }
+  return '';
+}
+
+/** The line above a round's entries in the Activity and Questions tabs. Current / always-open rounds are plain; the rest fold. */
+function RoundGroupHead({ slot, count, noun, open, collapsible, onToggle }: {
+  slot: RoundSlot; count: number; noun: string; open: boolean; collapsible: boolean; onToggle: () => void;
+}) {
+  const text = (
+    <>
+      <span className="font-semibold text-foreground">Round {slot.number}</span>
+      <span>{slot.current ? ' · current' : ''} · {count} {noun}{count === 1 ? '' : 's'}</span>
+    </>
+  );
+  const cls = 'flex w-full items-center gap-1.5 bg-muted/20 px-4 py-1.5 text-left text-[12px] text-muted-foreground';
+  if (!collapsible) return <h3 className={cls}>{text}</h3>;
+  return (
+    <button type="button" aria-expanded={open} onClick={onToggle} className={cn(cls, 'hover:text-foreground')}>
+      {open ? <ChevronDown aria-hidden className="h-3 w-3" /> : <ChevronRight aria-hidden className="h-3 w-3" />}
+      {text}
+    </button>
+  );
+}
+
+export function ActivityTab({ progress, steps, earlier = [], slots = [] }: {
+  progress: JournalComment[]; steps: PlanStep[]; earlier?: EarlierRoundPlan[]; slots?: RoundSlot[];
+}) {
+  const [openRounds, setOpenRounds] = useState<Set<string>>(new Set());
+  if (!progress.length) return <div className="px-4 py-4 text-[13px] text-muted-foreground">No progress updates yet.</div>;
+  const line = (p: JournalComment) => {
+    const label = stepLabel(p.meta?.step_id, steps, earlier);
+    return (
+      <li key={p.id} className="flex gap-2.5 px-4 py-2 text-[13px]">
+        <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
+        <div className="min-w-0 flex-1">
+          <div>{p.body}</div>
+          <div className="mt-0.5 text-[11.5px] text-muted-foreground">
+            {p.user.username} · {ago(p.createdAt)}{label ? ` · ${label}` : ''}{p.meta?.percent != null ? ` · ${p.meta.percent}%` : ''}
+          </div>
+        </div>
+      </li>
+    );
+  };
+  // One round (or an API that sends no rounds): one list, newest first.
+  if (slots.length < 2) return <ul className="max-h-[360px] divide-y overflow-y-auto">{[...progress].reverse().map(line)}</ul>;
+
+  const groups = slots.map((slot) => ({ slot, items: progress.filter((p) => slotOf(p.createdAt, slots).id === slot.id) }))
+    .reverse().filter((g) => g.slot.current || g.items.length > 0);
+  return (
+    <div className="max-h-[360px] overflow-y-auto">
+      {groups.map(({ slot, items }) => {
+        const open = slot.current || openRounds.has(slot.id);
         return (
-          <li key={p.id} className="flex gap-2.5 px-4 py-2 text-[13px]">
-            <Bot className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-600" />
-            <div className="min-w-0 flex-1">
-              <div>{p.body}</div>
-              <div className="mt-0.5 text-[11.5px] text-muted-foreground">
-                {p.user.username} · {ago(p.createdAt)}{st ? ` · step ${st.position}: ${st.title}` : ''}{p.meta?.percent != null ? ` · ${p.meta.percent}%` : ''}
-              </div>
-            </div>
-          </li>
+          <section key={slot.id} aria-label={`Round ${slot.number} activity`} className="border-b last:border-b-0">
+            <RoundGroupHead slot={slot} count={items.length} noun="update" open={open} collapsible={!slot.current}
+              onToggle={() => setOpenRounds((prev) => { const n = new Set(prev); if (n.has(slot.id)) n.delete(slot.id); else n.add(slot.id); return n; })} />
+            {open && (items.length
+              ? <ul className="divide-y">{[...items].reverse().map(line)}</ul>
+              : <div className="px-4 py-3 text-[12.5px] text-muted-foreground">No updates in this round yet.</div>)}
+          </section>
         );
       })}
-    </ul>
+    </div>
   );
 }
 
@@ -470,10 +582,12 @@ const Q_STATUS: Record<string, { label: string; cls: string }> = {
 };
 type QTab = 'all' | 'open' | 'answered' | 'resolved';
 
-export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded = false }: {
+export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded = false, slots = [] }: {
   owner: string; repo: string; issueNumber: number; onChanged: () => void;
   /** Inside the Work card: no outer border/title. */
   embedded?: boolean;
+  /** The issue's rounds: with two or more, questions are grouped under the round they were asked in. */
+  slots?: RoundSlot[];
 }) {
   const base = `/repos/${owner}/${repo}/issues/${issueNumber}/questions`;
   const { data, refetch } = useApi<QuestionList>(base);
@@ -484,6 +598,7 @@ export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded =
   const [followFor, setFollowFor] = useState<string | null>(null);
   const [followText, setFollowText] = useState('');
   const [otherText, setOtherText] = useState<Record<string, string>>({});
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
 
   const questions = data?.questions ?? [];
   const counts = data?.counts ?? {};
@@ -516,6 +631,91 @@ export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded =
     if (!followText.trim()) return;
     if (await act(qid, `${base}/${qid}/follow-up`, { text: followText.trim() }, 'Sent back to the agent')) setFollowFor(null);
   };
+
+  // One question: its text, thread, and what can be done next. Shared by the flat list and the per-round groups.
+  const renderQ = (q: QuestionView) => {
+    const st = Q_STATUS[q.status] ?? Q_STATUS.open;
+    const answers = q.thread.filter((t) => t.kind === 'answer');
+    const toAgent = q.direction === 'to_agent';
+    return (
+      <li key={q.id} className="px-4 py-3">
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11.5px] text-muted-foreground">
+              {toAgent ? <>{q.asked_by?.username ?? 'Someone'} asked the agent</> : <>{q.asked_by?.username ?? 'Agent'} asked {q.notify ?? 'a person'}</>}
+              {' · '}{ago(q.asked_at)}
+            </div>
+            <div className="mt-0.5 text-[14px] font-medium">{q.question}</div>
+          </div>
+          <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px]', st.cls)}>{st.label}</span>
+        </div>
+
+        {q.thread.length > 0 && (
+          <div className="mt-2 space-y-1.5 border-l-2 pl-3">
+            {q.thread.map((t) => {
+              const accepted = t.id === q.accepted_answer_id;
+              return (
+                <div key={t.id} className={cn('rounded-md px-2.5 py-1.5 text-[13px]', t.kind === 'followup' ? 'bg-orange-50/70 dark:bg-orange-950/20' : accepted ? 'bg-emerald-50/70 dark:bg-emerald-950/20' : 'bg-muted/40')}>
+                  <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                    <span className="font-medium text-foreground">{t.author?.username ?? '—'}</span>
+                    <span>{t.kind === 'followup' ? 'follow-up' : 'answered'} · {ago(t.created_at)}</span>
+                    {accepted && <span className="inline-flex items-center gap-0.5 text-emerald-700"><CheckCircle2 className="h-3 w-3" /> accepted{q.resolved_by ? ` by ${q.resolved_by}` : ''}</span>}
+                  </div>
+                  <div className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.body || '') }} />
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {toAgent && q.status === 'answered' && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" className="h-7 gap-1" disabled={busy === q.id}
+              onClick={() => void act(q.id, `${base}/${q.id}/resolve`, { answer_id: answers[answers.length - 1]?.id }, 'Accepted — question resolved')}>
+              <CheckCircle2 className="h-3.5 w-3.5" /> Accept answer
+            </Button>
+            <Button size="sm" variant="outline" className="h-7" onClick={() => { setFollowFor(followFor === q.id ? null : q.id); setFollowText(''); }}>Ask follow-up</Button>
+          </div>
+        )}
+        {toAgent && (q.status === 'open' || q.status === 'needs_more') && (
+          <div className="mt-2 text-[12px] text-muted-foreground">Waiting for the agent to answer.</div>
+        )}
+        {followFor === q.id && (
+          <div className="mt-2 flex gap-2">
+            <Input autoFocus value={followText} onChange={(e) => setFollowText(e.target.value)} placeholder="What else do you need to know?" className="h-8 text-[13px]"
+              onKeyDown={(e) => { if (e.key === 'Enter') void sendFollowUp(q.id); }} />
+            <Button size="sm" className="h-8" disabled={busy === q.id || !followText.trim()} onClick={() => void sendFollowUp(q.id)}>Send</Button>
+          </div>
+        )}
+        {!toAgent && q.status === 'open' && (
+          <div className="mt-2 space-y-2">
+            {q.options.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {q.options.map((o) => (
+                  <Button key={o} size="sm" variant="outline" className="h-7" disabled={busy === q.id}
+                    onClick={() => void act(q.id, `${base}/${q.id}/answer`, { choice: o }, 'Answered — the agent will pick it up')}>{o}</Button>
+                ))}
+              </div>
+            )}
+            {q.allow_other && (
+              <div className="flex gap-2">
+                <Input value={otherText[q.id] ?? ''} onChange={(e) => setOtherText({ ...otherText, [q.id]: e.target.value })}
+                  placeholder={q.options.length ? 'Or write your own answer…' : 'Your answer…'} className="h-8 text-[13px]" />
+                <Button size="sm" className="h-8" disabled={busy === q.id || !(otherText[q.id] ?? '').trim()}
+                  onClick={() => void act(q.id, `${base}/${q.id}/answer`, { text: (otherText[q.id] ?? '').trim() }, 'Answered — the agent will pick it up')}>Answer</Button>
+              </div>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+  const needsAction = (q: QuestionView) =>
+    q.status === 'open' || q.status === 'needs_more' || (q.direction === 'to_agent' && q.status === 'answered');
+  const grouped = slots.length >= 2;
+  const groups = grouped
+    ? slots.map((slot) => ({ slot, qs: shown.filter((q) => slotOf(q.asked_at, slots).id === slot.id) })).reverse().filter((g) => g.qs.length > 0)
+    : [];
 
   if (!total && !asking) {
     return (
@@ -555,86 +755,28 @@ export function QuestionsPanel({ owner, repo, issueNumber, onChanged, embedded =
         </div>
       )}
 
-      <ul className="divide-y">
-        {shown.map((q) => {
-          const st = Q_STATUS[q.status] ?? Q_STATUS.open;
-          const answers = q.thread.filter((t) => t.kind === 'answer');
-          const toAgent = q.direction === 'to_agent';
-          return (
-            <li key={q.id} className="px-4 py-3">
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11.5px] text-muted-foreground">
-                    {toAgent ? <>{q.asked_by?.username ?? 'Someone'} asked the agent</> : <>{q.asked_by?.username ?? 'Agent'} asked {q.notify ?? 'a person'}</>}
-                    {' · '}{ago(q.asked_at)}
-                  </div>
-                  <div className="mt-0.5 text-[14px] font-medium">{q.question}</div>
-                </div>
-                <span className={cn('shrink-0 rounded-full px-2 py-0.5 text-[11px]', st.cls)}>{st.label}</span>
-              </div>
-
-              {q.thread.length > 0 && (
-                <div className="mt-2 space-y-1.5 border-l-2 pl-3">
-                  {q.thread.map((t) => {
-                    const accepted = t.id === q.accepted_answer_id;
-                    return (
-                      <div key={t.id} className={cn('rounded-md px-2.5 py-1.5 text-[13px]', t.kind === 'followup' ? 'bg-orange-50/70 dark:bg-orange-950/20' : accepted ? 'bg-emerald-50/70 dark:bg-emerald-950/20' : 'bg-muted/40')}>
-                        <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
-                          <span className="font-medium text-foreground">{t.author?.username ?? '—'}</span>
-                          <span>{t.kind === 'followup' ? 'follow-up' : 'answered'} · {ago(t.created_at)}</span>
-                          {accepted && <span className="inline-flex items-center gap-0.5 text-emerald-700"><CheckCircle2 className="h-3 w-3" /> accepted{q.resolved_by ? ` by ${q.resolved_by}` : ''}</span>}
-                        </div>
-                        <div className="prose prose-sm max-w-none" dangerouslySetInnerHTML={{ __html: renderMarkdown(t.body || '') }} />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {toAgent && q.status === 'answered' && (
-                <div className="mt-2 flex flex-wrap items-center gap-2">
-                  <Button size="sm" className="h-7 gap-1" disabled={busy === q.id}
-                    onClick={() => void act(q.id, `${base}/${q.id}/resolve`, { answer_id: answers[answers.length - 1]?.id }, 'Accepted — question resolved')}>
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Accept answer
-                  </Button>
-                  <Button size="sm" variant="outline" className="h-7" onClick={() => { setFollowFor(followFor === q.id ? null : q.id); setFollowText(''); }}>Ask follow-up</Button>
-                </div>
-              )}
-              {toAgent && (q.status === 'open' || q.status === 'needs_more') && (
-                <div className="mt-2 text-[12px] text-muted-foreground">Waiting for the agent to answer.</div>
-              )}
-              {followFor === q.id && (
-                <div className="mt-2 flex gap-2">
-                  <Input autoFocus value={followText} onChange={(e) => setFollowText(e.target.value)} placeholder="What else do you need to know?" className="h-8 text-[13px]"
-                    onKeyDown={(e) => { if (e.key === 'Enter') void sendFollowUp(q.id); }} />
-                  <Button size="sm" className="h-8" disabled={busy === q.id || !followText.trim()} onClick={() => void sendFollowUp(q.id)}>Send</Button>
-                </div>
-              )}
-              {!toAgent && q.status === 'open' && (
-                <div className="mt-2 space-y-2">
-                  {q.options.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {q.options.map((o) => (
-                        <Button key={o} size="sm" variant="outline" className="h-7" disabled={busy === q.id}
-                          onClick={() => void act(q.id, `${base}/${q.id}/answer`, { choice: o }, 'Answered — the agent will pick it up')}>{o}</Button>
-                      ))}
-                    </div>
-                  )}
-                  {q.allow_other && (
-                    <div className="flex gap-2">
-                      <Input value={otherText[q.id] ?? ''} onChange={(e) => setOtherText({ ...otherText, [q.id]: e.target.value })}
-                        placeholder={q.options.length ? 'Or write your own answer…' : 'Your answer…'} className="h-8 text-[13px]" />
-                      <Button size="sm" className="h-8" disabled={busy === q.id || !(otherText[q.id] ?? '').trim()}
-                        onClick={() => void act(q.id, `${base}/${q.id}/answer`, { text: (otherText[q.id] ?? '').trim() }, 'Answered — the agent will pick it up')}>Answer</Button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </li>
-          );
-        })}
-        {!shown.length && <li className="px-4 py-4 text-center text-[12.5px] text-muted-foreground">Nothing here.</li>}
-      </ul>
+      {grouped ? (
+        <div>
+          {groups.map(({ slot, qs }) => {
+            // The current round, a round with something still waiting on someone, and any filtered view stay open.
+            const pinned = slot.current || tab !== 'all' || qs.some(needsAction);
+            const open = pinned || openGroups.has(slot.id);
+            return (
+              <section key={slot.id} aria-label={`Round ${slot.number} questions`} className="border-b last:border-b-0">
+                <RoundGroupHead slot={slot} count={qs.length} noun="question" open={open} collapsible={!pinned}
+                  onToggle={() => setOpenGroups((prev) => { const n = new Set(prev); if (n.has(slot.id)) n.delete(slot.id); else n.add(slot.id); return n; })} />
+                {open && <ul className="divide-y">{qs.map(renderQ)}</ul>}
+              </section>
+            );
+          })}
+          {!groups.length && <div className="px-4 py-4 text-center text-[12.5px] text-muted-foreground">Nothing here.</div>}
+        </div>
+      ) : (
+        <ul className="divide-y">
+          {shown.map(renderQ)}
+          {!shown.length && <li className="px-4 py-4 text-center text-[12.5px] text-muted-foreground">Nothing here.</li>}
+        </ul>
+      )}
     </div>
   );
 }

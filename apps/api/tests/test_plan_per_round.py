@@ -325,3 +325,76 @@ def test_the_plan_route_still_takes_the_issue_lock(client, db, ws_repo, mobile, 
     _claim_coder(client, ws_repo, issue, crew)
     assert _put_plan(client, ws_repo, issue, [{"title": "A"}]).status_code == 200
     assert seen == [issue.number]
+
+
+# ── Comments and progress follow their step into the snapshot ─────────────────────────────────────────────────────
+# Step comments point at a step by id (``meta.step_id``). The next round deletes the finished steps, so the round's
+# snapshot keeps each step's id: that is how the web shows a comment on a finished step under its round.
+
+def _ids(plan):
+    return {s["title"]: s["id"] for s in plan["steps"]}
+
+
+def _comment_on(client, repo, issue, step_id, body):
+    r = client.post(f"{_iss(repo, issue)}/comments", json={"body": body, "step_id": step_id})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_a_snapshot_keeps_each_steps_id_and_the_plan_view_shows_it(client, db, ws_repo, mobile, crew, make_issue, owner):
+    issue = make_issue()
+    _claim_coder(client, ws_repo, issue, crew)
+    live = _ids(_put_plan(client, ws_repo, issue, THREE).json())
+    _through_review(client, ws_repo, issue, crew)
+    _send_back(client, ws_repo, issue, owner)
+    snap = _round(db, issue, 1).plan_snapshot
+    assert {s["title"]: s["id"] for s in snap["steps"]} == live                    # stored with the snapshot
+    shown = _plan(client, ws_repo, issue)["earlier_rounds"][0]["steps"]
+    assert {s["title"]: s["id"] for s in shown} == live                            # and served, in order
+    assert [s["position"] for s in shown] == [1, 2, 3]
+
+
+def test_a_comment_on_a_finished_step_outlives_the_step_and_can_be_found_in_the_earlier_plan(client, db, ws_repo, mobile, crew, make_issue, owner):
+    issue = make_issue()
+    _claim_coder(client, ws_repo, issue, crew)
+    live = _ids(_put_plan(client, ws_repo, issue, THREE).json())
+    finished = live["Fix the token refresh"]
+    _comment_on(client, ws_repo, issue, finished, "Use the shared refresh helper")
+    _through_review(client, ws_repo, issue, crew)
+    _send_back(client, ws_repo, issue, owner)
+    plan = _plan(client, ws_repo, issue)
+    assert finished not in {s["id"] for s in plan["steps"]}                        # the step left the live plan...
+    comments = client.get(f"{_iss(ws_repo, issue)}/comments").json()
+    mine = [c for c in comments if c["body"] == "Use the shared refresh helper"]
+    assert len(mine) == 1 and mine[0]["meta"]["step_id"] == finished               # ...the comment did not
+    old = {s["id"]: s["title"] for s in plan["earlier_rounds"][0]["steps"]}
+    assert old[finished] == "Fix the token refresh"                                # and the id still names its step
+
+
+def test_a_step_that_carries_over_keeps_its_id_so_its_comments_stay_on_the_live_step(client, db, ws_repo, mobile, crew, make_issue, owner):
+    issue = make_issue()
+    _claim_coder(client, ws_repo, issue, crew)
+    live = _ids(_put_plan(client, ws_repo, issue, THREE).json())
+    carried = live["Add a regression test"]
+    _comment_on(client, ws_repo, issue, carried, "Cover Android 14")
+    _through_review(client, ws_repo, issue, crew)
+    _send_back(client, ws_repo, issue, owner)
+    plan = _plan(client, ws_repo, issue)
+    assert _ids(plan) == {"Add a regression test": carried}                        # same step, same id, now round 2's
+    assert carried in {s["id"] for s in plan["earlier_rounds"][0]["steps"]}        # and still in round 1's record
+
+
+def test_a_snapshot_saved_before_ids_were_kept_still_loads_with_no_ids(client, db, ws_repo, mobile, crew, make_issue, owner):
+    issue = make_issue()
+    _claim_coder(client, ws_repo, issue, crew)
+    _put_plan(client, ws_repo, issue, THREE)
+    _through_review(client, ws_repo, issue, crew)
+    _send_back(client, ws_repo, issue, owner)
+    old = _round(db, issue, 1)
+    old.plan_snapshot = {"steps": [{"title": s["title"], "detail": None, "status": s["status"]} for s in old.plan_snapshot["steps"]],
+                         "done": 2, "total": 3, "skipped": 0, "version": 1}      # exactly what 0178's first release wrote
+    db.flush()
+    client.set_user(owner)
+    shown = _plan(client, ws_repo, issue)["earlier_rounds"][0]["steps"]
+    assert [(s["id"], s["title"]) for s in shown] == [
+        (None, "Read the auth flow"), (None, "Fix the token refresh"), (None, "Add a regression test")]
