@@ -23,7 +23,9 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { StatusPill } from '@/components/ui/status-pill';
+import { useDialogs } from '@/components/ui/prompt-dialog';
 import { cn } from '@/lib/utils';
+import { resolveUploadUrl } from '@/lib/upload-url';
 
 export interface Artifact {
   id: string;
@@ -104,6 +106,7 @@ export function AssetManager({
   compact?: boolean;
 }) {
   const queryClient = useQueryClient();
+  const { confirm, node: dialogs } = useDialogs();   // the app's own confirmation dialog, not the browser's popup
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -148,7 +151,7 @@ export function AssetManager({
       });
 
       // 2) PUT bytes — directly to S3 (presigned, no auth) or to our API (with auth)
-      const url = init.is_presigned ? init.upload_url : `${API_URL}/api/v1${init.upload_url}`;
+      const url = resolveUploadUrl(API_URL, init.upload_url, init.is_presigned);
       await putWithProgress(url, file, {
         auth: init.is_presigned ? null : getToken(),
         onProgress: setProgress,
@@ -199,7 +202,13 @@ export function AssetManager({
   };
 
   const remove = async (a: Artifact) => {
-    if (!confirm(`Delete “${a.name}”? This cannot be undone.`)) return;
+    const ok = await confirm({
+      title: 'Delete artifact',
+      description: `“${a.name}” will be permanently deleted. This cannot be undone.`,
+      confirmText: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
     setBusyId(a.id);
     try {
       await apiFetch(assetPath(a.id), { method: 'DELETE' });
@@ -376,6 +385,7 @@ export function AssetManager({
             {!isLoading && assets.length > 0 && renderAssetList()}
           </div>
         )}
+        {dialogs}
       </section>
     );
   }
@@ -409,6 +419,7 @@ export function AssetManager({
       ) : (
         renderAssetList()
       )}
+      {dialogs}
     </div>
   );
 }

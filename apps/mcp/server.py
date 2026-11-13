@@ -1519,6 +1519,21 @@ _KIND_BY_EXT = {
 }
 
 
+def _upload_target(upload_url: str, is_presigned: bool) -> str:
+    """Full URL to PUT an initialized artifact's bytes to.
+
+    A presigned (S3) link is used exactly as given. In local-storage mode the API sends a path that already
+    starts with ``/api/v1`` (``/api/v1/repos/.../upload-local``); prefixing ``/api/v1`` again made every such
+    upload a 404. A path that already has the prefix is used as it is, one without it gets it added.
+    """
+    if is_presigned:
+        return upload_url
+    path = upload_url if upload_url.startswith("/") else f"/{upload_url}"
+    if path == "/api/v1" or path.startswith("/api/v1/"):
+        return f"{API_URL}{path}"
+    return f"{API_URL}/api/v1{path}"
+
+
 def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: str) -> Optional[str]:
     """PUT raw bytes for an initialized artifact. Returns None on success, else an error string.
 
@@ -1526,9 +1541,8 @@ def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: st
     PUTs back to our API and must carry the agent's credential.
     """
     headers = {"Content-Type": content_type or "application/octet-stream"}
-    url = upload_url
+    url = _upload_target(upload_url, is_presigned)
     if not is_presigned:
-        url = f"{API_URL}/api/v1{upload_url}"
         headers.update(_auth_header())
     try:
         with httpx.Client(timeout=120.0) as client:

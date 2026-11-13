@@ -179,3 +179,69 @@ def test_builder_uploads_through_the_local_store(client, db, ws_repo, mobile, cr
     client.set_user(crew["builder"])
     r = client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "artifact_id": init["artifact_id"]})
     assert r.status_code == 201 and r.json()["build_number"] == 1 and r.json()["size_bytes"] == len(b"apk bytes")
+
+
+def test_local_upload_url_is_already_prefixed_so_clients_must_not_add_api_v1(client, db, ws_repo, mobile, crew, make_issue, owner):
+    """The init response's `upload_url` (local-store mode) starts with /api/v1 — the web app and the MCP server
+    PUT to it as given. Putting another /api/v1 in front of it (which they once did) is a 404, i.e. every local
+    upload failed. This pins the contract those clients rely on."""
+    from app.services.object_store import blob_store
+    if blob_store.presign_put("probe/key", "application/octet-stream", 60):
+        pytest.skip("the store presigns uploads; the local fallback isn't used")
+    issue = make_issue()
+    _to_build(client, ws_repo, issue, crew)
+    client.set_user(owner)
+    r = client.post(f"{_iss(ws_repo, issue)}/assets", json={"name": "notes.txt", "kind": "other", "content_type": "text/plain"})
+    assert r.status_code == 200, r.text
+    init = r.json()
+    assert init["is_presigned"] is False
+    assert init["upload_url"].startswith("/api/v1/repos/") and init["upload_url"].endswith("/upload-local")
+    assert client.put("/api/v1" + init["upload_url"], content=b"hello").status_code == 404     # the old, doubled address
+    assert client.put(init["upload_url"], content=b"hello").status_code == 200                   # the address as given
+
+
+def _init_local_upload(client, ws_repo, issue, name="notes.txt"):
+    r = client.post(f"{_iss(ws_repo, issue)}/assets", json={"name": name, "kind": "other", "content_type": "text/plain"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_deleting_an_artifact_removes_it_its_file_and_the_file_versions(client, db, ws_repo, mobile, crew, make_issue, owner):
+    """Deleting an uploaded artifact (the Delete control on an issue's Artifacts list) was a 500 — the file's
+    versions were left for the ORM to detach, which the NOT NULL file_asset_id refuses — so nothing could be removed."""
+    from app.services.object_store import blob_store
+    if blob_store.presign_put("probe/key", "application/octet-stream", 60):
+        pytest.skip("the store presigns uploads; the local fallback isn't used")
+    issue = make_issue()
+    _to_build(client, ws_repo, issue, crew)
+    client.set_user(owner)
+    init = _init_local_upload(client, ws_repo, issue)
+    assert client.put(init["upload_url"], content=b"hello").status_code == 200
+    assert client.post(f"{_repo(ws_repo)}/assets/{init['artifact_id']}/complete", json={}).status_code == 200
+    art = db.query(Artifact).filter(Artifact.id == init["artifact_id"]).one()
+    fa_id = art.file_asset_id
+    assert db.query(FileVersion).filter(FileVersion.file_asset_id == fa_id).count() == 1
+
+    r = client.delete(f"{_repo(ws_repo)}/assets/{init['artifact_id']}")
+    assert r.status_code == 204, r.text
+
+    db.expire_all()
+    assert db.query(Artifact).filter(Artifact.id == init["artifact_id"]).count() == 0
+    assert db.query(FileAsset).filter(FileAsset.id == fa_id).count() == 0
+    assert db.query(FileVersion).filter(FileVersion.file_asset_id == fa_id).count() == 0
+    assert client.get(f"{_iss(ws_repo, issue)}/assets").json() == []
+    assert client.delete(f"{_repo(ws_repo)}/assets/{init['artifact_id']}").status_code == 404        # already gone
+
+
+def test_deleting_an_artifact_whose_upload_never_finished(client, db, ws_repo, mobile, crew, make_issue, owner):
+    """A failed or abandoned upload leaves a pending artifact; it can be deleted too."""
+    from app.services.object_store import blob_store
+    if blob_store.presign_put("probe/key", "application/octet-stream", 60):
+        pytest.skip("the store presigns uploads; the local fallback isn't used")
+    issue = make_issue()
+    _to_build(client, ws_repo, issue, crew)
+    client.set_user(owner)
+    init = _init_local_upload(client, ws_repo, issue, "half.txt")
+    assert client.delete(f"{_repo(ws_repo)}/assets/{init['artifact_id']}").status_code == 204
+    db.expire_all()
+    assert db.query(Artifact).filter(Artifact.id == init["artifact_id"]).count() == 0

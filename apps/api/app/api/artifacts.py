@@ -456,7 +456,14 @@ async def delete_asset(owner: str, repo: str, artifact_id: str,
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
     db.delete(artifact)
     if fa:
-        db.delete(fa)  # cascades file_versions
+        # Drop the file's pointer to its current version first, then its version rows, then the file. Deleting
+        # the file alone made the ORM try to detach each version (file_asset_id = NULL), which the column refuses
+        # — the delete was a 500 and nothing could be removed.
+        fa.current_version_id = None
+        db.flush()
+        for v in db.query(FileVersion).filter(FileVersion.file_asset_id == fa.id).all():
+            db.delete(v)
+        db.delete(fa)
     db.commit()
     return None
 
