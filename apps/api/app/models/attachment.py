@@ -15,6 +15,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    CheckConstraint,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
@@ -34,8 +35,13 @@ class Attachment(Base):
     __tablename__ = "attachments"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, index=True)
+    # A file belongs to a repository (issues, repo documents) OR to a workspace (workspace documents have
+    # no repository). At least one is set — enforced by ck_attachments_owner.
     repository_id = Column(
-        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=False, index=True
+        UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    workspace_id = Column(
+        UUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=True, index=True
     )
     uploader_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
@@ -77,6 +83,7 @@ class Attachment(Base):
 
     __table_args__ = (
         Index("ix_attachments_source", "source_type", "source_id"),
+        CheckConstraint("repository_id IS NOT NULL OR workspace_id IS NOT NULL", name="ck_attachments_owner"),
     )
 
     def __repr__(self) -> str:

@@ -253,11 +253,11 @@ def _change_phase(db: Session, doc: Document, target_readiness: str, user, *,
     if step in ("submit", "approve"):
         _ac_bar(db, doc)
     if step == "approve":
-        open_comments = db.query(DocumentComment).filter(
-            DocumentComment.document_id == doc.id, DocumentComment.resolved.is_(False)).count()
+        from .comment_threads import open_thread_count
+        open_comments = open_thread_count(db, doc)   # open threads on this version, as the panel shows
         if open_comments:
             raise HTTPException(status_code=409,
-                                detail=f"{open_comments} unresolved comment(s) must be resolved before approval")
+                                detail=f"{open_comments} open comment thread(s) must be resolved before approval")
 
     doc.readiness = target_readiness
     if step in ("submit", "resume"):

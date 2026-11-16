@@ -4636,14 +4636,12 @@ async def approve_spec(
     _guard_readiness(document, "agent_ready")
     _enforce_ac_bar(document, db)
 
-    unresolved = db.query(DocumentComment).filter(
-        DocumentComment.document_id == document.id,
-        DocumentComment.resolved == False,
-    ).count()
+    from ..services.comment_threads import open_thread_count
+    unresolved = open_thread_count(db, document)   # open threads on this version, as the panel shows
     if unresolved:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"{unresolved} unresolved comment(s) must be resolved before approval",
+            detail=f"{unresolved} open comment thread(s) must be resolved before approval",
         )
 
     document.readiness = SpecReadiness.agent_ready.value

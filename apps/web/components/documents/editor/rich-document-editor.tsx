@@ -19,12 +19,13 @@
  * round-trip through markdown, so what a person types here is exactly what an agent reads and rewrites.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useEditor, EditorContent, BubbleMenu, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from 'tiptap-markdown';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
-import { Placeholder, Link, DocImage, Callout, RawAngleBrackets, HeadingOutlineIds, CommentHighlights, setCommentHighlights, CALLOUT_TYPES, type CalloutType, type CommentAnchor } from './extensions';
+import { Placeholder, Link, DocImage, Callout, RawAngleBrackets, HeadingOutlineIds, CommentHighlights, setCommentHighlights, InlineSlot, setInlineSlot, inlineSlotElement, afterLine, CALLOUT_TYPES, type CalloutType, type CommentAnchor } from './extensions';
 import {
   TABLE_EXTENSIONS, TASK_EXTENSIONS, TABLE_ACTIONS, insertTable, isInTable,
 } from './table-extensions';
@@ -35,7 +36,7 @@ import { visualBlockExtensions, insertVisualBlock, nodeNameFor, type VisualBlock
 import { VisualBlockDialog, type VisualBlockDialogState } from '../visual-block-dialog';
 import { listBlocks } from '@/lib/editors/registry';
 import { cn } from '@/lib/utils';
-import { MentionTextarea } from '@/components/mention-textarea';
+import { CommentComposer } from '../comment-composer';
 import { EditorStyles } from './editor-styles';
 import { useDialogs } from '@/components/ui/prompt-dialog';
 import { toast } from 'sonner';
@@ -149,6 +150,22 @@ function topBlockRangeAt(editor: Editor, pos: number): BlockRange | null {
   }
 }
 
+// The text line (paragraph, heading or list item's paragraph) that document position `pos` is in —
+// its start position and its plain text — or null for code, tables and anything without text.
+function lineAt(editor: Editor, pos: number): { start: number; text: string } | null {
+  const doc = editor.state.doc;
+  const $p = doc.resolve(Math.max(1, Math.min(pos, doc.content.size)));
+  let d = $p.depth;
+  while (d > 0 && !$p.node(d).isTextblock) d--;
+  if (d === 0) return null;
+  for (let k = d; k > 0; k--) {
+    const name = $p.node(k).type.name;
+    if (name === 'codeBlock' || name.startsWith('table')) return null;
+  }
+  const text = $p.node(d).textContent.replace(/\s+/g, ' ').trim();
+  return text.length >= 2 ? { start: $p.before(d), text } : null;
+}
+
 // ── main component ────────────────────────────────────────────────────────────
 export interface RichDocumentEditorProps {
   value: string;
@@ -158,16 +175,22 @@ export interface RichDocumentEditorProps {
   autofocus?: boolean;
   /** Selection → the document's AI rail, as a quoted reference. Mirrors the read surface's prop. */
   onAddToChat?: (quote: string) => void;
-  /** Selection → a new anchored comment. Resolves when the comment has been posted. */
-  onAddComment?: (quote: string, body: string) => Promise<void> | void;
+  /** A new anchored comment (from a selection, or from a line's comment button). Resolves when the
+   *  comment has been posted — `false` means it was NOT posted, so the comment box stays open. */
+  onAddComment?: (quote: string, body: string, attachmentIds: string[]) => Promise<boolean | void> | boolean | void;
   /** Whether the viewer may comment at all (mirrors DocumentReadingSurface's `canComment`). */
   canComment?: boolean;
   /** Existing anchored comments to paint as inline highlights (the same signal the read surface draws). */
   comments?: CommentAnchor[];
   /** Click on a comment highlight → its thread id + the highlight's screen rect (to anchor a popover). */
   onCommentClick?: (threadId: string, rect: DOMRect) => void;
+  /** An open comment thread to show INSIDE the document, under the line of its highlight (GitHub-style:
+   *  the text below moves down instead of being covered). Hidden while a new comment box is open. */
+  inlineThread?: { id: string; node: ReactNode } | null;
   /** Workspace slug — powers the @mention typeahead in the inline comment composer. */
   slug?: string;
+  /** Where the comment box uploads files (`/workspaces/<slug>/documents/<id>/attachments`); without it the box takes none. */
+  commentUploadPath?: string;
 }
 
 type SlashState = {
@@ -185,7 +208,7 @@ type HandleState = { top: number; lineH: number; block: BlockRange; dom: HTMLEle
 
 export function RichDocumentEditor({
   value, onChange, editable = true, className, autofocus,
-  onAddToChat, onAddComment, canComment = false, comments, onCommentClick, slug,
+  onAddToChat, onAddComment, canComment = false, comments, onCommentClick, inlineThread, slug, commentUploadPath,
 }: RichDocumentEditorProps) {
   const lastEmitted = useRef<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -193,6 +216,11 @@ export function RichDocumentEditor({
   const { prompt, node: imageDialog } = useDialogs();
   const [slash, setSlash] = useState<SlashState>(null);
   const [handle, setHandle] = useState<HandleState>(null);
+  // The comment button for the line under the pointer, and the comment box once it is opened.
+  // `top`s are relative to the editor wrapper; the box sits just under the line (or the selection).
+  const [lineHover, setLineHover] = useState<{ top: number; lineH: number; bottom: number; text: string; start: number } | null>(null);
+  const [commentBox, setCommentBox] = useState<{ pos: number; quote: string } | null>(null);
+  const lineHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [blockMenu, setBlockMenu] = useState<{ top: number; left: number; block: BlockRange } | null>(null);
   // The Mermaid diagram editor popup. Opened from a diagram block's Edit button — the block calls
   // through a stable ref (the extension is built once, so it can't close over React state directly).
@@ -309,6 +337,7 @@ export function RichDocumentEditor({
       RawAngleBrackets,
       HeadingOutlineIds,
       CommentHighlights,
+      InlineSlot,
       Link,
       DocImage,
       Callout,
@@ -446,7 +475,64 @@ export function RichDocumentEditor({
       const top = rectTop - wrapRect.top + offTop;
       setHandle({ top, lineH, block, dom });
     } catch { /* ignore transient geometry errors */ }
+
+    // The comment button follows the LINE under the pointer (a paragraph, heading or list item) —
+    // finer than the block handle above, which is per top-level block (a whole list).
+    if (lineHideTimer.current) { clearTimeout(lineHideTimer.current); lineHideTimer.current = null; }
+    if (!onAddComment || !canComment || commentBox) { setLineHover(null); return; }
+    try {
+      const line = lineAt(editor, info.pos);
+      const ldom = line ? (editor.view.nodeDOM(line.start) as HTMLElement | null) : null;
+      if (!line || !ldom || !ldom.getBoundingClientRect) { setLineHover(null); return; }
+      const wrapRect = wrapRef.current!.getBoundingClientRect();
+      const r = ldom.getBoundingClientRect();
+      const cs = getComputedStyle(ldom);
+      const lh = parseFloat(cs.lineHeight);
+      const lineH = Number.isFinite(lh) ? lh : (parseFloat(cs.fontSize) || 15) * 1.5;
+      const top = r.top - wrapRect.top + (parseFloat(cs.paddingTop) || 0);
+      const bottom = r.bottom - wrapRect.top;
+      setLineHover((cur) => (cur && cur.text === line.text && Math.abs(cur.top - top) < 1 ? cur : { top, lineH, bottom, text: line.text, start: line.start }));
+    } catch { setLineHover(null); }
+  }, [editor, onAddComment, canComment, commentBox]);
+
+  // Open the comment box under a line, or under the end of the current selection.
+  // The box opens INSIDE the document right after the line (GitHub-style), pushing what follows down.
+  const openCommentUnderLine = useCallback((line: NonNullable<typeof lineHover>) => {
+    if (!editor) return;
+    const pos = afterLine(editor, line.start + 1);
+    if (pos == null) return;
+    setCommentBox({ pos, quote: line.text });
+    setLineHover(null);
+    setHandle(null);
   }, [editor]);
+  const openCommentForSelection = useCallback((quote: string) => {
+    if (!editor) return;
+    const pos = afterLine(editor, editor.state.selection.to);
+    if (pos == null) return;
+    setCommentBox({ pos, quote });
+    setLineHover(null);
+    setHandle(null);
+  }, [editor]);
+
+  // Where the open thread sits: just after the line holding its first highlight.
+  const [threadPos, setThreadPos] = useState<number | null>(null);
+  useEffect(() => {
+    if (!editor || !inlineThread) { setThreadPos(null); return; }
+    const mark = editor.view.dom.querySelector(`[data-thread="${CSS.escape(inlineThread.id)}"]`);
+    if (!mark) { setThreadPos(null); return; }
+    try { setThreadPos(afterLine(editor, editor.view.posAtDOM(mark, 0))); } catch { setThreadPos(null); }
+  }, [editor, inlineThread?.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // One slot in the document: the new-comment box wins over an open thread.
+  const slotPos = commentBox ? commentBox.pos : (inlineThread ? threadPos : null);
+  useEffect(() => { if (editor) setInlineSlot(editor, slotPos); }, [editor, slotPos]);
+  useEffect(() => () => { if (editor && !editor.isDestroyed) setInlineSlot(editor, null); }, [editor]);
+  const slotEl = slotPos != null ? inlineSlotElement(editor) : null;
+  const postComment = async (body: string, attachmentIds: string[]) => {
+    if (!commentBox || !onAddComment) return;
+    const ok = await onAddComment(commentBox.quote, body, attachmentIds);
+    if (ok !== false) setCommentBox(null);    // a failed post keeps the box (and the draft) open
+  };
 
   // The live range of the hovered block, recomputed from its DOM node (positions may have shifted
   // since the hover — e.g. dismissing a "+" palette removes a paragraph above it).
@@ -549,17 +635,47 @@ export function RichDocumentEditor({
   return (
     <div ref={wrapRef} className={cn('doc-editor-wrap relative', className)} onMouseMove={onMouseMove}
       onClick={onWrapClick}
-      onMouseLeave={() => { if (!draggingRef.current) setHandle(null); }}>
+      onMouseLeave={() => {
+        if (draggingRef.current) return;
+        setHandle(null);
+        // The comment button sits in the gutter, a little left of the text — give the pointer a moment
+        // to get to it before it goes away.
+        if (lineHideTimer.current) clearTimeout(lineHideTimer.current);
+        lineHideTimer.current = setTimeout(() => setLineHover(null), 300);
+      }}>
       <EditorStyles />
 
       {/* Selection bubble menu — format + turn-into + link + comment/chat */}
       <BubbleMenu editor={editor} tippyOptions={{ duration: 120, maxWidth: 'none' }}
         shouldShow={({ editor, from, to }) => editable && from !== to && !editor.isActive('codeBlock') && !editor.isActive('image') && !editor.isActive('mermaid') && !listBlocks().some((b) => editor.isActive(nodeNameFor(b.kind)))}>
         <SelectionMenu
-          editor={editor} slug={slug}
+          editor={editor}
           onAddToChat={onAddToChat} onAddComment={onAddComment} canComment={canComment}
+          onOpenComment={openCommentForSelection}
         />
       </BubbleMenu>
+
+      {/* Comment button for the line under the pointer — left of the block handle */}
+      {editable && onAddComment && canComment && lineHover && !commentBox && (
+        <div data-doc-handle className="doc-handle" style={{ top: lineHover.top, height: lineHover.lineH, left: -59, width: 22, paddingRight: 0 }}
+          onMouseEnter={() => { if (lineHideTimer.current) { clearTimeout(lineHideTimer.current); lineHideTimer.current = null; } }}>
+          <button type="button" title="Comment on this line" aria-label="Comment on this line"
+            className="doc-handle-btn doc-handle-comment" onClick={() => openCommentUnderLine(lineHover)}>
+            <MessageSquarePlus aria-hidden className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* The comment box — or an open thread — inside the document, right under its line. */}
+      {slotEl && createPortal(
+        <div className="doc-inline-box" onMouseMove={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+          {commentBox
+            ? <CommentComposer slug={slug} uploadPath={commentUploadPath} quote={commentBox.quote}
+                onCancel={() => setCommentBox(null)} onSubmit={postComment} />
+            : inlineThread?.node}
+        </div>,
+        slotEl,
+      )}
 
       {/* Left-gutter block handle (appears on hover) */}
       {editable && handle && (
@@ -602,18 +718,16 @@ export function RichDocumentEditor({
 }
 
 // ── selection bubble menu ─────────────────────────────────────────────────────
-function SelectionMenu({ editor, slug, onAddToChat, onAddComment, canComment }: {
+function SelectionMenu({ editor, onAddToChat, onAddComment, canComment, onOpenComment }: {
   editor: Editor;
-  slug?: string;
   onAddToChat?: (quote: string) => void;
-  onAddComment?: (quote: string, body: string) => Promise<void> | void;
+  onAddComment?: RichDocumentEditorProps['onAddComment'];
   canComment?: boolean;
+  /** Open the comment box for the current selection (it lives outside this bubble). */
+  onOpenComment: (quote: string) => void;
 }) {
   const [linkOpen, setLinkOpen] = useState(false);
   const [href, setHref] = useState('');
-  const [commentOpen, setCommentOpen] = useState(false);
-  const [commentBody, setCommentBody] = useState('');
-  const [posting, setPosting] = useState(false);
 
   const { from, to } = editor.state.selection;
   const quote = editor.state.doc.textBetween(from, to, '\n', ' ').trim();
@@ -635,19 +749,6 @@ function SelectionMenu({ editor, slug, onAddToChat, onAddComment, canComment }: 
     setHref('');
   };
 
-  const submitComment = async () => {
-    const body = commentBody.trim();
-    if (!body || !onAddComment) return;
-    setPosting(true);
-    try {
-      await onAddComment(quote, body);
-      setCommentBody('');
-      setCommentOpen(false);
-    } finally {
-      setPosting(false);
-    }
-  };
-
   if (linkOpen) {
     return (
       <div className="doc-bubble" onMouseDown={(e) => e.preventDefault()}>
@@ -655,37 +756,6 @@ function SelectionMenu({ editor, slug, onAddToChat, onAddComment, canComment }: 
           className="h-7 w-52 rounded-md border border-border bg-background px-2 text-[12.5px] outline-none focus:border-primary"
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); applyLink(); } if (e.key === 'Escape') setLinkOpen(false); }} />
         <button type="button" className="doc-bubble-btn" onMouseDown={(e) => { e.preventDefault(); applyLink(); }}>Apply</button>
-      </div>
-    );
-  }
-
-  if (commentOpen) {
-    const onComposerKeyDown = (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submitComment(); }
-      if (e.key === 'Escape') { e.preventDefault(); setCommentOpen(false); }
-    };
-    return (
-      <div className="doc-bubble doc-bubble-col" onMouseDown={(e) => e.preventDefault()}>
-        <div className="doc-bubble-quote">“{quote.length > 90 ? `${quote.slice(0, 90)}…` : quote}”</div>
-        {/* @mention people/issues/docs while composing (same typeahead the Comments rail uses). */}
-        {slug ? (
-          <MentionTextarea slug={slug} value={commentBody} autoFocus rows={3}
-            onChange={(e) => setCommentBody(e.target.value)} onKeyDown={onComposerKeyDown}
-            placeholder="Add a comment… @ to mention"
-            className="w-64 resize-none rounded-md border border-border bg-background px-2 py-1.5 text-[12.5px] outline-none focus:border-primary" />
-        ) : (
-          <textarea autoFocus value={commentBody} onChange={(e) => setCommentBody(e.target.value)}
-            placeholder="Add a comment…" rows={3}
-            className="w-64 resize-none rounded-md border border-border bg-background px-2 py-1.5 text-[12.5px] outline-none focus:border-primary"
-            onKeyDown={onComposerKeyDown} />
-        )}
-        <div className="flex items-center justify-end gap-1">
-          <button type="button" className="doc-bubble-btn" onMouseDown={(e) => { e.preventDefault(); setCommentOpen(false); }}>Cancel</button>
-          <button type="button" className="doc-bubble-btn is-active" disabled={posting || !commentBody.trim()}
-            onMouseDown={(e) => { e.preventDefault(); void submitComment(); }}>
-            {posting ? 'Posting…' : 'Comment'}
-          </button>
-        </div>
       </div>
     );
   }
@@ -707,7 +777,7 @@ function SelectionMenu({ editor, slug, onAddToChat, onAddComment, canComment }: 
       {(onAddComment && canComment) || onAddToChat ? <span className="doc-bubble-sep" /> : null}
       {onAddComment && canComment && (
         <BubbleBtn
-          onClick={() => { if (anchorable) setCommentOpen(true); }}
+          onClick={() => { if (anchorable) onOpenComment(quote); }}
           disabled={!anchorable}
           title={anchorable
             ? 'Add a comment on this selection'
