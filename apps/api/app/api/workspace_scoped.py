@@ -8,6 +8,7 @@ import uuid
 from typing import Optional
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
+from fastapi import Response
 from fastapi.responses import FileResponse, StreamingResponse, RedirectResponse
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, or_
@@ -44,6 +45,7 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentCommentUpdate,
     DocumentSuggestionCreate,
     FolderCreate,
     FolderUpdate,
@@ -2881,8 +2883,8 @@ def _ws_remove_share(kind: str, obj_id: str, slug: str, grantee: str, db: Sessio
 # Workspace-scoped twins of the repo document review/comment routes (documents.py). Reviews and
 # comments are keyed purely by ``document_id`` in the data model, so these reuse the same
 # models/serialisation; auth is workspace doc access via ``_ws_doc_or_403`` (viewer = may see the
-# doc = may comment/react, matching the repo routes). @mention sync + attachment linking are
-# repo-scoped services and are intentionally omitted here (comments carry no attachments yet).
+# doc = may comment/react, matching the repo routes). @mentions sync through the workspace-scoped
+# service below; files on a comment belong to the workspace (``attachments.workspace_id``).
 
 
 class DocumentReactionBody(BaseModel):
@@ -3058,6 +3060,7 @@ async def add_workspace_document_comment(
         ).first()
         if not parent:
             raise HTTPException(status_code=404, detail="Parent comment not found on this document")
+    from ..services import attachments as attachments_service
     comment = DocumentComment(
         document_id=document.id, review_id=data.review_id, author_id=current_user.id,
         body=data.body, section_ref=data.section_ref,
@@ -3065,6 +3068,13 @@ async def add_workspace_document_comment(
         revision_number=data.revision_number, parent_comment_id=data.parent_comment_id,
     )
     db.add(comment)
+    db.flush()
+    # Files the person attached (uploaded earlier through /attachments) are linked in the SAME
+    # transaction as the comment, so a failure leaves neither behind and the composer keeps its draft.
+    attachments_service.link_attachments(
+        db, source_type="doc_comment", source_id=comment.id, attachment_ids=data.attachment_ids,
+        workspace=workspace, uploader_id=current_user.id,
+    )
     db.commit()
     db.refresh(comment)
     # @mentions in the comment → inbox + best-effort Slack (workspace-scoped, repo-independent).
@@ -3088,8 +3098,61 @@ async def add_workspace_document_comment(
         "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
         "reactions": {},
         "created_at": str(comment.created_at),
-        "attachments": [],
+        "edited_at": None,
+        "attachments": attachments_service.workspace_serialized_by_comment(
+            db, [comment.id], slug, document.id).get(str(comment.id), []),
     }
+
+
+@router.post("/documents/{doc_id}/attachments")
+async def upload_workspace_document_attachment(
+    slug: str, doc_id: str, file: UploadFile = File(...),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Upload a file to attach to a comment on this document (paste, drop or pick in the comment box).
+    The file starts unlinked and only its uploader can claim it; send the returned id as
+    ``attachment_ids`` with the comment. Anyone who may comment on the document may upload."""
+    from ..services import attachments as attachments_service
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    # One byte past the limit is enough to tell the service the file is too big, without reading all of it.
+    data = await file.read(attachments_service.MAX_ATTACHMENT_BYTES + 1)
+    att = attachments_service.create_attachment(
+        db, workspace=workspace, uploader_id=current_user.id, filename=file.filename or "file",
+        content_type=file.content_type, data=data,
+    )
+    return attachments_service.serialize_workspace(att, slug, document.id)
+
+
+@router.get("/documents/{doc_id}/attachments/{attachment_id}/download")
+async def download_workspace_document_attachment(
+    slug: str, doc_id: str, attachment_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Download a file from a comment on this document. Same access as reading the document; a file that
+    is not on one of its comments (or not the caller's own unsent upload) is a 404."""
+    from ..models.attachment import Attachment
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    try:
+        att = db.query(Attachment).filter(
+            Attachment.id == attachment_id, Attachment.workspace_id == workspace.id).first()
+    except Exception:  # a malformed id
+        att = None
+    on_this_doc = bool(att and att.source_type == "doc_comment" and att.source_id and db.query(
+        DocumentComment.id).filter(DocumentComment.id == att.source_id,
+                                   DocumentComment.document_id == document.id).first())
+    my_unsent = bool(att and att.source_id is None and att.uploader_id == current_user.id)
+    if not att or not att.blob_key or not (on_this_doc or my_unsent):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Attachment not found")
+    ctype = att.content_type or "application/octet-stream"
+    # Only plain pictures may open in the browser; anything else (html, svg, …) downloads, so an uploaded
+    # page can never run on this origin.
+    inline = ctype.lower().startswith("image/") and "svg" not in ctype.lower()
+    safe_name = (att.filename or "file").replace('"', "").replace("\r", "").replace("\n", "")
+    return StreamingResponse(
+        io.BytesIO(blob_store.get_bytes(att.blob_key)), media_type=ctype,
+        headers={"Content-Disposition": f'{"inline" if inline else "attachment"}; filename="{safe_name}"',
+                 "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @router.get("/documents/{doc_id}/comments")
@@ -3104,6 +3167,8 @@ async def list_workspace_document_comments(
         DocumentComment.document_id == document.id,
     ).order_by(DocumentComment.created_at).all()
     reactions = _reactions_map(db, [c.id for c in comments], current_user.id)
+    from ..services import attachments as attachments_service
+    files = attachments_service.workspace_serialized_by_comment(db, [c.id for c in comments], slug, document.id)
     return [
         {
             "id": str(c.id),
@@ -3123,10 +3188,92 @@ async def list_workspace_document_comments(
             "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
             "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
-            "attachments": [],
+            "edited_at": str(c.edited_at) if c.edited_at else None,
+            "attachments": files.get(str(c.id), []),
         }
         for c in comments
     ]
+
+
+def _own_comment_or_error(db, document, comment_id, current_user) -> DocumentComment:
+    """The comment, if it is on this document and the caller wrote it. 404 if it isn't here, 403 if it
+    is someone else's — only the author may rewrite or remove a comment."""
+    comment = db.query(DocumentComment).filter(
+        DocumentComment.id == comment_id, DocumentComment.document_id == document.id,
+    ).first()
+    if not comment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
+    if comment.author_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only change your own comments")
+    return comment
+
+
+@router.patch("/documents/{doc_id}/comments/{comment_id}")
+async def edit_workspace_document_comment(
+    slug: str, doc_id: str, comment_id: str, data: DocumentCommentUpdate,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Author rewrites their own comment's text. Files stay as they were; @mentions are re-synced."""
+    from datetime import datetime, timezone
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    comment = _own_comment_or_error(db, document, comment_id, current_user)
+    body = data.body.strip()
+    if not body:
+        raise HTTPException(status_code=422, detail="Comment can't be empty")
+    if body != comment.body:
+        comment.body = body
+        comment.edited_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(comment)
+        from ..services import mentions
+        mentions.sync_workspace_mentions_safe(
+            db, source_type="doc_comment", source_id=comment.id,
+            text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+        )
+    return {"id": str(comment.id), "body": comment.body,
+            "edited_at": str(comment.edited_at) if comment.edited_at else None}
+
+
+@router.delete("/documents/{doc_id}/comments/{comment_id}", status_code=204)
+async def delete_workspace_document_comment(
+    slug: str, doc_id: str, comment_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """Author deletes their own comment, with its files, reactions and @mentions. Replies the author
+    wrote themselves go with it; if someone else replied, the comment stays (409) so their words
+    aren't removed by someone else's delete."""
+    from ..models.attachment import Attachment
+    from ..models.mention import Mention
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    comment = _own_comment_or_error(db, document, comment_id, current_user)
+    # The comment plus everything under it (replies nest to any depth).
+    doomed, frontier = [comment], [comment.id]
+    while frontier:
+        kids = db.query(DocumentComment).filter(DocumentComment.parent_comment_id.in_(frontier)).all()
+        doomed.extend(kids)
+        frontier = [k.id for k in kids]
+    if any(c.author_id != current_user.id for c in doomed):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Others have replied to this comment, so it can't be deleted. Edit it instead.",
+        )
+    ids = [c.id for c in doomed]
+    files = db.query(Attachment).filter(
+        Attachment.source_type == "doc_comment", Attachment.source_id.in_(ids)).all()
+    keys = [a.blob_key for a in files if a.blob_key]
+    for a in files:
+        db.delete(a)
+    db.query(Mention).filter(Mention.source_type == "doc_comment", Mention.source_id.in_(ids)).delete(
+        synchronize_session=False)
+    # One statement removes the whole subtree (reactions go with their comment via the FK cascade).
+    db.query(DocumentComment).filter(DocumentComment.id.in_(ids)).delete(synchronize_session=False)
+    db.commit()
+    for key in keys:   # after the commit: a blob left behind is harmless, a row pointing at a missing blob is not
+        try:
+            blob_store.delete(key)
+        except Exception:
+            pass
+    return Response(status_code=204)
 
 
 @router.patch("/documents/{doc_id}/comments/{comment_id}/resolve")

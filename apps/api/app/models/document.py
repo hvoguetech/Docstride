@@ -656,6 +656,9 @@ class DocumentComment(Base):
         nullable=False,
     )
 
+    # Set when the author rewrites the comment text; shown as "edited" next to the time.
+    edited_at = Column(DateTime(timezone=True), nullable=True)
+
     # Relationships. Two FKs to users (author + resolver), so foreign_keys must be explicit.
     document = relationship("Document", backref="doc_comments")
     review = relationship("DocumentReview", backref="comments")
