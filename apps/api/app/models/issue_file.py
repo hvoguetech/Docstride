@@ -42,6 +42,8 @@ class WorkInput(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     issue_id = Column(UUID(as_uuid=True), ForeignKey("issues.id", ondelete="CASCADE"), nullable=False, index=True)
+    # The round this happened in (docs/agent-loop-plan.md, step 2); set on insert by services/rounds.
+    round_id = Column(UUID(as_uuid=True), ForeignKey("issue_rounds.id", ondelete="SET NULL"), nullable=True, index=True)
     output_kind = Column(String(16), nullable=False)      # WORK_OUTPUT_KINDS
     output_ref = Column(String(255), nullable=True)       # PR number / commit sha
     output_url = Column(Text, nullable=True)

@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { AlertTriangle, ChevronDown, ChevronRight, FileText, History, Loader2, Upload } from 'lucide-react';
+import { BuildsList, type BuildView } from './builds-list';
 
 // Versioned issue files + "built from" snapshots (docs/agent-work-journal-plan.md, part I).
 // People upload new versions of the same input (mock data, a design export, a requirements sheet);
@@ -63,6 +64,8 @@ export function IssueFilesSection({ owner, repo, issueNumber }: { owner: string;
   const [files, setFiles] = useState<IssueFile[]>([]);
   const [history, setHistory] = useState<IssueFile[]>([]);
   const [snapshots, setSnapshots] = useState<Snapshot[]>([]);
+  // Builds and reports from the issue's rounds (docs/agent-loop-plan.md, step 4).
+  const [builds, setBuilds] = useState<BuildView[]>([]);
   const [openHistory, setOpenHistory] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,7 +78,9 @@ export function IssueFilesSection({ owner, repo, issueNumber }: { owner: string;
   const newFileRef = useRef<HTMLInputElement>(null);
   const versionRef = useRef<HTMLInputElement>(null);
 
+  const refreshBuilds = () => apiFetch<{ builds: BuildView[] }>(`${base}/builds`).then((r) => setBuilds(r.builds)).catch(() => {});
   const refresh = async () => {
+    void refreshBuilds();
     try {
       // peek: looking at the page must not move an agent's "changed since last look" position.
       const [all, built] = await Promise.all([
@@ -170,7 +175,10 @@ export function IssueFilesSection({ owner, repo, issueNumber }: { owner: string;
     <Card>
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between">
-          <CardTitle className="text-sm font-semibold">Files</CardTitle>
+          <div className="flex min-w-0 items-baseline gap-2">
+            <CardTitle className="text-sm font-semibold">Files</CardTitle>
+            {builds.length > 0 && <span className="truncate text-xs text-muted-foreground">Builds and reports from each round, and the issue’s input files</span>}
+          </div>
           <div className="flex items-center gap-2">
             <input ref={newFileRef} type="file" className="hidden"
               onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadNew(f); }} />
@@ -202,7 +210,17 @@ export function IssueFilesSection({ owner, repo, issueNumber }: { owner: string;
           </div>
         )}
 
-        {files.length === 0 && !pending && (
+        {builds.length > 0 && (
+          <div className="space-y-1.5">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Builds &amp; reports</h4>
+            <BuildsList owner={owner} repo={repo} issueNumber={issueNumber} builds={builds} onRead={refreshBuilds} />
+          </div>
+        )}
+        {builds.length > 0 && (files.length > 0 || pending) && (
+          <h4 className="pt-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Input files</h4>
+        )}
+
+        {files.length === 0 && !pending && builds.length === 0 && (
           <p className="text-xs text-muted-foreground">No files yet. Files attached to the issue or its comments show up here with their versions.</p>
         )}
 

@@ -570,7 +570,9 @@ def diff_document_revisions(doc_id: str, from_revision: int, to_revision: int,
 def claim_issue(issue_number: int, agent_name: str = "", session_id: str = "",
                 owner: str = "", repo: str = "") -> Any:
     """Claim an issue to start work. Passes the claim gate and locks the linked spec
-    to you so it can't change underneath you while you implement."""
+    to you so it can't change underneath you while you implement. Starts round 1 with its
+    first phase in your hands; on an issue already in a round it takes the phase handed to
+    you (same as claim_handoff) and refuses work that is waiting on someone else."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/claim-issue",
                     params={"issue_number": issue_number},
@@ -613,6 +615,100 @@ def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/agent/mark-dev-done",
                     params={"issue_number": issue_number})
+
+
+@mcp.tool()
+def hand_off(issue_number: int, phase: str = "", to: str = "", commit: str = "", artifact_id: str = "",
+             pr: int = 0, note: str = "", owner: str = "", repo: str = "") -> Any:
+    """Finish your phase of the issue's open round and pass it on — to the next phase by
+    default, to its owner (any agent with the phase's role, a named agent, or the accountable
+    person). Say what the next phase works from (commit / artifact_id / pr) and anything it
+    should know (note). Handing to a person is the review hand-off, same as mark_dev_done:
+    open questions from people must be answered first. If the next phase has an auto
+    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"phase": phase, "to": to, "commit": commit, "artifact_id": artifact_id,
+                              "pr": pr or None, "note": note}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/agent/hand-off", params={"issue_number": issue_number}, json=body)
+
+
+@mcp.tool()
+def record_check(issue_number: int, kind: str, status: str, summary: str = "", artifact_id: str = "",
+                 commit: str = "", ac: str = "", report_artifact_id: str = "", run_id: str = "",
+                 owner: str = "", repo: str = "") -> Any:
+    """Record a test or verification result on an issue: kind (device_test, unit_tests, e2e, lint, ci,
+    manual_qa, ac_verification …), status (pass | fail | error | skipped), what it ran against (the
+    build's artifact_id or a commit), a one-line summary, and optionally the acceptance criterion it
+    verifies (ac = its id or ref like AC-2) and a report artifact. A pass on an AC marks it met; a fail
+    marks it not met. A FAIL in an open round sends the work round again to the agent who implemented
+    (or, past the workspace's round limit, asks the accountable person) — so after recording a fail you
+    don't hand off; the response says which round opened."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"kind": kind, "status": status, "summary": summary, "artifact_id": artifact_id,
+                              "commit": commit, "ac": ac, "report_artifact_id": report_artifact_id,
+                              "run_id": run_id}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/checks", json=body)
+
+
+@mcp.tool()
+def record_artifact(issue_number: int, kind: str, url: str = "", filename: str = "", content_base64: str = "",
+                    content_text: str = "", artifact_id: str = "", commit: str = "", pr: int = 0,
+                    build_number: int = 0, label: str = "", sha256: str = "", owner: str = "", repo: str = "") -> Any:
+    """Record a build or report for the issue's current round, with where it came from — kind (apk, aab,
+    ipa, image, preview_url, test_report, screenshot, log, other) and EITHER the file (filename +
+    content_base64 for binaries / content_text for text; uploaded for you), an artifact_id you already
+    uploaded with attach_artifact, OR a url (a preview deployment). commit defaults to the commit handed
+    to your phase; pr, build_number (default: next for this kind on the issue), label and sha256 are
+    optional. A newer build of the same kind supersedes the previous one. Hand the next phase the build
+    with hand_off(artifact_id=…); testers record_check against it."""
+    o, r = _repo(owner, repo)
+    if filename and not artifact_id and not url:
+        up = attach_artifact(filename=filename, content_text=content_text, content_base64=content_base64,
+                             kind="other", issue_number=issue_number, owner=owner, repo=repo)
+        if not isinstance(up, dict) or up.get("error"):
+            return up
+        artifact_id = str(up.get("id") or "")
+    body = {k: v for k, v in {"kind": kind, "url": url, "artifact_id": artifact_id, "commit": commit,
+                              "pr": pr or None, "build_number": build_number or None, "label": label,
+                              "sha256": sha256}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/builds", json=body)
+
+
+@mcp.tool()
+def list_artifacts(issue_number: int, round: int = 0, owner: str = "", repo: str = "") -> Any:
+    """The builds and reports recorded on an issue, newest first (optionally one round): kind, build
+    number, round and phase, built from which commit / PR by whom, superseded or not, who read it, and
+    the latest check result on it."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/builds", params={"round": round} if round else None)
+
+
+@mcp.tool()
+def read_artifact(issue_number: int, artifact_id: str, owner: str = "", repo: str = "") -> Any:
+    """One build or report with how to fetch it (download_url when the store presigns, else
+    download_path on the API). Logged as read — the build shows who fetched it."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/builds/{artifact_id}")
+
+
+@mcp.tool()
+def list_checks(issue_number: int, round: int = 0, owner: str = "", repo: str = "") -> Any:
+    """The checks recorded on an issue, newest first (optionally one round): kind, status, what they ran
+    against, who ran them, the AC each verifies, and which round a failure opened."""
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/checks", params={"round": round} if round else None)
+
+
+@mcp.tool()
+def claim_handoff(issue_number: int, agent_name: str = "", session_id: str = "",
+                  owner: str = "", repo: str = "") -> Any:
+    """Take the hand-off waiting for you — or for your agent role — in an issue's open round
+    (e.g. Build APK handed to the builder role). Locks the issue to you until you hand_off or
+    release_claim. Fails when the round is waiting on someone else."""
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/agent/claim-handoff",
+                    params={"issue_number": issue_number},
+                    json={"agent_name": agent_name or None, "session_id": session_id or None})
 
 
 @mcp.tool()
@@ -664,7 +760,11 @@ def update_plan_step(issue_number: int, step: str, status: str = "", title: str 
 
 @mcp.tool()
 def get_plan(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """The issue's current plan: steps with status, version, and a done/total rollup."""
+    """The issue's plan for the round that is open: `steps` with status, `version`, a done/total `rollup`
+    and `round` (its number and goal). Each round has its own plan: when a round ends its plan is saved and
+    the next round starts with only the steps that were not finished (a step you were "doing" goes back to
+    pending), so re-read the plan when a new round opens. `earlier_rounds` (newest first) holds what each
+    earlier round's plan finished, read-only — start there in round 2 or later to see what is already done."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/plan")
 
@@ -686,7 +786,16 @@ def post_progress(issue_number: int, summary: str, step: str = "", percent: Opti
 def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: str = "") -> Any:
     """What people said on the issue since you last checked: their comments (incl. comments on
     plan steps), answers to your questions, and review decisions on the linked specs — oldest
-    first. Each call moves your read position (peek=True doesn't). Check it between steps."""
+    first. Each call moves your read position (peek=True doesn't). Check it between steps.
+    Also ``feedback_items``: every remark still to deal with (open or needs more), each with what
+    it's about (a build, an AC, file + line, general), its type (blocker / should / nit by default,
+    or one your workspace added — ``severity`` holds the type's key; ``type`` says what it does) and
+    the round it was given in, plus ``feedback_summary`` ("3 of 4 addressed · 1 blocker open") and
+    ``feedback_types`` (the types you can give). A person can attach files to a note: each item's
+    ``attachments`` lists them (name, size, ``url``); a .md or .txt file also carries its ``text``
+    (``text_truncated`` when cut, ``text_omitted`` when it is too big to inline — download the
+    ``url`` then). Read them before you start. Fix the items, then address_feedback(item_id, …)
+    each one."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/feedback",
                     params={"peek": "true"} if peek else None)
@@ -695,11 +804,42 @@ def get_feedback(issue_number: int, peek: bool = False, owner: str = "", repo: s
 @mcp.tool()
 def mark_feedback_addressed(issue_number: int, comment_id: str, note: str = "",
                             owner: str = "", repo: str = "") -> Any:
-    """Mark a piece of feedback as dealt with (shown as "Addressed" on the issue). An optional
-    note is posted as a reply."""
+    """Mark a comment as dealt with (shown as "Addressed" on the issue); it becomes an addressed
+    feedback item. An optional note is posted as a reply. For feedback items prefer
+    address_feedback, which records what resolved it."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback/{comment_id}/addressed",
                     json={"note": note or None})
+
+
+@mcp.tool()
+def address_feedback(issue_number: int, item_id: str, status: str = "addressed", commit: str = "", pr: int = 0,
+                     artifact_id: str = "", note: str = "", owner: str = "", repo: str = "") -> Any:
+    """Close a feedback item from get_feedback's feedback_items: status "addressed" with what
+    resolved it (commit, pr and/or the artifact_id of the build with the fix), or "wont_fix" with a
+    note saying why. You can't drop a type marked "only a person can drop it" (a blocker, by
+    default) — ask the accountable person instead. Shown on the
+    issue as "addressed in round N by you · <commit>"."""
+    o, r = _repo(owner, repo)
+    body = {k: v for k, v in {"status": status, "commit": commit, "pr": pr or None, "artifact_id": artifact_id,
+                              "note": note}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback-items/{item_id}/address", json=body)
+
+
+@mcp.tool()
+def add_feedback(issue_number: int, body: str, severity: str = "should", artifact_id: str = "", ac: str = "",
+                 file: str = "", line: int = 0, owner: str = "", repo: str = "") -> Any:
+    """Give feedback on an issue's work as a tracked item: what should change (body), how much it
+    matters (severity: a feedback type's key — blocker / should / nit by default, or one your
+    workspace added; get_feedback lists them in ``feedback_types``) and what it's about — a build
+    (artifact_id), an acceptance criterion (ac, e.g. "AC-2"), a place in the code (file + line), or
+    nothing for general. A type that blocks closing keeps the issue from done while it's open. Your
+    notes never send the work back — only a person's do. Whoever works the issue sees it in
+    get_feedback and addresses it."""
+    o, r = _repo(owner, repo)
+    payload = {k: v for k, v in {"body": body, "severity": severity, "artifact_id": artifact_id, "ac": ac,
+                                 "file": file, "line": line or None}.items() if v}
+    return _request("POST", f"/repos/{o}/{r}/issues/{issue_number}/feedback-items", json=payload)
 
 
 @mcp.tool()
@@ -777,10 +917,11 @@ def read_issue_file(issue_number: int, file_id: str, owner: str = "", repo: str 
 
 @mcp.tool()
 def get_issue_next(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """Whose turn it is on an issue and for what — the same derived view people see: the stage (Spec →
-    Ready → Routed → Building → Waiting → Hand-off → Done), a to-do ledger where every line is tagged
-    with its owner (you / a person / an agent / nobody), what must be true before it can close, and
-    who is accountable. Check it to know whether the next move is yours."""
+    """Whose turn it is on an issue and for what — the same derived view people see: the open round
+    (``round``: its number, goal, each phase's state and who has it, and the open ``handoff`` — pending
+    for its owner or claimed by whoever works it), earlier rounds, a to-do ledger where every line is
+    tagged with its owner (you / a person / an agent / nobody), what must be true before it can close,
+    and who is accountable. Check it to know whether the next move is yours."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/issues/{issue_number}/next")
 
@@ -798,8 +939,10 @@ def get_issue_team(issue_number: int, owner: str = "", repo: str = "") -> Any:
 def create_subtasks(issue_number: int, items: list, inherit: bool = True,
                     owner: str = "", repo: str = "") -> Any:
     """Split an issue into subtasks in one call (up to 50). Each item is a title string or
-    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?}. ``assignee`` (a username) routes the
-    subtask: an agent assignee reserves it — other agents won't see or claim it. Safe to repeat: an item whose `key` already
+    {"title", "body"?, "type"?, "priority"?, "key"?, "assignee"?, "track"?, "phases"?}. ``assignee`` (a username) routes the
+    subtask: an agent assignee reserves it — other agents won't see or claim it. ``track`` (a track key, e.g.
+    "mobile") and ``phases`` (a list of {"key", "label", "owner", "produces"?}) set the subtask's phases; without
+    a track it takes the parent's. Safe to repeat: an item whose `key` already
     exists, or whose title matches an open subtask, comes back under `existing` instead of being
     created again. With inherit, subtasks get the parent's spec link, release, milestone and
     labels. Sends one notification for the whole batch."""
@@ -1376,6 +1519,21 @@ _KIND_BY_EXT = {
 }
 
 
+def _upload_target(upload_url: str, is_presigned: bool) -> str:
+    """Full URL to PUT an initialized artifact's bytes to.
+
+    A presigned (S3) link is used exactly as given. In local-storage mode the API sends a path that already
+    starts with ``/api/v1`` (``/api/v1/repos/.../upload-local``); prefixing ``/api/v1`` again made every such
+    upload a 404. A path that already has the prefix is used as it is, one without it gets it added.
+    """
+    if is_presigned:
+        return upload_url
+    path = upload_url if upload_url.startswith("/") else f"/{upload_url}"
+    if path == "/api/v1" or path.startswith("/api/v1/"):
+        return f"{API_URL}{path}"
+    return f"{API_URL}/api/v1{path}"
+
+
 def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: str) -> Optional[str]:
     """PUT raw bytes for an initialized artifact. Returns None on success, else an error string.
 
@@ -1383,9 +1541,8 @@ def _put_file(upload_url: str, is_presigned: bool, data: bytes, content_type: st
     PUTs back to our API and must carry the agent's credential.
     """
     headers = {"Content-Type": content_type or "application/octet-stream"}
-    url = upload_url
+    url = _upload_target(upload_url, is_presigned)
     if not is_presigned:
-        url = f"{API_URL}/api/v1{upload_url}"
         headers.update(_auth_header())
     try:
         with httpx.Client(timeout=120.0) as client:

@@ -1,6 +1,6 @@
 """Workspace model for multi-repo organization."""
 
-from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Boolean, Numeric
+from sqlalchemy import Column, String, DateTime, Text, ForeignKey, Boolean, Numeric, Integer
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -52,6 +52,9 @@ class Workspace(Base):
     notifications_enabled = Column(Boolean, default=True, nullable=False, server_default="true")
     # Agent document edits land as drafts that only a person may publish (agent-readiness M2.2).
     agent_edits_as_drafts = Column(Boolean, default=False, nullable=False, server_default="false")
+    # Rounds (docs/agent-loop-plan.md, step 3): after this many rounds a failed check waits for the
+    # accountable person before the next round starts. NULL → 3; 0 → never ask.
+    round_check_in_after = Column(Integer, nullable=True)
     agent_webhook_url = Column(String(500), nullable=True)  # URL to notify agents of new work
     agent_webhook_secret = Column(String(200), nullable=True)  # shared secret for HMAC signing
 

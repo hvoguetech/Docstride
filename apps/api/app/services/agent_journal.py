@@ -78,17 +78,84 @@ def plan_rollup(steps) -> dict:
             "skipped": counts["skipped"], "pending": counts["pending"]}
 
 
-def plan_view(db: Session, issue: Issue) -> dict:
+def snapshot_plan(db: Session, issue: Issue, rnd) -> None:
+    """A round is ending: keep the plan as it stands on the round (step 4). An issue with no plan stores
+    nothing. Called from ``rounds._close``, the one place every round ends (sent back, check failed,
+    superseded, accepted)."""
     steps = _steps(db, issue)
+    if not steps:
+        rnd.plan_snapshot = None
+        return
+    roll = plan_rollup(steps)
+    rnd.plan_snapshot = {
+        "steps": [{"id": str(s.id), "title": s.title, "detail": s.detail, "status": s.status} for s in steps],
+        "done": roll["done"], "total": roll["total"], "skipped": roll["skipped"],
+        "version": issue.plan_version or 0,
+    }
+
+
+def carry_over_plan(db: Session, issue: Issue, rnd) -> None:
+    """The next round opened: it starts with only the steps that were not finished (step 4). Finished and
+    skipped steps leave the live plan — the closed round's snapshot has them. Pending steps stay; a step that
+    was "doing" goes back to pending, since nobody is doing it yet. Carried steps are tagged with the new
+    round. The plan version moves on, so an agent holding the old copy gets the "the plan changed meanwhile"
+    409 rather than overwriting this round's plan. An issue with no plan is left alone."""
+    steps = _steps(db, issue)
+    if not steps:
+        return
+    left = []
+    for st in steps:
+        if st.status in ("done", "skipped"):
+            db.delete(st)
+        else:
+            if st.status == "doing":
+                st.status = "pending"
+            left.append(st)
+    for i, st in enumerate(left):
+        st.position = i
+        st.round_id = rnd.id
+    issue.plan_version = (issue.plan_version or 0) + 1
+    issue.plan_updated_at = func.now()
+    db.flush()
+
+
+def _earlier_rounds(db: Session, issue: Issue, shown_id) -> list[dict]:
+    """Rounds that ended with a plan, newest first, each with its steps and counts (read-only)."""
+    from ..models.round import IssueRound
+    rows = (db.query(IssueRound).filter(IssueRound.issue_id == issue.id, IssueRound.plan_snapshot.isnot(None))
+            .order_by(IssueRound.number.desc()).all())
+    out = []
+    for r in rows:
+        if shown_id is not None and r.id == shown_id:
+            continue
+        snap = r.plan_snapshot or {}
+        out.append({"id": str(r.id), "number": r.number, "outcome": r.outcome, "trigger": r.trigger,
+                    "closed_at": _iso(r.closed_at),
+                    "done": snap.get("done", 0), "total": snap.get("total", len(snap.get("steps") or [])),
+                    "skipped": snap.get("skipped", 0),
+                    "steps": [{"id": x.get("id"), "position": i + 1, "title": x.get("title"), "detail": x.get("detail"),
+                               "status": x.get("status")} for i, x in enumerate(snap.get("steps") or [])]})
+    return out
+
+
+def plan_view(db: Session, issue: Issue) -> dict:
+    from . import rounds
+    steps = _steps(db, issue)
+    closed_issue = getattr(issue.state, "value", issue.state) == "closed"
+    rnd = rounds.current_round(db, issue) or (rounds.latest_round(db, issue) if closed_issue else None)
     return {
         "issue_number": issue.number,
         "version": issue.plan_version or 0,
         "updated_at": _iso(issue.plan_updated_at),
         "updated_by": _user_ref(db, issue.plan_updated_by_id),
         "written_by": _user_ref(db, issue.plan_written_by_id or issue.plan_updated_by_id),
+        # The steps are the current round's plan (step 4); earlier rounds' final plans are read-only below.
+        "round": ({"id": str(rnd.id), "number": rnd.number, "trigger": rnd.trigger, "goal": rnd.goal}
+                  if rnd is not None else None),
         "steps": [{"id": str(s.id), "position": i + 1, "title": s.title, "text": s.title, "detail": s.detail,
                    "status": s.status, "updated_at": _iso(s.updated_at)} for i, s in enumerate(steps)],
         "rollup": plan_rollup(steps),
+        "earlier_rounds": _earlier_rounds(db, issue, rnd.id if rnd is not None else None),
     }
 
 
@@ -353,7 +420,12 @@ def get_feedback(db: Session, issue: Issue, user, *, peek: bool = False) -> dict
         elif view.last_viewed_at is None or newest > view.last_viewed_at:
             view.last_viewed_at = newest
         db.commit()
+    # Feedback items (step 5): what's still to deal with, whatever the read position — address each with
+    # address_feedback(item_id, …) once it's done.
+    from . import feedback
     return {"issue_number": issue.number, "since": _iso(since), "items": items,
+            "feedback_items": feedback.open_for_agent(db, issue), "feedback_summary": feedback.summary(db, issue),
+            "feedback_types": feedback.types_for_agent(db, issue),
             "waiting_on": _open_question(db, issue),
             "questions_for_you": questions_for_agent(db, issue),
             "built_from_stale": issue_files.stale_snapshots_for(db, issue, user)}
@@ -438,6 +510,9 @@ def mark_addressed(db: Session, issue: Issue, comment_id: str, user, note: Optio
     if note and note.strip():
         db.add(Comment(issue_id=issue.id, author_id=user.id, body=note.strip()[:8000], kind="comment",
                        meta={"reply_to": str(c.id)}))
+    # Feedback items (step 5): the comment is (or becomes) an addressed feedback item.
+    from . import feedback
+    feedback.from_comment(db, issue, c, user, note=note)
     db.commit()
     db.refresh(c)
     return _comment_dict(db, c)
@@ -574,6 +649,11 @@ def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice
                               old_value=old_status, new_value=issue.status, comment=body[:500])
     queue_event(db, "answer", issue, user, {"direction": direction, "question": q.body, "answer": body,
                                             "choice": choice})
+    if direction == "to_agent":
+        # A send-back is asked as a question and kept as a blocker feedback item (step 5): the agent's
+        # answer says how it was addressed.
+        from . import feedback
+        feedback.address_from_answer(db, issue, q, user, body)
     db.commit()
     db.refresh(a)
     return {"answer": _comment_dict(db, a), "question": question_view(db, issue, q),
@@ -658,6 +738,7 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
     from ..models.reference import issue_document_table
     from ..services.issue_numbering import allocate_issue_number
     from . import issue_graph
+    from . import phases as phases_svc
     if not items:
         raise HTTPException(status_code=422, detail="items is empty")
     if len(items) > SUBTASKS_MAX:
@@ -680,6 +761,11 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             if u is None:
                 raise HTTPException(status_code=422, detail=f"No user '{name}' to assign a subtask to")
             assignees[name] = u
+    for raw in items:   # and every track / phase list, for the same reason
+        if raw.get("phases") is not None:
+            phases_svc.validate_phases(raw.get("phases"))
+        if raw.get("track"):
+            phases_svc.find_track(db, repository, raw.get("track"))
     for raw in items:
         title = (raw.get("title") or "").strip()
         if not title:
@@ -716,6 +802,8 @@ def create_subtasks(db: Session, repository, parent: Issue, user, items: list[di
             child.milestone_id = parent.milestone_id
         db.add(child)
         db.flush()
+        phases_svc.apply_to_subtask(db, child, parent, repository, track_key=raw.get("track"),
+                                    phases=raw.get("phases"), inherit=inherit)
         who = assignees.get((raw.get("assignee") or "").strip().lstrip("@"))
         if who is not None:
             child.assignees = [who]   # routed: an agent assignee reserves the subtask (agent_team)

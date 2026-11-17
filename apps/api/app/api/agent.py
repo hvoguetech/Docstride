@@ -32,6 +32,7 @@ from ..models.reference import issue_document_table
 from ..rbac.enforcer import check_permission, get_user_roles
 from ..services import issue_graph, activity_log
 from ..core.actors import acts_as_agent
+from ..core.issue_lock import lock_issue
 
 logger = logging.getLogger(__name__)
 
@@ -657,27 +658,56 @@ async def claim_issue(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Agent claims an issue — assigns itself and sets state to in_progress."""
+    """Agent claims an issue — assigns itself and sets state to in_progress. Starts round 1 with the first
+    phase claimed by the caller; inside a round it takes the hand-off addressed to the caller (rounds)."""
+    return await _claim_core(owner, repo, issue_number, data, db, current_user, handoff_only=False)
+
+
+@router.post("/claim-handoff")
+async def claim_handoff(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    data: ClaimIssueRequest = ClaimIssueRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Take the pending hand-off addressed to you, or to your agent role, in the issue's open round
+    (docs/agent-loop-plan.md, step 2). 409 when nothing is handed to you."""
+    return await _claim_core(owner, repo, issue_number, data, db, current_user, handoff_only=True)
+
+
+async def _claim_core(owner: str, repo: str, issue_number: int, data: ClaimIssueRequest, db: Session,
+                      current_user: User, *, handoff_only: bool) -> dict:
+    from ..services import rounds as _rounds
     repository = get_repository_or_404(owner, repo, db, current_user)
 
     # Row-lock the issue for the duration of the claim so concurrent claims SERIALIZE (atlas #347):
-    # a second claimant blocks on SELECT ... FOR UPDATE until the first commits, then reads the
-    # now-held lock below and is rejected — exactly one of two racing claims wins.
+    # a second claimant waits until the first commits, then reads the now-held lock below and is
+    # rejected — exactly one of two racing claims wins. The wait runs off the event loop
+    # (core/issue_lock.py) so it can't stall the worker the first claimant needs to finish.
     issue = db.query(Issue).filter(
         Issue.repository_id == repository.id,
         Issue.number == issue_number,
-    ).with_for_update().first()
+    ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
 
     # Issue lock: cannot claim an issue another user/agent is actively working.
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
 
+    # Inside a round, whose turn it is decides who may claim (rounds.on_claim) — routing and the spec
+    # gate apply to starting the work.
+    _in_round = _rounds.current_round(db, issue) is not None
+    if handoff_only and not _in_round:
+        raise HTTPException(status_code=409, detail=f"Nothing is handed to you on #{issue.number} — no round is open (claim_issue starts one)")
+
     # Routed work (agent-readiness M5): a subtask assigned to another agent is reserved for it.
     from ..services import agent_team as _agent_team
-    _reserved_for = _agent_team.reserved_for_other_agent(issue, current_user)
+    _reserved_for = None if _in_round else _agent_team.reserved_for_other_agent(issue, current_user)
     if _reserved_for:
         raise HTTPException(status_code=409, detail=f"Issue #{issue.number} is assigned to {_reserved_for} — pick other work")
 
@@ -687,7 +717,7 @@ async def claim_issue(
     linked_docs = db.query(Document).join(issue_document_table).filter(
         issue_document_table.c.issue_id == issue.id
     ).all()
-    if linked_docs:
+    if linked_docs and not _in_round:
         not_ready = [d for d in linked_docs if (d.readiness or "draft") != "agent_ready"]
         unlocked = [d for d in linked_docs if not d.is_locked]
         if not_ready or unlocked:
@@ -705,14 +735,19 @@ async def claim_issue(
                 + "; ".join(problems),
             )
 
-    # Assign the current user (agent) to the issue
+    # Rounds: open round 1 / take the hand-off for the caller, or refuse work waiting on someone else.
+    _handoff = _rounds.on_claim(db, issue, repository, current_user, handoff_only=handoff_only)
+
+    # Assign the current user (agent) to the issue — whoever implements; agents taking a later phase of a
+    # round (build, test …) hold the claim but don't become assignees.
+    _first_phase = bool(_handoff.round.phases) and _handoff.phase_key == _handoff.round.phases[0]["key"]
     existing = db.execute(
         issue_assignee_table.select().where(
             issue_assignee_table.c.issue_id == issue.id,
             issue_assignee_table.c.assignee_id == current_user.id,
         )
     ).first()
-    if not existing:
+    if not existing and _first_phase:
         db.execute(issue_assignee_table.insert().values(
             issue_id=issue.id, assignee_id=current_user.id,
         ))
@@ -779,6 +814,7 @@ async def claim_issue(
     run_id = str(run.id)
 
     db.commit()
+    await _rounds.flush_events(db, repository, current_user)
     await _emit_status_changed(issue, claim_old_status, "in_progress", current_user, repository)
 
     # Surface the newly-claimed run on the live fleet view (nhi.12). Best-effort.
@@ -801,6 +837,8 @@ async def claim_issue(
         "locked": True,
         "locked_by": current_user.username,
         "run_id": run_id,
+        "round": _handoff.round.number,
+        "phase": _handoff.phase_key,
     }
 
 
@@ -892,6 +930,7 @@ async def report_blocker(
     ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue #{issue.number} is claimed by {holder}")
@@ -909,6 +948,9 @@ async def report_blocker(
             issue.locked_at = None
             issue.lock_reason = None
     issue.status = "blocked"
+    if not issue.is_locked:
+        from ..services import rounds as _rounds
+        _rounds.on_release(db, issue)
 
     # Pause any run bound to this issue so the reaper doesn't mark it 'stale' while it
     # waits for a human to act on the blocker; it resumes on the next heartbeat. (#221)
@@ -954,12 +996,24 @@ async def mark_dev_done(
     ).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
 
     # Only the lock holder may hand off (an unlocked issue is fine). Guards against one
     # agent marking another's in-flight work done.
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+
+    # Rounds: dev done = hand the round to its review phase (the accountable person).
+    from ..services import rounds as _rounds
+    _plan = _rounds.plan_review(db, issue, repository, current_user)
+    return await _hand_to_person(repository, issue, db, current_user, _plan)
+
+
+async def _hand_to_person(repository, issue, db: Session, current_user: User, _plan, *, about=None, note=None) -> dict:
+    """The hand-off to a person (review): question gate, "built from" snapshot, board status dev_done, claim
+    released, events. Shared by mark_dev_done and hand_off."""
+    from ..services import rounds as _rounds
 
     # Questions people asked the agent must be answered before handing off (agent work journal, G):
     # open / needs-more questions block; answered-but-not-yet-accepted ones only warn.
@@ -976,6 +1030,7 @@ async def mark_dev_done(
     _issue_files.snapshot(db, issue, current_user, kind="dev_done")
 
     prev_status = issue.status
+    _new = _rounds.hand_off(db, issue, repository, current_user, _plan, about=about, note=note)
     issue.status = "dev_done"
 
     # Release the claim-lock: the work is out of the agent's hands, awaiting human review.
@@ -991,13 +1046,14 @@ async def mark_dev_done(
     )
 
     db.commit()
+    await _rounds.flush_events(db, repository, current_user)
     # #346 state-transition integrity: assert on a fresh read — dev_done takes effect or errors,
     # never reports success while the status/lock is unchanged.
     db.refresh(issue)
     if issue.status != "dev_done" or issue.is_locked:
         raise HTTPException(
             status_code=500,
-            detail=(f"mark-dev-done did not take effect for issue #{issue_number} "
+            detail=(f"mark-dev-done did not take effect for issue #{issue.number} "
                     f"(status={issue.status}, is_locked={issue.is_locked})"),
         )
     await _emit_status_changed(issue, prev_status, "dev_done", current_user, repository)
@@ -1019,7 +1075,56 @@ async def mark_dev_done(
         "state": issue.state.value if hasattr(issue.state, "value") else issue.state,
         "locked": bool(issue.is_locked),
         "warnings": [{"type": "question_not_accepted", **w} for w in _warnings],
+        "round": _plan.round.number,
+        "phase": _new.phase_key,
+        "handed_to": _rounds.target_text(db, _new, issue, repository),
     }
+
+
+class HandOffRequest(BaseModel):
+    phase: Optional[str] = Field(None, description="The phase to hand to; default the next one")
+    to: Optional[str] = Field(None, description="A username (agent or person); default the phase's owner")
+    commit: Optional[str] = Field(None, max_length=80, description="What the next phase works from")
+    artifact_id: Optional[str] = Field(None, max_length=80)
+    pr: Optional[int] = None
+    note: Optional[str] = Field(None, max_length=4000)
+
+
+@router.post("/hand-off")
+async def hand_off(
+    owner: str,
+    repo: str,
+    issue_number: int,
+    data: HandOffRequest = HandOffRequest(),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Finish your phase of the issue's open round and pass it on (docs/agent-loop-plan.md, step 2): the
+    next phase by default, to its owner (an agent role, a named agent or a person). Handing to a person
+    is the review hand-off — the same as mark_dev_done (open questions from people block it)."""
+    from ..services import rounds as _rounds
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = db.query(Issue).filter(Issue.repository_id == repository.id, Issue.number == issue_number).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
+    if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
+        holder = issue.locked_by.username if issue.locked_by else "another user"
+        raise HTTPException(status_code=423, detail=f"Issue is locked by {holder}")
+    plan = _rounds.plan_hand_off(db, issue, repository, current_user, phase=data.phase, to=data.to)
+    about = {"commit": data.commit, "artifact_id": data.artifact_id, "pr": data.pr}
+    if plan.to_person():
+        return await _hand_to_person(repository, issue, db, current_user, plan, about=about, note=data.note)
+    new = _rounds.hand_off(db, issue, repository, current_user, plan, about=about, note=data.note)
+    old = _rounds.apply_status(issue, new)
+    db.commit()
+    await _rounds.flush_events(db, repository, current_user)
+    if old:
+        await _emit_status_changed(issue, old, issue.status, current_user, repository)
+    db.refresh(new)
+    return {"issue_number": issue.number, "round": plan.round.number, "handed_off": plan.current.phase_key,
+            "phase": new.phase_key, "handed_to": _rounds.target_text(db, new, issue, repository),
+            "auto": (new.result or {}).get("auto"), "status": issue.status, "locked": bool(issue.is_locked)}
 
 
 @router.patch("/sections/{section_id}/status")
@@ -1537,9 +1642,10 @@ async def release_claim(
     repository = _verify_repo_access(owner, repo, db, current_user)
     issue = (db.query(Issue)
              .filter(Issue.repository_id == repository.id, Issue.number == data.issue_number)
-             .with_for_update().first())
+             .first())
     if issue is None:
         raise HTTPException(status_code=404, detail=f"Issue #{data.issue_number} not found")
+    issue = await lock_issue(db, issue)   # one change at a time on this issue
     if not issue.is_locked:
         return {"issue_number": issue.number, "released": False, "status": issue.status}
     if issue.locked_by_id != current_user.id:
@@ -1555,7 +1661,9 @@ async def release_claim(
     issue.locked_by_id = None
     issue.locked_at = None
     issue.lock_reason = None
-    if issue.status == "in_progress":
+    from ..services import rounds as _rounds
+    _rounds.on_release(db, issue)
+    if issue.status == "in_progress" and _rounds.current_round(db, issue) is None:
         issue.status = "open"
     activity_log.record_event(db, "claim_released", issue=issue, actor=current_user.username,
                               actor_id=current_user.id, old_value=holder,

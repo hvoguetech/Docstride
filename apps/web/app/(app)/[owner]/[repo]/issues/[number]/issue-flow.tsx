@@ -3,7 +3,7 @@
 /*
  * The issue's flow, folded into the issue page (S1 layout):
  *  - useIssueNext   — GET /issues/{n}/next (stage, ledger, definition of done, people, spec), kept live.
- *  - FlowCard       — the stage rail and the Next-up ledger in one card at the top of the main column,
+ *  - FlowCard       — the round's phases and the Next-up ledger in one card at the top of the main column,
  *                     with "Split into subtasks" beside the ledger's own actions.
  *  - WhoSection     — the side panel's Who group: the accountable person and the agent, kept apart,
  *                     with one "Hand to…" control.
@@ -21,6 +21,9 @@ import { NextUp } from './next-up';
 import { HandTo, type HandoffTargets } from './hand-to';
 import { SideHeading } from './side-section';
 import { ago, type NextView } from './types';
+import { EarlierRounds, RoundHeader, RoundRail, phasesAsSteps } from './round-rail';
+
+export { TrackChip } from './round-rail';
 
 /** The issue's /next view, refreshed every 15 s while the tab is visible (agents work in the background). */
 export function useIssueNext(owner: string, repo: string, issueNumber: number) {
@@ -40,17 +43,31 @@ export function useIssueNext(owner: string, repo: string, issueNumber: number) {
 
 export const handoffTargets = (next: NextView): HandoffTargets => ({ people: next.people.people, agents: next.people.routable_agents });
 
-/** Stage rail + Next up, in one card. */
-export function FlowCard({ owner, repo, next, onChanged, onSplit }: {
+/** The round's phases (who has each) + Next up, in one card (docs/agent-loop-plan.md, step 2 — option A).
+ * Before any round the issue's phases show with their owners; earlier rounds as chips under the rail. */
+export function FlowCard({ owner, repo, next, onChanged, onSplit, onCustomize }: {
   owner: string; repo: string; next: NextView; onChanged: () => void;
   /** Opens the Split-into-subtasks dialog; omitted on a closed issue. */
   onSplit?: () => void;
+  /** Opens Customize phases; omitted for agents. */
+  onCustomize?: () => void;
 }) {
   return (
     <section aria-label="Where this issue stands" className="overflow-hidden rounded-xl border bg-card">
-      <div className="px-5 pb-3.5 pt-4">
-        <StageRail stage={next.stage} />
-      </div>
+      {next.phases || next.round ? (
+        <>
+          <RoundHeader next={next} onCustomize={onCustomize} />
+          <div className="px-5 pb-3 pt-4">
+            <RoundRail steps={next.round ? next.round.steps : phasesAsSteps(next)}
+              label={next.round ? `Round ${next.round.number} phases` : 'Phases'} />
+          </div>
+          {next.rounds && next.rounds.length > 0 && <EarlierRounds rounds={next.rounds} />}
+        </>
+      ) : (
+        <div className="px-5 pb-3.5 pt-4">
+          <StageRail stage={next.stage} />
+        </div>
+      )}
       <div className="border-t">
         <NextUp
           bare
@@ -90,7 +107,7 @@ export function WhoSection({ owner, repo, issueNumber, next, onChanged }: {
     finally { setBusy(false); }
   };
   const unroute = () => run(() => apiFetch(`${base}/next/route`, { method: 'POST', body: JSON.stringify({ agent: null }) }), 'Un-routed', 'Could not un-route');
-  const release = () => run(() => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({}) }), 'Claim released', 'Could not release');
+  const release = () => run(() => apiFetch(`${base}/unlock`, { method: 'POST', body: JSON.stringify({ force: true }) }), 'Claim released', 'Could not release');
 
   return (
     <section aria-labelledby="issue-who">

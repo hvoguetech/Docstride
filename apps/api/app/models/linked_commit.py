@@ -37,6 +37,8 @@ class LinkedCommit(Base):
         nullable=False,
         index=True,
     )
+    # The round this happened in (docs/agent-loop-plan.md, step 2); set on insert by services/rounds.
+    round_id = Column(UUID(as_uuid=True), ForeignKey("issue_rounds.id", ondelete="SET NULL"), nullable=True, index=True)
     repository_id = Column(
         UUID(as_uuid=True),
         ForeignKey("repositories.id", ondelete="CASCADE"),

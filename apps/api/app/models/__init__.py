@@ -9,6 +9,11 @@ from .issue_plan import IssuePlanStep, PLAN_STEP_STATUSES
 from .progress_sink import ProgressSink, SINK_KINDS, SINK_EVENTS
 from .notification import Notification
 from .orchestration import CommandSchedule, EventOutbox, IdempotencyKey
+from .track import Track, PhaseTemplate
+from .round import IssueRound, Handoff
+from .check import Check
+from .feedback import FeedbackItem
+from .feedback_type import FeedbackType
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -25,7 +30,7 @@ from .project import Project, ProjectColumn, ProjectCard
 from .document import Folder, Document, DocumentRevision, DocumentLockLog, DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion, SUGGESTION_STATUSES, DocumentAnnotation, ANNOTATION_STATUSES, DocumentEnhancement, ENHANCEMENT_STATUSES, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, SpecSection, DocumentChunk, DocumentVerification, DocumentSignoff, SpecQuestion, SPEC_QUESTION_SOURCES, SPEC_QUESTION_STATUSES, SPEC_QUESTION_CLASSIFICATIONS
 from .file import FileAsset, FileVersion
 from .pdf_annotation import PdfAnnotation, ANNOTATION_TYPES
-from .artifact import Artifact, ArtifactFixedIssue, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
+from .artifact import Artifact, ArtifactFixedIssue, ArtifactRead, ARTIFACT_OWNER_TYPES, ARTIFACT_KINDS, ARTIFACT_STATES
 from .reference import (
     issue_document_table,
     issue_file_table,
@@ -333,3 +338,12 @@ __all__ = [
     "PRIORITIES",
     "ROUTING_DESTINATIONS",
 ]
+
+# Rounds (docs/agent-loop-plan.md, step 2): what happened in which round is tagged on insert.
+from .round import register_round_tagging as _register_round_tagging  # noqa: E402
+from .issue import Comment as _Comment  # noqa: E402
+from .linked_pr import LinkedPullRequest as _LinkedPullRequest  # noqa: E402
+from .linked_commit import LinkedCommit as _LinkedCommit  # noqa: E402
+from .issue_file import WorkInput as _WorkInput  # noqa: E402
+from .issue_plan import IssuePlanStep as _IssuePlanStep  # noqa: E402
+_register_round_tagging(_Comment, _LinkedPullRequest, _LinkedCommit, _WorkInput, _IssuePlanStep)

@@ -46,6 +46,7 @@ from ..schemas.issue import (
 )
 from ..schemas.gate import CheckTransitionRequest, CheckTransitionResponse
 from ..core.actors import acts_as_agent
+from ..core.issue_lock import lock_issue as lock_issue_row, lock_key
 
 router = APIRouter()
 
@@ -608,6 +609,9 @@ async def set_issue_parent(
     edge is replaced. Rejects self-parent and cycles (400). Reparenting is a manage-work
     action (consistent with create_task setting a parent at creation)."""
     repository = get_repository_or_404(owner, repo, db, current_user)
+    # One reparent at a time in a project: two at once could each pass the cycle check (A under B, B under
+    # A) or both add a parent to the same issue.
+    await lock_key(db, f"issue_tree:{repository.id}", "the issue tree")
 
     child = db.query(Issue).filter(
         Issue.repository_id == repository.id,
@@ -974,6 +978,9 @@ async def update_issue(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Issue not found"
         )
+    # Edits to one issue run one at a time, so the expected_version check below and the version bump
+    # are atomic: of two edits sent from the same version, the second gets 409 instead of overwriting.
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     # Lock enforcement: only the lock holder may modify a locked issue.
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
@@ -1151,6 +1158,9 @@ async def update_issue(
         _ns = str(issue.state.value) if issue.state else None
         if _ns and _ns != old_state:
             _audit("closed" if _ns == "closed" else ("reopened" if old_state == "closed" else "state_changed"), old_state, _ns)
+            if _ns == "closed":   # the accountable person accepts the open round (rounds, step 2)
+                from ..services import rounds as _rounds
+                _rounds.on_closed(db, issue, current_user)
     if "title" in update_dict and issue.title != _old_audit["title"]:
         _audit("title_changed", _old_audit["title"], issue.title)
     if "body" in update_dict and issue.body != _old_audit["body"]:
@@ -1248,7 +1258,7 @@ async def update_issue(
 
 class IssueLockRequest(BaseModel):
     reason: Optional[str] = None
-    force: bool = False  # owner may force-unlock a lock held by someone else
+    force: bool = False  # a person — the repo owner or the issue's accountable person — may release someone else's claim
 
 
 def _get_issue_or_404(owner: str, repo: str, number: int, db: Session, current_user: User):
@@ -1273,16 +1283,23 @@ async def lock_issue(
 ):
     """Lock an issue to the current user, signalling active work."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     if issue.is_locked and issue.locked_by_id and issue.locked_by_id != current_user.id:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(status_code=status.HTTP_423_LOCKED, detail=f"Issue is already locked by {holder}")
 
+    # A person picking the issue up starts round 1 with the first phase in their hands, or takes the
+    # phase handed on in the open round (rounds, step 2).
+    from ..services import rounds as _rounds
+    if issue.locked_by_id != current_user.id:
+        _rounds.on_claim(db, issue, repository, current_user)
     issue.is_locked = True
     issue.locked_by_id = current_user.id
     issue.locked_at = func.now()
     issue.lock_reason = data.reason
     db.commit()
+    await _rounds.flush_events(db, repository, current_user)
     db.refresh(issue)
     return IssueResponse.from_orm(issue)
 
@@ -1296,25 +1313,36 @@ async def unlock_issue(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Unlock an issue. The lock holder can unlock; the repo owner can force-unlock."""
+    """Unlock an issue. The lock holder can unlock. A person who is the repo owner or the issue's accountable
+    person can force-release someone else's claim (docs/agent-loop-plan.md §4: force-releasing a hand-off is
+    people-only); the claimed hand-off goes back to waiting for its owner."""
     repository, issue = _get_issue_or_404(owner, repo, number, db, current_user)
+    issue = await lock_issue_row(db, issue)   # one change at a time on this issue
 
     if not issue.is_locked:
         return IssueResponse.from_orm(issue)
 
     is_holder = issue.locked_by_id == current_user.id
-    is_owner = repository.owner_id == current_user.id
-    if not is_holder and not (is_owner and data.force):
+    may_force = False
+    if data.force and not is_holder:
+        from ..core.actors import is_agent_account
+        from ..services.issue_next import accountable_person
+        if not is_agent_account(current_user):
+            person = accountable_person(db, issue, repository)
+            may_force = repository.owner_id == current_user.id or (person is not None and person.id == current_user.id)
+    if not is_holder and not may_force:
         holder = issue.locked_by.username if issue.locked_by else "another user"
         raise HTTPException(
             status_code=status.HTTP_423_LOCKED,
-            detail=f"Issue is locked by {holder}. Only the holder can unlock (owner may force-unlock).",
+            detail=f"Issue is locked by {holder}. Only the holder can unlock (the owner or the accountable person may force-release).",
         )
 
     issue.is_locked = False
     issue.locked_by_id = None
     issue.locked_at = None
     issue.lock_reason = None
+    from ..services import rounds as _rounds
+    _rounds.on_release(db, issue)
     db.commit()
     db.refresh(issue)
     return IssueResponse.from_orm(issue)
@@ -1699,7 +1727,11 @@ async def record_issue_view(
     if row:
         row.last_viewed_at = now
     else:
-        db.add(IssueView(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now))
+        # Two tabs opening the issue at once both find no row: the second insert updates it, not a 500.
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        db.execute(pg_insert(IssueView.__table__)
+                   .values(user_id=current_user.id, issue_id=issue.id, last_viewed_at=now)
+                   .on_conflict_do_update(index_elements=["user_id", "issue_id"], set_={"last_viewed_at": now}))
     db.commit()
     return {
         # Always UTC: the DB hands timestamps back in the session's zone, so the two would differ.

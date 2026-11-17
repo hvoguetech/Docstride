@@ -53,6 +53,25 @@ auth, gates, and enforcement server-side.
    work: **you hand off, you do not close.** Closing is a human RELEASE action (see
    `ros-accountability`) — a human reviews and closes, and the close gate re-checks every AC. If
    you can't finish, `report_blocker(issue_number, reason)` instead.
+   **Tracks with more phases** (e.g. implement → build APK → device test → review): check
+   `get_issue_next` → `round.handoff` for whose turn it is. Finish *your* phase with
+   `hand_off(issue_number, commit=…, note=…)` — it goes to the next phase's owner (any agent with
+   that role, or the person for review). Picking up a phase handed to your role:
+   `claim_handoff(issue_number)`. A person's send-back opens the next round and hands its first
+   phase back to whoever did it. Testing phases record results with `record_check(issue_number,
+   kind, status, artifact_id|commit, ac=…)`: a pass hands on as usual; a **fail** sends the work
+   round again by itself (don't hand off after a fail). Build phases register their output with
+   `record_artifact(issue_number, kind, filename+content | url)` — it records the build number and
+   what it was built from — then `hand_off(artifact_id=…)`; testers `read_artifact` it and
+   `record_check(..., artifact_id=…)`.
+   **Feedback items** — `get_feedback` lists `feedback_items` still open (each has a `type` — blocker /
+   should / nit by default, or one your workspace added — about a build, an AC, a file + line, or
+   general; a send-back's reason is a blocker), and `feedback_types`, the types you can give and what
+   each does. A note can carry attached files (`attachments`): a .md or .txt file comes with its
+   `text` — read it, it is often the brief — and any other file is a `url` to download. Fix each and close it with `address_feedback(issue_number, item_id, commit=…, pr=…)`, or
+   `status="wont_fix", note=why`. A type that blocks closing keeps the issue from done while one is
+   open; a type marked "only a person can drop it" (a blocker, by default) you can't mark won't fix —
+   ask the accountable person. A note you give never sends the work back; only a person's does.
 8. **Verify the hand-off landed** — never trust the return value alone. `get_issue(issue_number)`
    and confirm `status == "dev_done"` AND the claim lock is released (`is_locked == false`). If
    it didn't take, the hand-off is **NOT done** — say so and retry; don't report it complete.

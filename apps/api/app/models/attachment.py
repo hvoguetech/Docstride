@@ -24,7 +24,7 @@ import uuid
 from ..core.database import Base
 
 # Where an attachment is linked (validated at the service layer).
-ATTACHMENT_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body")
+ATTACHMENT_SOURCE_TYPES = ("issue_comment", "doc_comment", "issue_body", "spec_body", "feedback_item")
 
 # An issue file's version status (docs/agent-work-journal-plan.md, part I).
 FILE_STATUSES = ("current", "superseded", "deprecated")

@@ -168,7 +168,9 @@ def _serialize(artifact: Artifact, db: Session) -> dict:
 
 
 def _get_artifact(repo: Repository, artifact_id: str, db: Session) -> Artifact:
-    art = db.query(Artifact).filter(Artifact.id == artifact_id, Artifact.repository_id == repo.id).first()
+    # File artifacts only — a URL build (a preview link, step 4) has no file to upload, share or delete here.
+    art = db.query(Artifact).filter(Artifact.id == artifact_id, Artifact.repository_id == repo.id,
+                                    Artifact.file_asset_id.isnot(None)).first()
     if not art:
         raise HTTPException(status_code=404, detail="Artifact not found")
     return art
@@ -278,6 +280,7 @@ async def list_issue_assets(owner: str, repo: str, number: int,
     iss = _resolve_issue(repository, number, db)
     arts = db.query(Artifact).filter(
         Artifact.owner_type == "issue", Artifact.owner_id == iss.id,
+        Artifact.file_asset_id.isnot(None),   # URL builds (a preview) live in the Files card's builds list
     ).order_by(Artifact.created_at.desc()).all()
     return [_serialize(a, db) for a in arts]
 
@@ -453,7 +456,14 @@ async def delete_asset(owner: str, repo: str, artifact_id: str,
     fa = db.query(FileAsset).filter(FileAsset.id == artifact.file_asset_id).first()
     db.delete(artifact)
     if fa:
-        db.delete(fa)  # cascades file_versions
+        # Drop the file's pointer to its current version first, then its version rows, then the file. Deleting
+        # the file alone made the ORM try to detach each version (file_asset_id = NULL), which the column refuses
+        # — the delete was a 500 and nothing could be removed.
+        fa.current_version_id = None
+        db.flush()
+        for v in db.query(FileVersion).filter(FileVersion.file_asset_id == fa.id).all():
+            db.delete(v)
+        db.delete(fa)
     db.commit()
     return None
 

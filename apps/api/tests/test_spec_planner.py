@@ -27,9 +27,18 @@ _PLAN = {
 }
 
 
-def _force_key(mp):
-    mp.setattr(sp.ai_stage_resolver, "effective_creds_for_repository",
-               lambda db, repository, stage: _Creds())
+def _force_key(mp, creds=None):
+    """Patch the resolver call ``propose_plan`` really makes — ``effective_creds(db, workspace_id, stage)`` —
+    and return the list of (workspace_id, stage) it was called with, so a test can check the planner asks for
+    its own stage ("spec_planner") and not another one."""
+    calls = []
+
+    def fake(db, workspace_id, stage):
+        calls.append((workspace_id, stage))
+        return creds or _Creds()
+
+    mp.setattr(sp.ai_stage_resolver, "effective_creds", fake)
+    return calls
 
 
 def test_extract_json_handles_fence_and_prose():
@@ -39,10 +48,11 @@ def test_extract_json_handles_fence_and_prose():
 
 
 def test_propose_plan_parses_and_normalizes(db, repo, owner, make_spec_doc, monkeypatch):
-    _force_key(monkeypatch)
+    calls = _force_key(monkeypatch)
     monkeypatch.setattr(sp, "call_llm", lambda system, user, **kw: json.dumps(_PLAN))
     doc = make_spec_doc()
     out = spec_planner.propose_plan(db, doc)
+    assert [stage for _ws, stage in calls] == ["spec_planner"]   # the planner asks for its own stage, once
     assert out["enabled"] is True
     assert out["epic"]["title"] == "Slack alerting"
     assert len(out["stories"]) == 1
@@ -64,10 +74,14 @@ def test_bad_llm_output_is_soft(db, repo, owner, make_spec_doc, monkeypatch):
 def test_disabled_without_key(db, repo, owner, make_spec_doc, monkeypatch):
     from app.core.config import settings
     monkeypatch.setattr(settings, "ANTHROPIC_API_KEY", None)   # don't depend on the machine's env
-    monkeypatch.setattr(sp.ai_stage_resolver, "effective_creds_for_repository",
-                        lambda db, repository, stage: type("C", (), {"api_key": None, "model": None})())
+    no_key = type("C", (), {"api_key": None, "model": None})()
+    calls = _force_key(monkeypatch, creds=no_key)
+    # LLM calls must never happen when there is no key.
+    monkeypatch.setattr(sp, "call_llm", lambda *a, **k: (_ for _ in ()).throw(AssertionError("call_llm used")))
     out = spec_planner.propose_plan(db, make_spec_doc())
-    # The reason is actionable: it names the workspace, or says the spec has none (repo-less test spec).
+    # The planner really went through the resolver, asking for its own stage …
+    assert calls and calls[0][1] == "spec_planner"
+    # … and the reason is actionable: it names the workspace, or says the spec has none (repo-less test spec).
     assert out["enabled"] is False and ("isn't configured" in out["reason"] or "isn't linked to a workspace" in out["reason"])
 
 

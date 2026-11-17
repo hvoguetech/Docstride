@@ -34,6 +34,8 @@ TRIGGERABLE_EVENTS = [
     "comment_added", "review_requested", "signoff_requested",
     "document_revised", "document_locked", "document_unlocked",
     "release_shipped", "milestone_closed",
+    # rounds + hand-offs (docs/agent-loop-plan.md, step 2): filter e.g. {"to_role": "builder"}
+    "round_opened", "handoff_created", "handoff_claimed", "check_recorded", "artifact_ready",
 ]
 
 

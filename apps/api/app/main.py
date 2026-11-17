@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.exc import DataError, SQLAlchemyError
+from sqlalchemy.orm.exc import StaleDataError
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,15 @@ async def _data_error_handler(request: Request, exc: DataError):
 
 @app.exception_handler(SQLAlchemyError)
 async def _sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
+    # Two changes to the same thing at once: the loser gets a 409 it can retry, not a 500.
+    code = getattr(getattr(exc, "orig", None), "pgcode", None)
+    if code in ("55P03", "40P01", "40001") or isinstance(exc, StaleDataError):
+        # lock wait timed out / deadlock / serialization failure / the row changed or went under us
+        logger.warning("Concurrent change (%s) on %s %s", code or type(exc).__name__, request.method, request.url.path)
+        return JSONResponse(status_code=409, content={"detail": "Someone else is changing this right now — try again in a moment"})
+    if code == "23505":
+        logger.warning("Duplicate (unique violation) on %s %s: %s", request.method, request.url.path, exc.orig)
+        return JSONResponse(status_code=409, content={"detail": "That already exists — someone may have just added it. Refresh and try again."})
     logger.exception("Unhandled database error")
     return JSONResponse(status_code=500, content={"detail": "Database error"})
 
@@ -175,6 +185,13 @@ from .api.agent_journal import router as agent_journal_router
 from .api.issue_files import router as issue_files_router
 from .api.agent_changes import router as agent_changes_router
 from .api.issue_next import router as issue_next_router
+from .api.tracks import ws_tracks_router, repo_track_router, issue_phases_router
+from .api.checks import router as checks_router
+from .api.builds import router as builds_router
+from .api.feedback import router as feedback_router
+from .api.feedback_types import router as feedback_types_router
+from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
+_rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
 from .api.notes import router as notes_router
 from .api.gates import router as gates_router
@@ -247,6 +264,13 @@ app.include_router(agent_journal_router, prefix=f"{settings.API_V1_STR}/repos/{{
 app.include_router(issue_files_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-files"])
 app.include_router(agent_changes_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/agent-changes", tags=["agent-changes"])
 app.include_router(issue_next_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-next"])
+app.include_router(issue_phases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["tracks"])
+app.include_router(repo_track_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["tracks"])
+app.include_router(ws_tracks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tracks", tags=["tracks"])
+app.include_router(checks_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["checks"])
+app.include_router(builds_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["builds"])
+app.include_router(feedback_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["feedback"])
+app.include_router(feedback_types_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/feedback-types", tags=["feedback"])
 app.include_router(progress_sinks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/progress-sinks", tags=["progress-sinks"])
 app.include_router(reviews_router, prefix=f"{settings.API_V1_STR}/reviews", tags=["reviews"])
 app.include_router(members_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/members", tags=["members"])

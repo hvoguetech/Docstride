@@ -106,6 +106,52 @@ def test_no_key_sends_no_auth_header(api, monkeypatch):
     assert "authorization" not in req.headers
 
 
+# ── artifact upload address (local storage mode) ───────────────────────────────
+#
+# In local-storage mode the API's init response carries ``upload_url`` already starting with
+# ``/api/v1``. The client used to add ``/api/v1`` a second time, so every upload was a 404.
+
+
+def test_upload_uses_local_path_as_given_without_doubling_api_prefix(api, monkeypatch):
+    monkeypatch.setattr(server, "API_URL", "http://localhost:4000")
+    sent = "/api/v1/repos/alice/demo-project/assets/633a51a9/upload-local"
+
+    assert server._put_file(sent, False, b"hello world", "text/plain") is None
+
+    req = api.requests[0]
+    assert req.method == "PUT"
+    assert str(req.url) == f"http://localhost:4000{sent}"
+    assert "/api/v1/api/v1" not in str(req.url)
+    assert req.headers["x-api-key"] == "gpc_default"          # the local driver needs the agent's credential
+    assert req.content == b"hello world"
+
+
+def test_upload_adds_api_prefix_when_the_path_lacks_it(api, monkeypatch):
+    monkeypatch.setattr(server, "API_URL", "http://localhost:4000")
+
+    assert server._put_file("/repos/alice/demo-project/assets/1/upload-local", False, b"x", "text/plain") is None
+
+    assert str(api.requests[0].url) == "http://localhost:4000/api/v1/repos/alice/demo-project/assets/1/upload-local"
+
+
+def test_upload_presigned_link_is_used_as_given_with_no_credential(api):
+    link = "https://bucket.s3.amazonaws.com/key?X-Amz-Signature=abc"
+
+    assert server._put_file(link, True, b"x", "application/zip") is None
+
+    req = api.requests[0]
+    assert str(req.url) == link
+    assert "x-api-key" not in req.headers and "authorization" not in req.headers
+
+
+def test_upload_reports_a_failed_put(api):
+    api.respond(404, json={"detail": "Not Found"})
+
+    err = server._put_file("/api/v1/repos/a/b/assets/1/upload-local", False, b"x", "text/plain")
+
+    assert err is not None and "404" in err
+
+
 # ── path / method / query construction ──────────────────────────────────────────
 
 

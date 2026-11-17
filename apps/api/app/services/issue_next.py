@@ -14,6 +14,7 @@ the hand-off, the close gate) and served by ``GET /issues/{n}/next`` to the page
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -116,12 +117,36 @@ def people_with_access(db: Session, repository) -> list[dict]:
 # ── done gate ──────────────────────────────────────────────────────────────────────
 
 
-def done_gate(db: Session, issue: Issue) -> dict:
-    """What must be true before this issue can close, each with who resolves it."""
-    from ..models.document import AcceptanceCriterion, Document, DocumentRevision
-    from ..models.linked_pr import LinkedPullRequest
+def spec_drift(db: Session, issue: Issue) -> list[dict]:
+    """The linked specs whose live version moved on since the issue was pinned to them, one entry per
+    document: ``{document_id, title, from, to, live_id, changed_at}`` (``from``/``to`` are version numbers)."""
+    from ..models.document import Document, DocumentRevision
     from ..models.reference import issue_document_table
-    from . import agent_journal, gate_checker as gc, issue_files, revision_diff
+    from . import revision_diff
+    out: list[dict] = []
+    for row in db.execute(issue_document_table.select().where(issue_document_table.c.issue_id == issue.id)).fetchall():
+        doc = db.get(Document, row.document_id)
+        if doc is None or not row.linked_revision_id:
+            continue
+        live = revision_diff.live_revision(db, doc)
+        pinned = db.get(DocumentRevision, row.linked_revision_id)
+        if live is not None and pinned is not None and live.id != pinned.id:
+            out.append({"document_id": doc.id, "title": doc.title, "from": pinned.revision_number, "to": live.revision_number,
+                        "live_id": live.id, "changed_at": getattr(live, "created_at", None)})
+    out.sort(key=lambda d: d["title"])
+    return out
+
+
+def drift_text(drift: list[dict]) -> str:
+    """'Payments spec v3 to v4, Refund policy v1 to v2' — every changed document named."""
+    return ", ".join(f"{d['title']} v{d['from']} to v{d['to']}" for d in drift)
+
+
+def done_gate(db: Session, issue: Issue, drift: Optional[list[dict]] = None) -> dict:
+    """What must be true before this issue can close, each with who resolves it."""
+    from ..models.document import AcceptanceCriterion
+    from ..models.linked_pr import LinkedPullRequest
+    from . import agent_journal, checks, gate_checker as gc, issue_files
 
     items: list[dict] = []
     # acceptance criteria
@@ -133,12 +158,26 @@ def done_gate(db: Session, issue: Issue) -> dict:
         for ac in rows:
             st = ac.status.value if hasattr(ac.status, "value") else str(ac.status)
             acs.append({"id": str(ac.id), "ref": ac.ref, "description": ac.description, "status": st,
-                        "evidence": ac.evidence, "ok": st == "waived" or (st == "met" and bool((ac.evidence or "").strip()))})
+                        "evidence": ac.evidence, "ok": st == "waived" or (st == "met" and bool((ac.evidence or "").strip())),
+                        "check": checks.ac_check(db, ac)})
     if acs:
         met = sum(1 for a in acs if a["ok"])
-        items.append({"key": "acceptance_criteria", "label": f"Acceptance criteria met with evidence ({met}/{len(acs)})",
+        by_check = any(a["check"] for a in acs)
+        items.append({"key": "acceptance_criteria",
+                      "label": (f"Acceptance criteria verified by a check ({met}/{len(acs)})" if by_check
+                                else f"Acceptance criteria met with evidence ({met}/{len(acs)})"),
                       "ok": met == len(acs), "resolves": "agent",
-                      "detail": "The agent records evidence per criterion; only a person can waive one."})
+                      "detail": ("A passing check marks a criterion met, a failing one not met; only a person can waive one."
+                                 if by_check else "The agent records evidence per criterion; only a person can waive one.")})
+    # checks the round's phases produce (step 3)
+    round_checks = checks.gate_item(db, issue)
+    if round_checks:
+        items.append(round_checks)
+    # open blocker feedback (step 5)
+    from . import feedback
+    blockers = feedback.gate_item(db, issue)
+    if blockers:
+        items.append(blockers)
     # PR
     prs = db.query(LinkedPullRequest).filter(LinkedPullRequest.issue_id == issue.id).all()
     items.append({"key": "pr_linked", "label": "A pull request is linked", "ok": bool(prs), "resolves": "agent",
@@ -148,18 +187,10 @@ def done_gate(db: Session, issue: Issue) -> dict:
     items.append({"key": "questions", "label": "No open questions", "ok": not open_q,
                   "resolves": "person" if any(agent_journal.q_direction(q.meta) == "to_person" for q in open_q) else "agent",
                   "detail": f"{len(open_q)} still open" if open_q else "Nothing unanswered"})
-    # spec drift
-    drift = []
-    for row in db.execute(issue_document_table.select().where(issue_document_table.c.issue_id == issue.id)).fetchall():
-        doc = db.get(Document, row.document_id)
-        if doc is None or not row.linked_revision_id:
-            continue
-        live = revision_diff.live_revision(db, doc)
-        pinned = db.get(DocumentRevision, row.linked_revision_id)
-        if live is not None and pinned is not None and live.id != pinned.id:
-            drift.append(f"{doc.title} v{pinned.revision_number} → v{live.revision_number}")
-    items.append({"key": "spec_current", "label": "Built against the current spec", "ok": not drift, "resolves": "person",
-                  "detail": "; ".join(drift) if drift else "Spec unchanged since it was linked"})
+    # spec drift (the same moved specs drive the "The spec changed" line in Next up — step 5)
+    moved = spec_drift(db, issue) if drift is None else drift
+    items.append({"key": "spec_current", "label": "Built against the current spec", "ok": not moved, "resolves": "person",
+                  "detail": "; ".join(f"{d['title']} v{d['from']} → v{d['to']}" for d in moved) if moved else "Spec unchanged since it was linked"})
     # inputs
     stale = [s for s in issue_files.snapshots(db, issue) if s["stale"]]
     items.append({"key": "inputs_current", "label": "Outputs built from current inputs", "ok": not stale, "resolves": "agent",
@@ -191,8 +222,13 @@ def _spec_status(db: Session, issue: Issue) -> dict:
 
 
 def next_view(db: Session, issue: Issue, repository, me) -> dict:
-    from . import agent_journal, agent_team, issue_graph
+    from . import agent_journal, agent_team, issue_graph, rounds
+    from .phases import view as phases_view
     now = datetime.now(timezone.utc)
+    # The open round and its open hand-off (docs/agent-loop-plan.md, step 2): whose turn it is.
+    rnd = rounds.round_view(db, issue, repository, me)
+    in_round = rnd is not None and rnd["closed_at"] is None and not _closed(issue)
+    ho = rnd["handoff"] if in_round else None
     person = accountable_person(db, issue, repository)
     holder = issue.locked_by if issue.is_locked else None
     agents = agent_team.agent_assignees(issue)
@@ -207,7 +243,8 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
     plan = agent_journal.plan_view(db, issue)
     blocked_by = [b for b in issue_graph.get_blocked_by(db, issue.id) if b["status"] != "closed"]
     children = issue_graph.get_children(db, issue.id)
-    gate = done_gate(db, issue)
+    moved = spec_drift(db, issue)
+    gate = done_gate(db, issue, moved)
     last_update = _aware(datetime.fromisoformat(activity["updated_at"])) if activity and activity.get("updated_at") else None
     stuck = bool(holder is not None and is_agent_account(holder) and not _closed(issue)
                  and issue.status not in ("dev_done", "waiting", "blocked")
@@ -252,6 +289,16 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
     else:
         stage, stage_owner = "ready", None
 
+    # Inside a round the spec gate is behind us (claiming moved the spec to in progress): whose turn it is
+    # comes from the round's open hand-off.
+    if ho is not None and not lanes and stage in ("spec", "ready", "routed", "building", "handoff"):
+        if ho["status"] == "claimed":
+            stage, stage_owner = "building", holder
+        elif ho["to"]["kind"] == "person":
+            stage, stage_owner = "handoff", _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else person
+        else:
+            stage, stage_owner = "routed", _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else None
+
     # ── ledger: you first, then named people, then agents, then nobody ──
     ledger: list[dict] = []
 
@@ -264,7 +311,9 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         add(_owner("person", target, me), "answer", f"{q.author.username if q.author else 'The agent'} is waiting on {target.username if target else 'someone'}",
             q.body, [{"key": "answer", "question_id": str(q.id), "options": meta.get("options", []),
                       "allow_other": meta.get("allow_other", True)}])
-    if issue.status == "dev_done" and not _closed(issue):
+    if ho is not None and ho["status"] == "pending" and ho["to"]["kind"] == "person":
+        _round_person_line(db, add, issue, repository, me, person, rnd, ho, gate)
+    elif issue.status == "dev_done" and not _closed(issue):
         met = next((i for i in gate["items"] if i["key"] == "acceptance_criteria"), None)
         prs = next((i for i in gate["items"] if i["key"] == "pr_linked"), None)
         add(_owner("person", person, me), "review",
@@ -272,6 +321,8 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
             " · ".join(x for x in ((prs or {}).get("detail"), (met or {}).get("label")) if x),
             [{"key": "close", "label": "Review & close", "enabled": gate["can_close"]},
              {"key": "send_back", "label": "Send back"}])
+    if in_round and moved:
+        _spec_change_line(add, me, person, holder, rnd, moved)
     if issue.status == "blocked" and not _closed(issue):
         add(_owner("person", person, me), "blocked", "Blocked — the agent reported the spec is inadequate",
             "Fix the spec, then mark it unblocked so it can be picked up again",
@@ -281,7 +332,7 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
             "Nudge it, or release the claim so someone else can take over",
             [{"key": "nudge", "label": "Nudge"}, {"key": "release", "label": "Release claim"}],
             updated_at=activity.get("updated_at") if activity else _iso(issue.locked_at))
-    if stage == "spec":
+    if stage == "spec" and not in_round:
         add(_owner("person", person, me), "spec", "Agents can't claim this until the spec is approved and locked",
             "Not ready: " + ", ".join(spec["not_ready"]), [{"key": "open_spec", "documents": spec["linked"]}])
     if blocked_by and not _closed(issue):
@@ -297,14 +348,33 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         if activity and activity.get("percent") is not None:
             detail = f"{detail} · {activity['percent']}%"
         actions = [{"key": "ask_agent", "label": "Ask the agent"}] if is_agent_account(holder) else []
+        title = f"{holder.username} is building"
+        if ho is not None and ho["status"] == "claimed":
+            title = f"{holder.username} is on {ho['phase_label']}"
+            detail = " · ".join(x for x in (_round_detail(rnd, ho), detail) if x)
+            if not is_agent_account(holder) and me is not None and me.id == holder.id:
+                actions.append({"key": "hand_on", "label": _hand_on_label(rnd, ho)})
         if me is not None and (me.id == holder.id or me.id == repository.owner_id or (person is not None and me.id == person.id)):
             actions.append({"key": "release", "label": "Release claim"})
-        add(_owner("agent", holder, me), "building", f"{holder.username} is building", detail or "No progress posted yet", actions,
+        add(_owner("agent", holder, me), "building", title, detail or "No progress posted yet", actions,
             updated_at=activity.get("updated_at") if activity else None, percent=activity.get("percent") if activity else None)
-    if stage == "routed" and not lanes:
+    if ho is not None and ho["status"] == "pending" and ho["to"]["kind"] != "person" and not lanes:
+        phase_txt = f"{ho['phase_label']}"
+        if ho["to"]["kind"] == "agent_role":
+            add(_owner("nobody"), "handoff_waiting", f"Waiting for {ho['to']['text']}",
+                " · ".join(x for x in (_round_detail(rnd, ho),
+                                        f"any agent with the {(ho['to']['role'] or 'agent').replace('_', ' ')} role can take it") if x),
+                [{"key": "route", "label": "Hand to an agent…"}, {"key": "pick_up", "label": "Pick up"}],
+                updated_at=ho["created_at"])
+        else:
+            target = _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else None
+            add(_owner("agent", target, me), "handoff_routed",
+                f"Handed to {ho['to']['text']} — waiting for it to pick up {phase_txt}", _round_detail(rnd, ho),
+                [{"key": "route", "label": "Route elsewhere"}], updated_at=ho["created_at"])
+    if stage == "routed" and not lanes and not in_round:
         add(_owner("agent", agent, me), "routed", f"Routed to {agent.username} — waiting for it to claim",
             "It will see this first in its ready work", [{"key": "route", "label": "Route elsewhere"}])
-    if stage == "ready" and not lanes:
+    if stage == "ready" and not lanes and not in_round:
         add(_owner("nobody"), "ready", "Nobody has picked this up",
             "Pick it up yourself, route it to an agent, or leave it in the queue",
             [{"key": "pick_up", "label": "Pick up"}, {"key": "route", "label": "Route to agent"}])
@@ -343,6 +413,11 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         "issue_number": issue.number,
         "stage": {"key": stage, "label": STAGE_LABEL[stage], "owner": _owner("nobody", stage_owner, me),
                   "steps": [{"key": k, "label": STAGE_LABEL[k], "state": _step_state(k, stage)} for k in STAGES]},
+        # The issue's track and phases (step 1) and its rounds (step 2): the open round with each phase's
+        # state and who has it, the open hand-off, and earlier rounds. ``stage`` stays for clients that read it.
+        "phases": phases_view(db, issue, repository),
+        "round": rnd,
+        "rounds": rounds.history(db, issue, exclude=rnd["id"] if rnd else None),
         "ledger": ledger,
         "done": gate,
         "people": {
@@ -370,6 +445,112 @@ def _step_state(key: str, current: str) -> str:
     if current == "waiting" and key == "building":
         return "done"
     return "done" if order(key) < order(current) else "pending"
+
+
+def _about_text(about: Optional[dict]) -> Optional[str]:
+    about = about or {}
+    parts = []
+    if about.get("commit"):
+        parts.append(f"about {str(about['commit'])[:7]}")
+    if about.get("pr"):
+        parts.append(f"PR #{about['pr']}")
+    if about.get("artifact_id"):
+        parts.append(f"with {about['artifact_text']}" if about.get("artifact_text") else "with an artifact")
+    return ", ".join(parts) or None
+
+
+def _round_detail(rnd: dict, ho: dict) -> str:
+    """'Round 2 · Build APK · handed off by coder-agent · about a1b2c3 · started the build-android command'."""
+    parts = [f"Round {rnd['number']}", ho["phase_label"]]
+    first = bool(rnd["steps"]) and ho["phase"] == rnd["steps"][0]["key"]
+    if ho.get("from") and first and rnd.get("trigger") == "check_failed":
+        parts.append(f"started by {ho['from']['username']} after a failed check" if ho["from"].get("type") == "human"
+                     else f"after a failed check by {ho['from']['username']}")
+    elif ho.get("from") and first and rnd.get("trigger") == "spec_change":
+        parts.append(f"started by {ho['from']['username']} after the spec changed" if ho["from"].get("type") == "human"
+                     else "after the spec changed")
+    elif ho.get("from") and first and rnd.get("trigger") in ("send_back", "feedback"):
+        parts.append(f"sent back by {ho['from']['username']}")
+    elif ho.get("from"):
+        parts.append(f"handed off by {ho['from']['username']}")
+    if _about_text(ho.get("about")):
+        parts.append(_about_text(ho.get("about")))
+    auto = ho.get("auto") or {}
+    if auto.get("invocation_id"):
+        parts.append(f"started the {auto['command']} command")
+    said = {(rnd.get("goal") or "").strip().lower(), ((ho.get("about") or {}).get("artifact_text") or "").strip().lower()}
+    if ho.get("note") and ho["note"].strip().lower() not in said:
+        parts.append(f"“{ho['note'][:120]}”")
+    return " · ".join(parts)
+
+
+def _hand_on_label(rnd: dict, ho: dict) -> str:
+    keys = [s["key"] for s in rnd["steps"]]
+    i = keys.index(ho["phase"]) if ho["phase"] in keys else -1
+    nxt = rnd["steps"][i + 1]["label"] if 0 <= i < len(keys) - 1 else None
+    return f"Done — hand to {nxt}" if nxt else "Done"
+
+
+def _round_person_line(db: Session, add, issue: Issue, repository, me, person, rnd: dict, ho: dict, gate: dict) -> None:
+    """The open hand-off is a person's: the round's review (accept & close / send back), or a person's phase
+    in the middle of the round (done — hand on)."""
+    target = _agent_user(db, {"username": ho["to"]["username"]}) if ho["to"]["username"] else person
+    who = "you" if (me is not None and target is not None and target.id == me.id) else (target.username if target else "the accountable person")
+    if ho.get("check_in"):
+        _check_in_line(db, add, repository, me, target, rnd, ho)
+        return
+    by = ho["from"]["username"] if ho.get("from") else None
+    keys = [s["key"] for s in rnd["steps"]]
+    last = ho["phase"] == keys[-1] if keys else True
+    if last:
+        met = next((i for i in gate["items"] if i["key"] == "acceptance_criteria"), None)
+        prs = next((i for i in gate["items"] if i["key"] == "pr_linked"), None)
+        title = (f"{by} handed round {rnd['number']} to {who} — review it" if by
+                 else f"Round {rnd['number']} is handed to {who} — review it")
+        add(_owner("person", target, me), "review", title,
+            " · ".join(x for x in (_about_text(ho.get("about")), (prs or {}).get("detail"), (met or {}).get("label"),
+                                   f"“{ho['note'][:120]}”" if ho.get("note") else None) if x),
+            [{"key": "close", "label": "Accept & close", "enabled": gate["can_close"]},
+             {"key": "send_back", "label": "Send back"}], updated_at=ho["created_at"])
+    else:
+        add(_owner("person", target, me), "handoff_person",
+            f"{by} handed {ho['phase_label']} to {who}" if by else f"{ho['phase_label']} is handed to {who}",
+            _round_detail(rnd, ho),
+            [{"key": "hand_on", "label": _hand_on_label(rnd, ho)}, {"key": "send_back", "label": "Send back"}],
+            updated_at=ho["created_at"])
+
+
+def _check_in_line(db: Session, add, repository, me, target, rnd: dict, ho: dict) -> None:
+    """Past the workspace's round limit a failed check waits for the accountable person (step 3)."""
+    import uuid as _uuid
+    from ..models.check import Check
+    from . import checks, rounds
+    c = db.get(Check, _uuid.UUID(ho["check_id"])) if ho.get("check_id") else None
+    n = rnd["number"]
+    label = checks.kind_label(c.kind).capitalize() if c is not None else "A check"
+    again = " again" if n > 1 else ""
+    on = checks.target_text(db, c.target) if c is not None else ""
+    by = c.run_by.username if c is not None and c.run_by is not None else None
+    detail = " · ".join(x for x in (
+        (f"{by}" + (f" on {on}" if on else "") + (f": “{c.summary[:160]}”" if c is not None and c.summary else "")) if by else None,
+        f"after {rounds.check_in_after(db, repository)} rounds this workspace asks a person before the next one") if x)
+    add(_owner("person", target, me), "check_in", f"{label} failed{again} in round {n} — start round {n + 1}?", detail,
+        [{"key": "continue_round", "label": f"Start round {n + 1}"}, {"key": "send_back", "label": "Send back with a note…"}],
+        updated_at=ho["created_at"])
+
+
+def _spec_change_line(add, me, person, holder, rnd: dict, moved: list[dict]) -> None:
+    """A linked spec moved on while a round is open (step 5): the accountable person decides — start the next
+    round against the new version, or keep going on it. Agents see the line (``get_issue_next``) and wait."""
+    n = rnd["number"]
+    working = f"{holder.username} is on it right now — a new round hands them the new goal. " if (
+        holder is not None and is_agent_account(holder) and (rnd.get("handoff") or {}).get("status") == "claimed") else ""
+    stamps = [d["changed_at"] for d in moved if d.get("changed_at")]
+    add(_owner("person", person, me), "spec_change", f"The spec changed ({drift_text(moved)}): start round {n + 1}?",
+        f"{working}Round {n} was built against the old version. Start round {n + 1} to rework it against the new one "
+        f"(round {n} closes as replaced), or keep going on the new version as it is.",
+        [{"key": "start_round", "label": f"Start round {n + 1}"}, {"key": "keep_going", "label": "Keep going"}],
+        updated_at=_iso(max(stamps)) if stamps else None)
 
 
 def _days(exp, now) -> Optional[int]:
@@ -423,6 +604,8 @@ def route(db: Session, issue: Issue, repository, user, agent_username: Optional[
             raise HTTPException(status_code=422, detail=f"{target.username} isn't an agent of this workspace")
     before = [a.username for a in agent_team_agents(issue)]
     issue.assignees = people + ([target] if target else [])
+    from . import rounds
+    rounds.retarget(db, issue, target)
     activity_log.record_event(db, "routed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=", ".join(before) or "(none)", new_value=target.username if target else "(none)",
                               comment=f"Routed to {target.username}" if target else "Un-routed")
@@ -465,20 +648,41 @@ def nudge(db: Session, repository, issue: Issue, user) -> dict:
     from . import agent_journal
     holder = issue.locked_by if issue.is_locked else None
     if holder is None or not is_agent_account(holder):
-        raise HTTPException(status_code=409, detail="No agent holds this issue")
+        raise HTTPException(status_code=409, detail="No agent is working on this right now.")
     return agent_journal.ask_questions(db, repository, issue, user, questions=[
         "Status check: where are you on this, and is anything in the way?"], to="agent", options=[], allow_other=True)
 
 
-def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
+def _where_it_is(db: Session, issue: Issue, repository) -> str:
+    """Who has the issue now, for the message a second person gets when someone else already moved it on
+    ("It is with coder-agent now."). Read after taking the issue lock, so it is the state the winner left."""
+    from . import rounds
+    if _closed(issue):
+        return "It is closed."
+    h = rounds.open_handoff(db, rounds.current_round(db, issue))
+    if h is not None:
+        who = h.claimed_by.username if h.claimed_by is not None else rounds.target_text(db, h, issue, repository)
+        return f"It is with {who} now."
+    if issue.is_locked and issue.locked_by is not None:
+        return f"It is with {issue.locked_by.username} now."
+    return "Someone already moved it on."
+
+
+def send_back(db: Session, repository, issue: Issue, user, reason: str, *, item=None, trigger: str = "send_back") -> dict:
     """Return a hand-off to the agent with a reason: status back to in_progress, the reason asked as a
-    question the agent must answer before handing off again."""
+    question the agent must answer before handing off again.
+
+    The Send back button files the reason as a blocker note. When a person's note of a type that sends back
+    does this (``feedback.maybe_send_back``), that note is passed as ``item`` — it is the reason, so no second
+    note is filed — and the next round's trigger is "feedback"."""
     from fastapi import HTTPException
     from ..core.actors import require_human
     from . import activity_log, agent_journal
     require_human(user, "Only a person can send work back")
-    if issue.status != "dev_done":
-        raise HTTPException(status_code=409, detail="This issue isn't handed off")
+    from . import rounds as _rounds
+    _h = _rounds.open_handoff(db, _rounds.current_round(db, issue))
+    if issue.status != "dev_done" and not (_h is not None and _h.status == "pending" and _h.to_kind == "person"):
+        raise HTTPException(status_code=409, detail=f"This issue isn't waiting for review any more. {_where_it_is(db, issue, repository)}")
     reason = (reason or "").strip()
     if not reason:
         raise HTTPException(status_code=422, detail="Say what needs to change")
@@ -486,9 +690,25 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str) -> dict:
     issue.status = "in_progress"
     activity_log.record_event(db, "status_changed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=old, new_value="in_progress", comment=f"Sent back: {reason}")
+    # Rounds (step 2): this round closes as sent back; the next opens with the reason as its goal and its
+    # first phase back with whoever did it.
+    from . import rounds
+    # Feedback (step 5): the reason is a blocker on the round being sent back — addressed in the next.
+    from . import feedback
+    if item is None:
+        item = feedback.add(db, issue, user, body=reason, severity="blocker", allow_hidden=True)
+    rounds.on_send_back(db, issue, repository, user, reason, trigger=trigger)
     db.commit()
-    return agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
-                                       to="agent", options=[], allow_other=True)
+    out = agent_journal.ask_questions(db, repository, issue, user, questions=[f"Sent back for changes: {reason}"],
+                                      to="agent", options=[], allow_other=True)
+    try:   # the question is the same remark — addressing it (mark_feedback_addressed) addresses the item
+        from ..models.feedback import FeedbackItem
+        item = db.get(FeedbackItem, item.id)
+        item.comment_id = uuid.UUID(out["question"]["id"])
+        db.commit()
+    except Exception:  # pragma: no cover - the link is a convenience
+        db.rollback()
+    return out
 
 
 def unblock(db: Session, issue: Issue, user) -> None:
@@ -497,8 +717,46 @@ def unblock(db: Session, issue: Issue, user) -> None:
     from . import activity_log
     require_human(user, "Only a person can unblock")
     if issue.status != "blocked":
-        raise HTTPException(status_code=409, detail="This issue isn't blocked")
+        raise HTTPException(status_code=409, detail="Someone already unblocked this issue.")
     issue.status = "open"
     activity_log.record_event(db, "status_changed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value="blocked", new_value="open", comment="Unblocked")
     db.commit()
+
+
+def spec_change(db: Session, repository, issue: Issue, user, action: str) -> dict:
+    """A person decides what a changed spec means for the open round (step 5): ``start_round`` closes it as
+    replaced and opens the next against the new version, ``keep_going`` just moves the pin to the new version.
+    Either way the issue is re-pinned, so "Built against the current spec" turns green. Runs under the issue
+    lock; the second of two simultaneous clicks finds nothing left to decide (409)."""
+    from fastapi import HTTPException
+    from sqlalchemy import and_
+    from ..core.actors import require_human
+    from ..models.reference import issue_document_table
+    from . import activity_log, rounds
+    require_human(user, "Only a person can decide what a spec change means")
+    if action not in ("start_round", "keep_going"):
+        raise HTTPException(status_code=422, detail="Choose start_round or keep_going")
+    rnd = rounds.current_round(db, issue)
+    moved = spec_drift(db, issue) if (rnd is not None and not _closed(issue)) else []
+    if not moved:
+        raise HTTPException(status_code=409, detail="Someone already handled this spec change")
+    old_status = issue.status
+    named = drift_text(moved)
+    for d in moved:   # move the pin to the version the spec is at now
+        db.execute(issue_document_table.update().where(and_(issue_document_table.c.issue_id == issue.id,
+                                                            issue_document_table.c.document_id == d["document_id"]))
+                   .values(linked_revision_id=d["live_id"]))
+        activity_log.record_event(db, "doc_version_changed", issue=issue, repository_id=repository.id,
+                                  actor=user.username, actor_id=user.id, old_value=f"v{d['from']}",
+                                  new_value=f"v{d['to']}", comment=d["title"])
+    if action == "keep_going":
+        now_at = ", ".join(f"{d['title']} v{d['to']}" for d in moved)
+        activity_log.record_event(db, "spec_change_decided", issue=issue, repository_id=repository.id,
+                                  actor=user.username, actor_id=user.id,
+                                  comment=f"Kept going on {now_at} without a new round")
+        db.commit()
+        return {"action": action, "round": rnd.number, "old_status": old_status}
+    new = rounds.on_spec_change(db, issue, repository, user, f"The spec changed: {named}")
+    db.commit()
+    return {"action": action, "round": new.number, "old_status": old_status}

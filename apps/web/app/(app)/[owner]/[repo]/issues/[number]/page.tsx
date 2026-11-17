@@ -24,8 +24,11 @@ import { IssueFilesSection } from './issue-files-section';
 import { WorkCard, AddressedMark, type AgentActivity, type AgentLane, type JournalComment } from './agent-journal';
 import { TeamCard } from './team-card';
 import { DonePanel } from './done-panel';
+import { FeedbackCard } from './feedback-card';
 import { SplitDialog } from './split-dialog';
-import { FlowCard, WhoSection, SpecReadiness, useIssueNext, handoffTargets } from './issue-flow';
+import { FlowCard, WhoSection, SpecReadiness, TrackChip, useIssueNext, handoffTargets } from './issue-flow';
+import { CustomizePhasesDialog } from './customize-phases-dialog';
+import { trackName, type TrackRef } from '@/lib/phases';
 import { WhatsChangedBanner } from './whats-changed-banner';
 import { SideAction, SideHeading, SideSection } from './side-section';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
@@ -545,6 +548,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
+        track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', artifact_recorded: 'recorded a build', feedback_added: 'gave feedback', feedback_addressed: 'addressed feedback', feedback_updated: 'updated feedback', phases_changed: 'changed the phases', spec_change_decided: 'handled a spec change',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
         const base = LABELS[e.event_type] || String(e.event_type).replace(/_/g, ' ');
@@ -626,8 +630,30 @@ export default function IssuePage() {
       })
       .catch(() => {});
   };
-  // After a flow action (pick up, route, hand to, split, close…): refresh the flow and the work.
-  const onFlowChanged = () => { refreshJournal(); void reloadFlow(); };
+  // After a flow action (pick up, route, hand to, split, close…): refresh the flow and the work — and the linked
+  // documents, since starting a round after a spec change (or keeping going) moves the pin to the new version.
+  const onFlowChanged = () => { refreshJournal(); void reloadFlow(); void refetchLinkedDocs().catch(() => {}); };
+  // Tracks and phases (docs/agent-loop-plan.md, step 1): the tracks this issue can move to and whether it
+  // picked one itself (null = it follows the project's default).
+  const [customizeOpen, setCustomizeOpen] = useState(false);
+  const customizeOpener = useRef<HTMLElement | null>(null);
+  const [trackInfo, setTrackInfo] = useState<{ tracks: TrackRef[]; issue_track_id: string | null } | null>(null);
+  const flowTrackKey = `${flow?.phases?.track?.id ?? ''}:${flow?.phases?.source ?? ''}`;
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch<{ tracks: TrackRef[]; issue_track_id: string | null }>(`/repos/${owner}/${repo}/issues/${issueNumber}/phases`)
+      .then((d) => { if (!cancelled) setTrackInfo({ tracks: d.tracks ?? [], issue_track_id: d.issue_track_id ?? null }); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [owner, repo, issueNumber, flowTrackKey]);
+  const setIssueTrack = async (trackId: string | null) => {
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/track`, { method: 'PUT', body: JSON.stringify({ track_id: trackId }) });
+      onFlowChanged();
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not change the track');
+    }
+  };
   // Closing / reopening moves the stage — keep the flow in step.
   const lastIssueState = useRef(issueState);
   useEffect(() => {
@@ -1149,6 +1175,17 @@ export default function IssuePage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
       {topBar}
+      {flow?.phases && (
+        <CustomizePhasesDialog owner={owner} repo={repo} issueNumber={issueNumber} phases={flow.phases}
+          open={customizeOpen} onOpenChange={setCustomizeOpen} onSaved={onFlowChanged}
+          onCloseAutoFocus={(e) => {
+            // Give focus back to the button that opened the dialog (Radix doesn't manage it here).
+            const el = customizeOpener.current;
+            customizeOpener.current = null;
+            if (el?.isConnected) { e.preventDefault(); el.focus(); }
+          }}
+          people={flow.people.people.map((p) => p.username)} agents={flow.people.routable_agents.map((a) => a.username)} />
+      )}
       <SplitDialog owner={owner} repo={repo} issueNumber={issueNumber} hideTrigger open={splitOpen} onOpenChange={setSplitOpen}
         targets={flow ? handoffTargets(flow) : { people: [], agents: [] }} onCreated={onFlowChanged}
         onCloseAutoFocus={(e) => {
@@ -1192,6 +1229,7 @@ export default function IssuePage() {
               <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                 {statusPill}
                 <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
+                {flow?.phases?.track && <TrackChip label={flow.phases.track.label} parent={flow.phases.track.parent?.label} />}
                 <span>
                   <strong className="font-semibold text-foreground">{issue.author.username}</strong>
                   {issue.authorIsAgent && <Bot role="img" aria-label="(agent)" className="ml-0.5 inline h-3.5 w-3.5 align-[-2px] text-indigo-600 dark:text-indigo-400" />}
@@ -1241,7 +1279,8 @@ export default function IssuePage() {
                 with "Split into subtasks" beside the ledger's actions. */}
             {flow && (
               <FlowCard owner={owner} repo={repo} next={flow} onChanged={onFlowChanged}
-                onSplit={issueState === 'open' ? () => setSplitOpen(true) : undefined} />
+                onSplit={issueState === 'open' ? () => setSplitOpen(true) : undefined}
+                onCustomize={() => { customizeOpener.current = document.activeElement as HTMLElement | null; setCustomizeOpen(true); }} />
             )}
 
             {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
@@ -1311,6 +1350,9 @@ export default function IssuePage() {
             {/* Definition of done — what must hold before this can close (open issues only). */}
             {flow && issueState === 'open' && <DonePanel done={flow.done} stage={flow.stage.key} />}
 
+            {/* Feedback items — each remark with severity, what it's about and where it stands (step 5). */}
+            <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={onFlowChanged} closed={issueState !== 'open'} />
+
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (
               <TeamCard key={`team-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
@@ -1321,7 +1363,7 @@ export default function IssuePage() {
                 On a parent coordinated through subtasks it shrinks to one line until used. */}
             <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
               activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
-              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} />
+              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} round={flow?.round} rounds={flow?.rounds} />
 
             {/* Issue files with versions, and what each PR / hand-off was built from. */}
             <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />
@@ -1527,6 +1569,28 @@ export default function IssuePage() {
             <div>
               <SideHeading>Properties</SideHeading>
               <div className="mt-1 space-y-0.5">
+                {flow?.phases && trackInfo && trackInfo.tracks.length > 0 && propRow('Track', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Track')}
+                      {flow.phases.track ? <TrackChip label={flow.phases.track.label} parent={flow.phases.track.parent?.label} /> : <span className="text-muted-foreground">None</span>}
+                      {!trackInfo.issue_track_id && <span className="text-[12px] text-muted-foreground">project default</span>}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem className="cursor-pointer" role="menuitemradio" aria-checked={!trackInfo.issue_track_id} onClick={() => setIssueTrack(null)}>
+                        <span className="flex-1">Follow the project default</span>
+                        {!trackInfo.issue_track_id && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      {trackInfo.tracks.map((t) => (
+                        <DropdownMenuItem key={t.id} className="cursor-pointer" role="menuitemradio" aria-checked={trackInfo.issue_track_id === t.id} onClick={() => setIssueTrack(t.id)}>
+                          <span className="flex-1">{trackName(t)}</span>
+                          {trackInfo.issue_track_id === t.id && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
                 {propRow('Status', (
                   <DropdownMenu>
                     <DropdownMenuTrigger className={propValue}>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { API_URL, getToken } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Paperclip, X, Loader2, FileText, Link2, Library } from 'lucide-react';
@@ -11,6 +11,7 @@ export interface UploadedAttachment {
   filename: string;
   is_image: boolean;
   url?: string;
+  size?: number;
   /** file (uploaded / copied bytes) | document (version-pinned doc) | link (external URL). */
   kind?: 'file' | 'document' | 'link';
   title?: string | null;
@@ -29,6 +30,10 @@ export function attachmentLabel(a: UploadedAttachment): string {
  * attachments endpoint (multipart — not via apiFetch, which forces JSON) and reports
  * the resulting attachment ids up via onChange. The caller submits those ids with the
  * comment/body. No clipboard-paste (per scope).
+ *
+ * ``filesOnly`` hides "From Atlas" (documents and links) — for a place that takes plain files, like a feedback
+ * note; ``maxFiles`` caps how many can be attached; ``onUploadingChange`` lets the form hold its submit button
+ * while an upload is still on its way.
  */
 export function AttachmentUploader({
   owner,
@@ -36,6 +41,9 @@ export function AttachmentUploader({
   value,
   onChange,
   issueNumber,
+  maxFiles,
+  filesOnly,
+  onUploadingChange,
 }: {
   owner: string;
   repo: string;
@@ -43,19 +51,35 @@ export function AttachmentUploader({
   issueNumber?: number;
   value: UploadedAttachment[];
   onChange: (attachments: UploadedAttachment[]) => void;
+  /** At most this many attachments (the button and drop target stop taking files once it is reached). */
+  maxFiles?: number;
+  /** Plain files only: no "From Atlas" (documents, links, files already in Atlas). */
+  filesOnly?: boolean;
+  onUploadingChange?: (uploading: boolean) => void;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const full = maxFiles != null && value.length >= maxFiles;
+  useEffect(() => { onUploadingChange?.(uploading); }, [uploading, onUploadingChange]);
 
   async function uploadFiles(files: FileList | File[]) {
     setError(null);
+    const room = maxFiles == null ? Infinity : Math.max(0, maxFiles - value.length);
+    const chosen = Array.from(files).slice(0, room);
+    if (chosen.length < Array.from(files).length) {
+      setError(room === 0 ? `You can attach up to ${maxFiles} files` : `You can attach up to ${maxFiles} files — the rest were left out`);
+    }
+    if (chosen.length === 0) {
+      if (inputRef.current) inputRef.current.value = '';
+      return;
+    }
     setUploading(true);
     const token = getToken();
     const done: UploadedAttachment[] = [];
     try {
-      for (const file of Array.from(files)) {
+      for (const file of chosen) {
         const fd = new FormData();
         fd.append('file', file);
         const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/attachments`, {
@@ -65,10 +89,12 @@ export function AttachmentUploader({
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
-        done.push({ id: data.id, filename: data.filename, is_image: data.is_image, url: data.url, kind: 'file' });
+        done.push({ id: data.id, filename: data.filename, is_image: data.is_image, url: data.url, size: data.size, kind: 'file' });
       }
       onChange([...value, ...done]);
     } catch (e: any) {
+      // Files that did go up before one failed are kept, so the person only retries the one that didn't.
+      if (done.length) onChange([...value, ...done]);
       setError(e?.message || 'Upload failed');
     } finally {
       setUploading(false);
@@ -97,7 +123,7 @@ export function AttachmentUploader({
           type="button"
           variant="outline"
           size="sm"
-          disabled={uploading}
+          disabled={uploading || full}
           onClick={() => inputRef.current?.click()}
         >
           {uploading ? (
@@ -107,11 +133,15 @@ export function AttachmentUploader({
           )}
           Attach files
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
-          <Library className="mr-1.5 h-4 w-4" />
-          From Atlas
-        </Button>
-        <span className="text-xs text-muted-foreground">or drag &amp; drop</span>
+        {!filesOnly && (
+          <Button type="button" variant="outline" size="sm" onClick={() => setPickerOpen(true)}>
+            <Library className="mr-1.5 h-4 w-4" />
+            From Atlas
+          </Button>
+        )}
+        <span className="text-xs text-muted-foreground">
+          {full ? `${maxFiles} of ${maxFiles} files attached` : maxFiles != null ? `or drag & drop · up to ${maxFiles} files` : 'or drag & drop'}
+        </span>
       </div>
       {error && <p className="text-xs text-red-600">{error}</p>}
       {value.length > 0 && (
@@ -135,14 +165,16 @@ export function AttachmentUploader({
           ))}
         </div>
       )}
-      <AttachFromAtlasDialog
-        owner={owner}
-        repo={repo}
-        issueNumber={issueNumber}
-        open={pickerOpen}
-        onOpenChange={setPickerOpen}
-        onAttach={(att) => onChange([...value, att])}
-      />
+      {!filesOnly && (
+        <AttachFromAtlasDialog
+          owner={owner}
+          repo={repo}
+          issueNumber={issueNumber}
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          onAttach={(att) => onChange([...value, att])}
+        />
+      )}
     </div>
   );
 }
