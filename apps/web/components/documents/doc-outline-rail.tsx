@@ -13,7 +13,7 @@
  * headings. Clicking a dash scrolls its section into view.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cn } from '@/lib/utils';
 
 export interface OutlineItem {
@@ -62,12 +62,16 @@ function elementFor(container: HTMLElement | null, id: string): HTMLElement | nu
     ?? container.querySelector<HTMLElement>(`#${CSS.escape(id)}`);
 }
 
+const GAP = 14, MIN_GAP = 0;   // each dash keeps its own 10px row, so they stay apart even at 0
+
 export function DocOutlineRail({
-  containerRef, items, className,
+  containerRef, items, className, maxHeight,
 }: {
   containerRef: React.RefObject<HTMLElement>;
   items: OutlineItem[];
   className?: string;
+  /** Room the rail has. When it holds too many sections for that, the gaps between dashes shrink. */
+  maxHeight?: number;
 }) {
   const [activeId, setActiveId] = useState<string | null>(items[0]?.id ?? null);
 
@@ -103,12 +107,23 @@ export function DocOutlineRail({
     };
   }, [containerRef, items]);
 
+  // Gap between dashes: 14px normally, tighter when the sections wouldn't otherwise fit.
+  const navRef = useRef<HTMLElement>(null);
+  const [gap, setGap] = useState(GAP);
+  useLayoutEffect(() => {
+    const first = navRef.current?.firstElementChild as HTMLElement | null;
+    if (!first || maxHeight == null || items.length < 2) { setGap(GAP); return; }
+    const itemH = first.offsetHeight;
+    const fit = (maxHeight - items.length * itemH) / (items.length - 1);
+    setGap(Math.max(MIN_GAP, Math.min(GAP, Math.floor(fit))));
+  }, [maxHeight, items.length]);
+
   if (items.length === 0) return null;
 
   const jump = (id: string) => elementFor(containerRef.current, id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   return (
-    <nav aria-label="Document sections" className={cn('flex flex-col items-start gap-3.5', className)}>
+    <nav ref={navRef} aria-label="Document sections" style={{ gap }} className={cn('flex flex-col items-start', className)}>
       {items.map((it) => {
         const active = it.id === activeId;
         const isCite = it.kind === 'citations';
@@ -141,5 +156,38 @@ export function DocOutlineRail({
         );
       })}
     </nav>
+  );
+}
+
+/**
+ * The rail placed beside a scrolling document: it stays in view while the document scrolls, centred in
+ * the part of the scroll area you can see. It is sized to that visible part (measured, not guessed), so
+ * when the area gets short — a smaller window, or the browser's developer tools opened at the bottom —
+ * the rail stays inside it instead of sliding up past the top and being cut off; with many sections the
+ * gaps tighten so every dash still shows.
+ */
+export function OutlineRailDock({ containerRef, items }: { containerRef: React.RefObject<HTMLElement>; items: OutlineItem[] }) {
+  const [box, setBox] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const cs = getComputedStyle(el);
+      const padTop = parseFloat(cs.paddingTop) || 0;
+      const padBottom = parseFloat(cs.paddingBottom) || 0;
+      const height = Math.max(0, el.clientHeight - padTop - padBottom);
+      setBox((b) => (b && b.top === padTop && b.height === height ? b : { top: padTop, height }));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [containerRef]);
+  return (
+    <div className="sticky flex items-center" data-outline-dock=""
+      style={box ? { top: box.top, height: box.height } : { top: 0 }}>
+      <DocOutlineRail containerRef={containerRef} items={items} maxHeight={box ? box.height - 8 : undefined} />
+    </div>
   );
 }

@@ -142,6 +142,7 @@ export function ERDiagram({
     labelBgPadding: [4, 2] as [number, number],
     markerEnd: { type: MarkerType.ArrowClosed },
     type: 'smoothstep',
+    zIndex: 1,   // above the boxes, so a label is never hidden behind one (e.g. boxes placed by hand)
   })), [schema]);
 
   const onNodesChange = useCallback((changes: NodeChange<Node<EntityData>>[]) => {

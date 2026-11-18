@@ -15,7 +15,7 @@ from sqlalchemy import func, or_
 
 from ..core.database import get_db
 from ..core.access import accessible_repo_ids, ensure_repo_access
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.workspace import Workspace
 from ..models.repository import Repository
@@ -3049,9 +3049,10 @@ async def request_workspace_review(
 @router.post("/documents/{doc_id}/comments")
 async def add_workspace_document_comment(
     slug: str, doc_id: str, data: DocumentCommentCreate,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Add a comment on a workspace spec (optionally tied to a review, section, or line span)."""
+    """Add a comment on a workspace spec (optionally tied to a review, section, or line span). Agents
+    call this with their API key (ros MCP ``add_document_comment``)."""
     workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
     if data.parent_comment_id is not None:
         parent = db.query(DocumentComment).filter(
@@ -3157,15 +3158,19 @@ async def download_workspace_document_attachment(
 
 @router.get("/documents/{doc_id}/comments")
 async def list_workspace_document_comments(
-    slug: str, doc_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    slug: str, doc_id: str, open_only: bool = False,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List all comments on a workspace spec, with per-comment emoji reactions."""
-    from .documents import _reactions_map
+    """List all comments on a workspace spec, with per-comment emoji reactions. ``open_only=true``
+    keeps only the threads that block approval (services/comment_threads) plus their replies."""
+    from .documents import _in_open_threads, _reactions_map
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
     comments = db.query(DocumentComment).filter(
         DocumentComment.document_id == document.id,
     ).order_by(DocumentComment.created_at).all()
+    if open_only:
+        from ..services.comment_threads import open_thread_ids
+        comments = _in_open_threads(comments, open_thread_ids(db, document))
     reactions = _reactions_map(db, [c.id for c in comments], current_user.id)
     from ..services import attachments as attachments_service
     files = attachments_service.workspace_serialized_by_comment(db, [c.id for c in comments], slug, document.id)
@@ -3278,24 +3283,19 @@ async def delete_workspace_document_comment(
 
 @router.patch("/documents/{doc_id}/comments/{comment_id}/resolve")
 async def resolve_workspace_comment(
-    slug: str, doc_id: str, comment_id: str,
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+    slug: str, doc_id: str, comment_id: str, resolved: Optional[bool] = None,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Toggle resolved status of a workspace spec comment."""
-    from datetime import datetime, timezone
+    """Toggle resolved status of a workspace spec comment, or set it with ``?resolved=true|false``
+    (safe to retry — the ros MCP ``resolve_document_comment`` tool always sets it)."""
+    from ..services.comment_threads import apply_resolved
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
     comment = db.query(DocumentComment).filter(
         DocumentComment.id == comment_id, DocumentComment.document_id == document.id,
     ).first()
     if not comment:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Comment not found")
-    comment.resolved = not comment.resolved
-    if comment.resolved:
-        comment.resolved_by_id = current_user.id
-        comment.resolved_at = datetime.now(timezone.utc)
-    else:
-        comment.resolved_by_id = None
-        comment.resolved_at = None
+    apply_resolved(comment, resolved, current_user)
     db.commit()
     db.refresh(comment)
     return {

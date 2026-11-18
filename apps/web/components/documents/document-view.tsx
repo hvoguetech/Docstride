@@ -57,7 +57,7 @@ import { WorkspaceShareDialog } from '@/app/(app)/documents/share-dialog';
 import { RequestReviewDialog } from './request-review-dialog';
 import { DocumentTabsBar, useDocumentTabPanelProps, useHasDocumentTabs } from '@/app/(app)/workspaces/[slug]/docs/document-tabs';
 import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
-import { DocOutlineRail, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
+import { OutlineRailDock, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -68,6 +68,7 @@ import {
   AttachButton, CommentFiles, ComposerFileStrip, DropOverlay, useCommentFiles, useFileDrop, type CommentFileItem,
 } from '@/components/documents/comment-files';
 import { StageMapInfo } from '@/components/documents/stage-map';
+import { PanelResizeHandle, useAlignedPanelWidth, usePanelWidth } from '@/components/documents/side-panel-resize';
 import { CommentComposer } from '@/components/documents/comment-composer';
 import { CommentEditBox, CommentOwnerContext, OwnCommentMenu, type CommentOwner } from '@/components/documents/comment-own-actions';
 import { relativeTime as when } from '@/lib/relative-time';
@@ -103,6 +104,10 @@ const readinessPill = (r?: string | null) => (r === 'agent_ready' ? 'pill-ok' : 
 // SINGLE source of truth shared by the render (canEditDirect) and the "open straight into edit mode"
 // effect, so the two can never disagree about whether the editor should be shown.
 type ReviewLite = { reviewer_username: string; status: string };
+// One height (36px, border included) for the doc toolbar row and every side-panel header (Comments,
+// the assistant's History row), so their bottom lines run as one straight line across the page.
+const PANEL_HEADER_H = 'h-9';
+
 function canEditDocDirectly(
   doc: {
     current_revision?: { content_text?: string | null; content_html?: string | null } | null;
@@ -184,6 +189,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // comment highlight and the approved banner's "Next steps".
   const [rail, setRail] = useState<'ai' | 'comments' | null>(null);
   const toggleRail = (r: 'ai' | 'comments') => setRail((cur) => (cur === r ? null : r));
+  // Each side panel's width (drag its left edge; remembered per panel on this browser). Its narrowest —
+  // and default — width puts the panel's left edge right under the divider between the people (AL) and
+  // the version (v10) in the header, so the two line up; measured, because the header's width varies.
+  const alignedPanelWidth = useAlignedPanelWidth(!!rail);
+  const panelWidth = usePanelWidth(rail ?? 'comments', alignedPanelWidth);
   // Open a tab of the assistant / workspace panel (opening the panel if it's closed).
   const showRailTab = (t: Tab) => { setTab(t); setRail('ai'); };
   // The live markdown while editing (updated on every keystroke), so the section mini-map tracks the
@@ -463,9 +473,13 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       toast.success(`Published version ${published.revision_number}`);
       publishedMdRef.current = pending;
       hasDraftRef.current = false; draftMdRef.current = null;
-      viewingRef.current = null; setViewingRev(null); setViewingMd(null);   // the preview is now the live version
+      viewingRef.current = null; setViewingRev(null);   // the preview is now the live version
       setHasUnpublished(false); setSaveState('idle');
-      await refetch();
+      // Keep the editor on what was just published until the new version has loaded. Clearing the
+      // pinned content first briefly handed the editor the PREVIOUS live text (the refetch was still in
+      // flight); the editor took it, autosave stored it as a fresh draft, and reopening the document
+      // showed that old text — the edits looked lost until the next publish.
+      try { await refetch(); } finally { setViewingMd(null); }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not publish this version');
       setSaveState('error');
@@ -861,8 +875,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               bar on the right. */}
           {(editing || !!doc.stage || !!readiness || !!doc.is_locked || isUploadedKnowledge) && (
             // bg-card: the same colour as the open tab above, so the tab flows into this bar (Chrome-style).
-            <div className="shrink-0 border-b border-border bg-card px-4 py-1">
-              <div className="flex min-h-7 items-center gap-3">
+            <div className={cn('flex shrink-0 items-center border-b border-border bg-card px-4', PANEL_HEADER_H)}>
+              <div className="flex min-h-7 w-full items-center gap-3">
                 {editing && saveIndicator}
                 <div className="ml-auto flex min-w-0 items-center gap-2">
                   {editing && historyControl('toolbar')}
@@ -879,7 +893,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
           <div className="mx-auto flex min-h-full max-w-[1440px] gap-3">
             {/* Section + citations mini-map (hidden on narrow viewports), vertically centred in the viewport. */}
             <div className="hidden shrink-0 sm:block" style={{ width: 52 }}>
-              <div className="sticky top-1/2 -translate-y-1/2"><DocOutlineRail containerRef={scrollRef} items={outline} /></div>
+              <OutlineRailDock containerRef={scrollRef} items={outline} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
             {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
@@ -966,10 +980,12 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             workspace (once locked), as toggled from the doc toolbar. */}
         {rail && (
         <aside id="doc-side-panel" aria-label={rail === 'comments' ? 'Comments' : 'Assistant'}
-          className="flex w-[352px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+          className="relative flex shrink-0 flex-col overflow-hidden border-l border-border bg-card" style={{ width: panelWidth.width }}>
+          <PanelResizeHandle width={panelWidth.width} onWidth={panelWidth.setWidth} onReset={panelWidth.reset} min={panelWidth.min}
+            label={rail === 'comments' ? 'Resize the comments panel' : 'Resize the assistant panel'} />
           {rail === 'comments' ? (
             <>
-              <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
+              <div className={cn('flex shrink-0 items-center gap-2 border-b border-border px-3.5', PANEL_HEADER_H)}>
                 <MessageSquare className="h-4 w-4 text-muted-foreground" />
                 <span className="text-[13px] font-semibold">Comments</span>
                 {openCommentCount > 0 && (
@@ -1119,7 +1135,7 @@ function DocPeopleBar({
     <RequestReviewDialog slug={slug} docId={docId} open={requestOpen} onClose={() => setRequestOpen(false)} onRequested={onApprovalChanged} />
   );
 
-  const wellDivider = <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />;
+  const wellDivider = <span aria-hidden data-people-divider="" className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />;
   const avatarSize = inWell ? 'h-[26px] w-[26px]' : 'h-7 w-7';
 
   // No people resolved yet — still let an editor kick off review from a plain button.
@@ -1327,7 +1343,7 @@ function WorkspaceDocChat({ slug, docId, onApplied, seedReference }: {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {/* History — switch between this document's chats or start a new one (top-right). */}
-        <div className="flex h-9 shrink-0 items-center justify-end border-b border-border px-2">
+        <div className={cn('flex shrink-0 items-center justify-end border-b border-border px-2', PANEL_HEADER_H)}>
           <ChatHistoryPopover slug={slug} scopeDocId={docId} activeSessionId={sessionId}
             onSelect={setSessionId} onNew={start} busy={starting} />
         </div>

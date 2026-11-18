@@ -779,3 +779,76 @@ def test_guard_rate_limits_per_credential():
     assert _drive(g, headers=h) == 200
     assert _drive(g, headers=h) == 429                                    # 3rd within the window
     assert _drive(g, headers={"x-api-key": "other"}) == 200               # a different key is independent
+
+
+def test_hosted_sse_is_guarded_on_every_path(monkeypatch):
+    # SSE used to run bare (no guard) with DNS-rebinding protection off — an open relay.
+    monkeypatch.setattr(server.mcp, "sse_app", lambda: _fake_app, raising=False)
+    app = server._hosted_app("sse")
+    assert isinstance(app, server.InboundGuard)
+    for path in ("/sse", "/messages/"):
+        assert _drive(app, headers={}, path=path) == 401
+        assert _drive(app, headers={"x-api-key": "gpc_abc"}, path=path) == 200
+
+
+def test_hosted_streamable_http_is_guarded(monkeypatch):
+    monkeypatch.setattr(server.mcp, "streamable_http_app", lambda: _fake_app, raising=False)
+    app = server._hosted_app("streamable-http")
+    assert _drive(app, headers={}, path="/mcp") == 401
+    assert _drive(app, headers={"x-api-key": "gpc_abc"}, path="/mcp") == 200
+
+
+def test_hosted_app_rejects_stdio():
+    with pytest.raises(ValueError):
+        server._hosted_app("stdio")
+
+
+# ── document comment threads ───────────────────────────────────────────────────
+
+
+def test_list_document_comments_defaults_to_open_threads(api):
+    server.list_document_comments("d1")
+    req = api.requests[-1]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert req.url.params["open_only"] == "true"
+
+
+def test_list_document_comments_all_on_workspace_doc(api):
+    server.list_document_comments("d1", open_only=False, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert "open_only" not in req.url.params
+
+
+def test_add_document_comment_replies_in_thread(api):
+    server.add_document_comment("d1", "Fixed in section 2", parent_comment_id="c9")
+    req = api.requests[-1]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert _body(req) == {"body": "Fixed in section 2", "parent_comment_id": "c9"}
+
+
+def test_add_document_comment_workspace_new_thread(api):
+    server.add_document_comment("d1", "Question", section_ref="s-2", workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert _body(req) == {"body": "Question", "section_ref": "s-2"}
+
+
+def test_add_document_comment_requires_body(api):
+    with pytest.raises(ValueError):
+        server.add_document_comment("d1", "   ")
+    assert api.requests == []
+
+
+def test_resolve_document_comment_sets_state_not_toggle(api):
+    server.resolve_document_comment("d1", "c9")
+    req = api.requests[-1]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments/c9/resolve"
+    assert req.url.params["resolved"] == "true"
+    server.resolve_document_comment("d1", "c9", resolved=False, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments/c9/resolve"
+    assert req.url.params["resolved"] == "false"
