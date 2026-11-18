@@ -18,6 +18,8 @@ import { Node, mergeAttributes, ReactNodeViewRenderer, NodeViewWrapper, type Nod
 import { NodeSelection } from '@tiptap/pm/state';
 import { Pencil, Trash2, Workflow } from 'lucide-react';
 import { MermaidDiagram } from '../mermaid-diagram';
+import { toast } from 'sonner';
+import { currentPos, saveBlockSource } from './node-source';
 
 type Attrs = Record<string, unknown>;
 
@@ -104,12 +106,16 @@ export const Mermaid = Node.create<MermaidOptions>({
 });
 
 // ── node view ──────────────────────────────────────────────────────────────────
-function MermaidNodeView({ node, editor, selected, updateAttributes, deleteNode, extension }: NodeViewProps) {
+function MermaidNodeView({ node, editor, selected, getPos, deleteNode, extension }: NodeViewProps) {
   const source = (node.attrs.source as string) || '';
   const options = extension.options as MermaidOptions;
   const editable = editor.isEditable;
 
-  const requestEdit = () => options.onEdit?.({ source, apply: (next) => updateAttributes({ source: next }) });
+  // The block is looked up again on Save (see node-source.ts): writing through this view could be lost.
+  const requestEdit = () => {
+    const at = currentPos(getPos);
+    options.onEdit?.({ source, apply: (next) => { if (!saveBlockSource(editor, node.type.name, source, at, next)) toast.error('This block changed while it was being edited, so the edit was not saved. Open it again to redo it.'); } });
+  };
 
   // Stop mousedown from starting a node selection/drag so the buttons click cleanly.
   const stop = (e: React.MouseEvent) => e.stopPropagation();

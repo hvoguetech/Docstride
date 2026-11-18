@@ -1,0 +1,229 @@
+// @vitest-environment jsdom
+// Commenting on any line of a document: the gutter button, the comment box under the line, and the
+// comment that gets posted.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { act } from 'react-dom/test-utils';
+import { createRoot, type Root } from 'react-dom/client';
+
+const m = vi.hoisted(() => ({
+  comments: [] as unknown[],
+  apiFetch: vi.fn(async (_url: string, _init?: unknown): Promise<unknown> => ({})),
+  refetch: vi.fn(),
+  toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }),
+}));
+vi.mock('sonner', () => ({ toast: m.toast }));
+vi.mock('@/lib/use-api', () => ({
+  apiFetch: m.apiFetch, API_URL: 'http://api.test', getToken: () => 'tok',
+  useApi: (url: string) => ({ data: url.includes('/suggestions') ? [] : m.comments, refetch: m.refetch }),
+}));
+vi.mock('./use-mermaid-hydration', () => ({ useMermaidHydration: () => {} }));
+vi.mock('./use-visual-block-hydration', () => ({ useVisualBlockHydration: () => {} }));
+import { DocumentReadingSurface } from './document-reading-surface';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const MD = '# Welcome\n\nThis workspace is where your team writes specs.\n\n- **Comments & approvals** — highlight any text to leave a comment\n- Plain item with no markup at all\n';
+const COMMENTS_URL = '/workspaces/ws/documents/d1/comments';
+
+let root: Root; let host: HTMLDivElement;
+beforeEach(() => {
+  m.comments = []; m.apiFetch.mockReset(); m.apiFetch.mockResolvedValue({}); m.refetch.mockClear();
+  m.toast.success.mockClear(); m.toast.error.mockClear();
+  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host);
+});
+afterEach(() => { act(() => root.unmount()); host.remove(); document.body.innerHTML = ''; });
+
+const render = (over: Record<string, unknown> = {}) => act(() => {
+  root.render(createElement(DocumentReadingSurface, {
+    slug: 'ws', docId: 'd1', md: MD, canComment: true, canEdit: true, readOnly: false, onDocChanged: () => {}, revisionNumber: 3, ...over,
+  }));
+});
+const hoverOver = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent('mousemove', { bubbles: true })); });
+const gutterButton = () => host.querySelector('button[aria-label="Comment on this line"]') as HTMLButtonElement | null;
+const boxHost = () => host.querySelector('.doc-line-composer') as HTMLElement | null;
+const byText = (root: ParentNode, text: string) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.trim() === text) as HTMLButtonElement;
+const type = (ta: HTMLTextAreaElement, text: string) => act(() => {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(ta, text);
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+});
+const itemWithBold = () => Array.from(host.querySelectorAll('li')).find((li) => li.querySelector('strong'))!;
+
+describe('commenting on a line', () => {
+  it('hovering a line shows a comment button; leaving hides it', () => {
+    render();
+    expect(gutterButton()).toBeNull();
+    hoverOver(host.querySelector('p')!);
+    expect(gutterButton()).not.toBeNull();
+    act(() => { host.querySelector('[class*="-ml-10"]')!.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); });
+    expect(gutterButton()).toBeNull();
+  });
+
+  it('no button when the viewer cannot comment or the version is locked', () => {
+    render({ canComment: false });
+    hoverOver(host.querySelector('p')!);
+    expect(gutterButton()).toBeNull();
+    render({ canComment: true, readOnly: true });
+    hoverOver(host.querySelector('p')!);
+    expect(gutterButton()).toBeNull();
+  });
+
+  it('clicking it opens the comment box right under that line, quoting the line', () => {
+    render();
+    const li = itemWithBold();
+    hoverOver(li.querySelector('strong')!);
+    act(() => { gutterButton()!.click(); });
+    const box = boxHost()!;
+    expect(box).not.toBeNull();
+    expect(box.previousElementSibling).toBe(li);                // directly under the line
+    expect(box.tagName).toBe('LI');                             // …and inside the list, not breaking it
+    expect(box.querySelector('textarea')).not.toBeNull();
+    expect(box.textContent).toContain('“Comments & approvals — highlight any text to leave a comment”');
+    expect(gutterButton()).toBeNull();                          // one box at a time
+  });
+
+  it('posts the comment anchored to the line, on the version being read, then closes the box', async () => {
+    render();
+    hoverOver(host.querySelector('p')!);
+    act(() => { gutterButton()!.click(); });
+    const box = boxHost()!;
+    type(box.querySelector('textarea')!, 'Which team?');
+    await act(async () => { byText(box, 'Comment').click(); });
+    expect(m.apiFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = m.apiFetch.mock.calls[0] as [string, { method: string; body: string }];
+    expect(url).toBe(COMMENTS_URL);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body)).toEqual({
+      body: 'Which team?', anchor_text: 'This workspace is where your team writes specs.', attachment_ids: [], revision_number: 3,
+    });
+    expect(boxHost()).toBeNull();
+    expect(m.refetch).toHaveBeenCalled();
+    expect(m.toast.success).toHaveBeenCalled();
+  });
+
+  it('files added in the box go up to the document and are sent with the comment', async () => {
+    const upload = vi.fn(async (_u: string, _i: unknown) => ({
+      ok: true, status: 200, json: async () => ({ id: 'att-1', filename: 'shot.png', is_image: true, size: 8 }),
+    }));
+    vi.stubGlobal('fetch', upload);
+    (URL as unknown as { createObjectURL: unknown }).createObjectURL = vi.fn(() => 'blob:preview');
+    (URL as unknown as { revokeObjectURL: unknown }).revokeObjectURL = vi.fn();
+    try {
+      render();
+      hoverOver(host.querySelector('p')!);
+      act(() => { gutterButton()!.click(); });
+      const box = boxHost()!;
+      expect(box.textContent).toContain('Paste, drop, or click to add files');
+      const input = box.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { value: [new File([new Uint8Array(8).fill(1)], 'shot.png', { type: 'image/png' })], configurable: true });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); await new Promise((r) => setTimeout(r, 0)); });
+      expect(upload.mock.calls[0][0]).toBe('http://api.test/api/v1/workspaces/ws/documents/d1/attachments');
+      type(box.querySelector('textarea')!, 'See this');
+      await act(async () => { byText(box, 'Comment').click(); });
+      const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+      expect(JSON.parse(init.body)).toMatchObject({ body: 'See this', attachment_ids: ['att-1'] });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('keeps the box and the draft when posting fails', async () => {
+    m.apiFetch.mockRejectedValueOnce(new Error('Network down'));
+    render();
+    hoverOver(host.querySelector('p')!);
+    act(() => { gutterButton()!.click(); });
+    const box = boxHost()!;
+    type(box.querySelector('textarea')!, 'Do not lose me');
+    await act(async () => { byText(box, 'Comment').click(); });
+    expect(m.toast.error).toHaveBeenCalledWith('Network down');
+    expect(boxHost()).toBe(box);
+    expect(box.querySelector('textarea')!.value).toBe('Do not lose me');
+  });
+
+  it('Cancel removes the box from the document', () => {
+    render();
+    hoverOver(host.querySelector('p')!);
+    act(() => { gutterButton()!.click(); });
+    expect(boxHost()).not.toBeNull();
+    act(() => { byText(boxHost()!, 'Cancel').click(); });
+    expect(boxHost()).toBeNull();
+    expect(m.apiFetch).not.toHaveBeenCalled();
+  });
+
+  it('selecting text and choosing Add comment opens the same box under the line that holds it', () => {
+    Range.prototype.getBoundingClientRect = () => ({ top: 100, left: 50, width: 80, height: 20, bottom: 120, right: 130, x: 50, y: 100, toJSON: () => ({}) });
+    render();
+    const p = host.querySelector('p')!;
+    const text = p.firstChild!;
+    const range = document.createRange(); range.setStart(text, 5); range.setEnd(text, 14);   // "workspace"
+    const sel = window.getSelection()!; sel.removeAllRanges(); sel.addRange(range);
+    act(() => { p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })); });
+    act(() => { byText(document.body, 'Add comment').click(); });
+    const box = boxHost()!;
+    expect(box.previousElementSibling).toBe(p);
+    expect(box.textContent).toContain('“workspace”');
+  });
+});
+
+describe('comments already on the page', () => {
+  it('highlights an anchor even when bold splits the text', () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'hi', anchor_text: 'Comments & approvals — highlight any text to leave a comment' }];
+    render();
+    const marks = host.querySelectorAll('mark.doc-cmt[data-thread="c1"]');
+    expect(marks.length).toBe(2);   // one inside the <strong>, one for the rest
+    expect(Array.from(marks).map((x) => x.textContent).join('')).toBe('Comments & approvals — highlight any text to leave a comment');
+    expect(itemWithBold().textContent).toBe('Comments & approvals — highlight any text to leave a comment');   // text unchanged
+  });
+});
+
+describe('opening a comment thread from a highlight', () => {
+  const thread = () => [{
+    id: 't1', parent_comment_id: null, body: 'Top comment', author_username: 'alice', resolved: false,
+    anchor_text: 'This workspace is where your team writes specs.', created_at: new Date().toISOString(),
+  }];
+  const mark = () => host.querySelector('mark[data-thread="t1"]') as HTMLElement;
+  const threadHost = () => host.querySelector('.doc-line-thread') as HTMLElement | null;
+
+  it('opens in the flow right after the line, so the text below moves down instead of being covered', () => {
+    m.comments = thread();
+    render();
+    const para = mark().closest('p')!;
+    act(() => { mark().click(); });
+    expect(threadHost()).not.toBeNull();
+    expect(para.nextElementSibling).toBe(threadHost());
+    expect(threadHost()!.textContent).toContain('Top comment');
+    expect(host.querySelector('.fixed')).toBeNull();          // no floating overlay
+  });
+
+  it('Reply… opens the full comment box and posts a reply to the thread', async () => {
+    m.comments = thread();
+    render();
+    act(() => { mark().click(); });
+    act(() => { byText(threadHost()!, 'Reply…').click(); });
+    const ta = threadHost()!.querySelector('textarea') as HTMLTextAreaElement;
+    expect(ta).not.toBeNull();
+    type(ta, 'Agreed');
+    await act(async () => { byText(threadHost()!, 'Reply').click(); });
+    const [url, init] = m.apiFetch.mock.calls.at(-1)!;
+    expect(url).toBe(COMMENTS_URL);
+    expect(JSON.parse((init as { body: string }).body)).toMatchObject({ body: 'Agreed', parent_comment_id: 't1' });
+    expect(threadHost()!.querySelector('textarea')).toBeNull();   // the box folds back after posting
+  });
+
+  it('a failed reply keeps the box and the draft', async () => {
+    m.comments = thread();
+    render();
+    act(() => { mark().click(); });
+    act(() => { byText(threadHost()!, 'Reply…').click(); });
+    type(threadHost()!.querySelector('textarea') as HTMLTextAreaElement, 'Draft text');
+    m.apiFetch.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { byText(threadHost()!, 'Reply').click(); });
+    expect((threadHost()!.querySelector('textarea') as HTMLTextAreaElement).value).toBe('Draft text');
+  });
+
+  it('✕ closes it and takes its place in the document away', () => {
+    m.comments = thread();
+    render();
+    act(() => { mark().click(); });
+    act(() => { (threadHost()!.querySelector('button[aria-label="Close thread"]') as HTMLButtonElement).click(); });
+    expect(threadHost()).toBeNull();
+  });
+});

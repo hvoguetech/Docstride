@@ -40,14 +40,20 @@ def _ext(filename: str) -> str:
 def create_attachment(
     db: Session,
     *,
-    repository,
+    repository=None,
+    workspace=None,
     uploader_id,
     filename: str,
     content_type: Optional[str],
     data: bytes,
     commit: bool = True,
 ) -> Attachment:
-    """Validate + store a blob and create an unlinked Attachment row. Raises 400/413."""
+    """Validate + store a blob and create an unlinked Attachment row. Raises 400/413.
+
+    The file belongs to ``repository`` (issues, repo documents) or, when there is none, to ``workspace``
+    (workspace documents)."""
+    if repository is None and workspace is None:
+        raise ValueError("an attachment needs a repository or a workspace")
     filename = (filename or "file").strip().replace("/", "_") or "file"
     if _ext(filename) in _DENIED_EXTENSIONS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
@@ -60,12 +66,14 @@ def create_attachment(
                             detail=f"File exceeds {MAX_ATTACHMENT_BYTES // (1024*1024)} MB limit")
 
     att_id = _uuid.uuid4()
-    key = make_key(f"attachments/{repository.id}/{att_id}", filename)
+    scope = f"{repository.id}" if repository is not None else f"ws-{workspace.id}"
+    key = make_key(f"attachments/{scope}/{att_id}", filename)
     blob_store.put_bytes(key, data, content_type)
 
     att = Attachment(
         id=att_id,
-        repository_id=repository.id,
+        repository_id=repository.id if repository is not None else None,
+        workspace_id=workspace.id if workspace is not None else None,
         uploader_id=uploader_id,
         filename=filename,
         content_type=content_type,
@@ -86,20 +94,27 @@ def create_attachment(
     return att
 
 
-def link_attachments(db: Session, *, source_type: str, source_id, attachment_ids, repository) -> list:
+def link_attachments(db: Session, *, source_type: str, source_id, attachment_ids, repository=None,
+                     workspace=None, uploader_id=None) -> list:
     """Bind the given (unlinked) attachments to a source. Idempotent; only claims
-    attachments in this repo that are unlinked or already point at this source.
+    attachments in this repo (or, for a workspace document, this workspace) that are unlinked or
+    already point at this source. ``uploader_id`` narrows the claim to files that person uploaded.
     Flushes but does not commit — the caller owns the transaction."""
     if source_type not in ATTACHMENT_SOURCE_TYPES:
         raise ValueError(f"unknown attachment source_type: {source_type}")
     ids = [a for a in (attachment_ids or []) if a]
     if not ids:
         return []
-    rows = (
-        db.query(Attachment)
-        .filter(Attachment.id.in_(ids), Attachment.repository_id == repository.id)
-        .all()
-    )
+    q = db.query(Attachment).filter(Attachment.id.in_(ids))
+    if repository is not None:
+        q = q.filter(Attachment.repository_id == repository.id)
+    elif workspace is not None:
+        q = q.filter(Attachment.workspace_id == workspace.id)
+    else:
+        return []
+    if uploader_id is not None:
+        q = q.filter(Attachment.uploader_id == uploader_id)
+    rows = q.all()
     linked = []
     for a in rows:
         # Don't steal an attachment already bound to a different source.
@@ -150,6 +165,44 @@ def download_url(owner: str, repo: str, att: Attachment) -> str:
 
 def serialize(att: Attachment, owner: str, repo: str) -> dict:
     kind = att.kind or "file"
+    return _serialize(att, download_url(owner, repo, att) if kind == "file" else None)
+
+
+def workspace_download_url(slug: str, doc_id, att: Attachment) -> str:
+    """Like ``download_url`` for a file on a workspace document's comment: a presigned GET when the
+    store can make one, else the access-checked route on the document."""
+    presigned = None
+    try:
+        presigned = blob_store.presign_get(att.blob_key, download_name=att.filename)
+    except Exception:
+        presigned = None
+    return presigned or f"/api/v1/workspaces/{slug}/documents/{doc_id}/attachments/{att.id}/download"
+
+
+def serialize_workspace(att: Attachment, slug: str, doc_id) -> dict:
+    kind = att.kind or "file"
+    return _serialize(att, workspace_download_url(slug, doc_id, att) if kind == "file" else None)
+
+
+def workspace_serialized_by_comment(db: Session, comment_ids, slug: str, doc_id) -> dict:
+    """{comment id (str): [serialized files]} for a document's comments, in one query."""
+    ids = list(comment_ids)
+    if not ids:
+        return {}
+    rows = (
+        db.query(Attachment)
+        .filter(Attachment.source_type == "doc_comment", Attachment.source_id.in_(ids))
+        .order_by(Attachment.created_at, Attachment.filename)   # upload order; the name settles a tie
+        .all()
+    )
+    out: dict = {}
+    for a in rows:
+        out.setdefault(str(a.source_id), []).append(serialize_workspace(a, slug, doc_id))
+    return out
+
+
+def _serialize(att: Attachment, file_url) -> dict:
+    kind = att.kind or "file"
     return {
         "id": str(att.id),
         "kind": kind,
@@ -159,7 +212,7 @@ def serialize(att: Attachment, owner: str, repo: str) -> dict:
         "size": att.size_bytes,
         "is_image": att.is_image if kind == "file" else False,
         # file → download URL; link → the external URL; document → in-app path to the pinned version
-        "url": download_url(owner, repo, att) if kind == "file" else att.url,
+        "url": file_url if kind == "file" else att.url,
         "document_id": str(att.document_id) if att.document_id else None,
         "revision_number": att.revision_number,
         "created_at": att.created_at,

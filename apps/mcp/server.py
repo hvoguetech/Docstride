@@ -1736,6 +1736,63 @@ def submit_document_review(doc_id: str, decision: str, body: str = "",
                     json={"status": decision, "body": body or None})
 
 
+# ── document comment threads ──────────────────────────────────────────────────
+# Open threads on a document's current version block its approval, so an agent that writes or
+# revises a doc reads what reviewers said, answers in the thread, and resolves what it has dealt
+# with. Each tool works on a repo document (owner/repo) or a workspace document (``workspace`` slug).
+
+
+@mcp.tool()
+def list_document_comments(doc_id: str, open_only: bool = True, workspace: str = "",
+                           owner: str = "", repo: str = "") -> Any:
+    """Comments on a document. By default only the threads still OPEN on the current version (exactly
+    the ones that block approval) with their replies; ``open_only=False`` returns every comment.
+
+    Each comment has ``id``, ``body``, ``author_username``, ``resolved``, ``parent_comment_id`` (null on
+    a thread's first comment, else the thread it replies to), ``revision_number``, and where it points:
+    ``section_ref`` and/or ``line_start``/``line_end`` with ``anchor_text`` (the commented text).
+    Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    params = {"open_only": "true"} if open_only else None
+    if workspace:
+        return _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments", params=params)
+    o, r = _repo(owner, repo)
+    return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/comments", params=params)
+
+
+@mcp.tool()
+def add_document_comment(doc_id: str, body: str, parent_comment_id: str = "", section_ref: str = "",
+                         workspace: str = "", owner: str = "", repo: str = "") -> Any:
+    """Comment on a document, or reply in a thread. To answer a reviewer, pass the thread's first
+    comment id as ``parent_comment_id`` (from list_document_comments) and say what you changed or why
+    you didn't. Without it this starts a new thread — optionally tied to a section via ``section_ref``.
+    @mentions in ``body`` notify those people. Pass ``workspace`` (its slug) for a workspace document.
+    Replying does not resolve the thread — call resolve_document_comment once it's dealt with."""
+    if not body.strip():
+        raise ValueError("body is required")
+    payload = {"body": body, "parent_comment_id": parent_comment_id or None,
+               "section_ref": section_ref or None}
+    if workspace:
+        return _request("POST", f"/workspaces/{workspace}/documents/{doc_id}/comments", json=payload)
+    o, r = _repo(owner, repo)
+    return _request("POST", f"/repos/{o}/{r}/documents/{doc_id}/comments", json=payload)
+
+
+@mcp.tool()
+def resolve_document_comment(doc_id: str, comment_id: str, resolved: bool = True, workspace: str = "",
+                             owner: str = "", repo: str = "") -> Any:
+    """Mark a comment thread resolved (or reopen it with ``resolved=False``). Safe to repeat — it sets
+    the state rather than flipping it. Resolve only a thread you've actually dealt with (changed the
+    doc, or replied explaining why not): the person approving can still see and reopen it.
+    ``comment_id`` is the thread's first comment. Pass ``workspace`` (its slug) for a workspace document."""
+    params = {"resolved": "true" if resolved else "false"}
+    if workspace:
+        return _request("PATCH", f"/workspaces/{workspace}/documents/{doc_id}/comments/{comment_id}/resolve",
+                        params=params)
+    o, r = _repo(owner, repo)
+    return _request("PATCH", f"/repos/{o}/{r}/documents/{doc_id}/comments/{comment_id}/resolve",
+                    params=params)
+
+
 @mcp.tool()
 def update_document(doc_id: str, content: str, summary: str = "", draft: bool = False,
                     owner: str = "", repo: str = "") -> Any:
@@ -2239,18 +2296,34 @@ class InboundGuard:
         await send({"type": "http.response.body", "body": body})
 
 
+def _hosted_app(transport: str) -> "InboundGuard":
+    """The ASGI app for a hosted transport, always behind :class:`InboundGuard`.
+
+    Both hosted transports need the guard: DNS-rebinding protection is off for them (see
+    _fastmcp_kwargs), so without it an SSE server would be an open relay — and one that also has
+    GPM_API_KEY set would let anyone act with that key. streamable-http guards its ``/mcp`` endpoint;
+    SSE guards every path (``/sse`` and ``/messages/`` both drive tools)."""
+    if transport == "streamable-http":
+        inner = mcp.streamable_http_app()
+        mount = getattr(getattr(mcp, "settings", None), "streamable_http_path", "/mcp") or "/mcp"
+    elif transport == "sse":
+        inner, mount = mcp.sse_app(), "/"
+    else:
+        raise ValueError(f"not a hosted transport: {transport}")
+    return InboundGuard(
+        inner, mount=mount,
+        shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
+        rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
+        burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
+    )
+
+
 def main() -> None:
     # Transport + hosted bind config were resolved at construction (see _fastmcp_kwargs).
-    if _TRANSPORT == "streamable-http":
+    if _TRANSPORT in ("streamable-http", "sse"):
         import uvicorn
-        mount = getattr(getattr(mcp, "settings", None), "streamable_http_path", "/mcp") or "/mcp"
-        app = InboundGuard(
-            mcp.streamable_http_app(), mount=mount,
-            shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
-            rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
-            burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
-        )
-        uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), log_level="info")
+        uvicorn.run(_hosted_app(_TRANSPORT), host="0.0.0.0",
+                    port=int(os.environ.get("PORT", "8000")), log_level="info")
     else:
         mcp.run(transport=_TRANSPORT)
 

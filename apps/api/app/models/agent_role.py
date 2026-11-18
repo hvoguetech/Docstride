@@ -40,6 +40,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "create_spec_section", "update_section_status", "create_acceptance_criterion",
             "delete_acceptance_criterion", "extract_spec_sections_from_body", "add_document_reference",
             "update_spec_section", "delete_spec_section", "update_acceptance_criterion_text",
+            "list_document_comments", "add_document_comment", "resolve_document_comment",
         ],
     },
     "reviewer": {
@@ -49,6 +50,7 @@ BUILTIN_ROLES: dict[str, dict] = {
         "capabilities": [
             "get_document", "list_document_revisions", "diff_document_revisions", "get_issue", "get_issue_context", "get_plan", "get_feedback", "list_questions", "list_issue_files", "read_issue_file", "get_issue_team", "get_issue_next", "search_code", "assemble_context",
             "get_prior_directions", "add_document_reference", "add_comment",
+            "list_document_comments", "add_document_comment",
         ],
     },
     "architecture_planner": {
@@ -60,6 +62,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "find_similar_issues", "search_code", "assemble_context", "get_prior_directions",
             "create_task", "add_dependency", "set_parent", "link_issues", "create_release",
             "link_document_to_issue",
+            "list_document_comments",
         ],
     },
     "test_case_planner": {
@@ -69,6 +72,7 @@ BUILTIN_ROLES: dict[str, dict] = {
         "capabilities": [
             "get_document", "list_document_revisions", "diff_document_revisions", "get_issue_context", "get_plan", "get_feedback", "list_questions", "list_issue_files", "read_issue_file", "get_issue_team", "get_issue_next", "search_code", "assemble_context",
             "get_prior_directions", "create_acceptance_criterion", "update_acceptance_criterion",
+            "list_document_comments",
         ],
     },
     "developer": {
@@ -86,6 +90,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "save_carryover", "report_blocker", "mark_dev_done", "hand_off", "claim_handoff",
             "record_check", "list_checks", "record_artifact", "list_artifacts", "read_artifact",
             "link_document_to_issue", "create_note", "attach_artifact", "check_issue_transition",
+            "list_document_comments",
         ],
     },
     "program_manager": {
@@ -104,6 +109,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "create_milestone", "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
             "request_document_review", "create_note", "promote_note", "attach_artifact",
             "check_issue_transition", "set_version_label", "set_document_stage",
+            "list_document_comments",
         ],
     },
     "doc_author": {
@@ -125,6 +131,7 @@ BUILTIN_ROLES: dict[str, dict] = {
             "link_document_to_issue", "set_primary_spec", "unlink_document_from_issue",
             "add_comment", "create_note", "set_version_label", "set_document_stage",
             "post_progress", "ask_question", "answer_question",
+            "list_document_comments", "add_document_comment", "resolve_document_comment",
         ],
     },
     # Agent loop (docs/agent-loop-plan.md): the owners of build and test phases. Narrow on purpose —

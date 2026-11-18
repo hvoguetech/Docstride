@@ -475,6 +475,11 @@ class DocumentCommentCreate(BaseModel):
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
 
 
+class DocumentCommentUpdate(BaseModel):
+    """Schema for the author rewriting their own comment's text."""
+    body: str = Field(..., min_length=1)
+
+
 class DocumentCommentResponse(BaseModel):
     """Schema for document comment response."""
     id: uuid.UUID

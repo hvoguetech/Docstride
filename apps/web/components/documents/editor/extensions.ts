@@ -61,6 +61,8 @@ export const Placeholder = Extension.create<PlaceholderOptions>({
             const isDocEmpty = doc.childCount <= 1 && doc.firstChild?.content.size === 0;
 
             doc.descendants((node, pos) => {
+              // Table cells take plain text only ("/" does nothing there), so they get no hint.
+              if (node.type.name === 'tableCell' || node.type.name === 'tableHeader') return false;
               if (!node.isTextblock || node.content.size > 0) return;
               const from = pos;
               const to = pos + node.nodeSize;
@@ -445,3 +447,85 @@ export const Callout = Node.create({
     };
   },
 });
+
+// ── InlineSlot ───────────────────────────────────────────────────────────────
+// A place INSIDE the document flow where React can render a comment box or a comment thread, the way
+// GitHub opens a review comment between two lines of a diff: the text below moves down to make room
+// instead of being covered. It is a ProseMirror widget (not part of the document, never saved) placed
+// right after a text line; React renders into its element with a portal. The position is mapped through
+// every edit, so typing elsewhere keeps the box under its line.
+//
+//   setInlineSlot(editor, pos)  — open the slot just after document position `pos` (null closes it)
+//   inlineSlotElement(editor)   — the element to portal into
+const inlineSlotKey = new PluginKey<number | null>('inlineSlot');
+
+export const InlineSlot = Extension.create<Record<string, never>, { el: HTMLElement | null }>({
+  name: 'inlineSlot',
+
+  addStorage() {
+    return { el: null };
+  },
+
+  addProseMirrorPlugins() {
+    const storage = this.storage;
+    const element = () => slotElementFor(storage);
+    return [
+      new Plugin<number | null>({
+        key: inlineSlotKey,
+        state: {
+          init: () => null,
+          apply(tr, pos) {
+            const meta = tr.getMeta(inlineSlotKey);
+            if (meta !== undefined) return meta as number | null;
+            if (pos == null) return null;
+            const mapped = tr.mapping.mapResult(pos);
+            return mapped.deleted ? null : mapped.pos;
+          },
+        },
+        props: {
+          decorations(state) {
+            const pos = inlineSlotKey.getState(state);
+            if (pos == null || pos > state.doc.content.size) return DecorationSet.empty;
+            return DecorationSet.create(state.doc, [
+              // stopEvent: typing, clicks and drags inside the box belong to the box, not the editor.
+              Decoration.widget(pos, element, { key: 'inline-slot', side: 1, ignoreSelection: true, stopEvent: () => true }),
+            ]);
+          },
+        },
+      }),
+    ];
+  },
+});
+
+export function setInlineSlot(editor: Editor, pos: number | null): void {
+  if (editor.isDestroyed) return;
+  const cur = inlineSlotKey.getState(editor.state);
+  if (cur === pos) return;
+  editor.view.dispatch(editor.state.tr.setMeta(inlineSlotKey, pos).setMeta('addToHistory', false));
+}
+
+function slotElementFor(storage: { el: HTMLElement | null }): HTMLElement {
+  if (!storage.el) {
+    const el = document.createElement('div');
+    el.className = 'doc-inline-slot';
+    el.contentEditable = 'false';
+    el.setAttribute('data-inline-slot', '');
+    storage.el = el;
+  }
+  return storage.el;
+}
+
+export function inlineSlotElement(editor: Editor | null): HTMLElement | null {
+  const storage = (editor?.storage as unknown as Record<string, { el: HTMLElement | null }> | undefined)?.inlineSlot;
+  return storage ? slotElementFor(storage) : null;
+}
+
+/** The position just after the text line that `pos` is in (where an inline box opens), or null. */
+export function afterLine(editor: Editor, pos: number): number | null {
+  const doc = editor.state.doc;
+  const $p = doc.resolve(Math.max(0, Math.min(pos, doc.content.size)));
+  let d = $p.depth;
+  while (d > 0 && !$p.node(d).isTextblock) d--;
+  if (d === 0) return $p.depth > 0 ? $p.after(1) : null;
+  return $p.after(d);
+}

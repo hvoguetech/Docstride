@@ -16,7 +16,8 @@ export function autoLayout(
   saved: Record<string, { x: number; y: number }>,
 ): Record<string, { x: number; y: number }> {
   const g = new dagre.graphlib.Graph();
-  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 90 });
+  // ranksep leaves room between two linked boxes for the relation label ("n : 1  author / posts").
+  g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 140 });
   g.setDefaultEdgeLabel(() => ({}));
   for (const e of schema.entities) g.setNode(e.name, { width: NODE_WIDTH, height: nodeHeight(visibleFieldCount(e.name)) });
   for (const r of schema.relations) g.setEdge(r.from, r.to);

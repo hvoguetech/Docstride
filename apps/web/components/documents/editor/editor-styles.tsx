@@ -15,6 +15,12 @@ export function EditorStyles() {
 /* — content typography (mirrors renderMarkdown) — */
 .doc-editor { font-size: 15px; line-height: 1.7; color: var(--doc-fg); outline: none; min-height: 220px; }
 .doc-editor > * + * { margin-top: 0.7em; }
+/* An open comment box / thread sits IN the flow under its line (GitHub-style) — the text below moves down.
+   It is UI, not document text: normal wrapping, UI type size, regular cursor and selection. */
+.doc-editor .doc-inline-slot { margin: 10px 0 14px; max-width: 760px; white-space: normal; font-size: 14px; line-height: 1.5;
+  cursor: auto; user-select: text; color: hsl(var(--foreground)); }
+.doc-editor .doc-inline-slot p { margin: 0; }
+.doc-editor li > .doc-inline-slot { list-style: none; }
 .doc-editor h1 { font-size: 1.6rem; font-weight: 700; line-height: 1.25; letter-spacing: -0.01em; margin: 1.6rem 0 0.5rem; }
 .doc-editor h2 { font-size: 1.28rem; font-weight: 650; line-height: 1.3; margin: 1.5rem 0 0.4rem; }
 .doc-editor h3 { font-size: 1.08rem; font-weight: 650; margin: 1.1rem 0 0.3rem; }
@@ -102,6 +108,8 @@ export function EditorStyles() {
 .doc-handle { position: absolute; left: -37px; display: flex; align-items: center; gap: 2px; padding-right: 3px; z-index: 20; }
 .doc-handle-btn { display: inline-flex; align-items: center; justify-content: center; height: 22px; width: 16px; border-radius: 6px; color: var(--doc-muted); background: none; border: none; cursor: pointer; transition: background .12s, color .12s; }
 .doc-handle-btn:hover { background: hsl(var(--muted)); color: var(--doc-fg); }
+.doc-handle-comment { width: 22px; background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); box-shadow: 0 1px 2px rgb(0 0 0 / .15); }
+.doc-handle-comment:hover { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); opacity: .9; }
 .doc-handle-grip { cursor: grab; }
 .doc-handle-grip:active { cursor: grabbing; }
 /* the Dropcursor line while a block is being dragged to a new position */
