@@ -26,6 +26,7 @@ from ..services import doc_lock_requests
 from ..services import activity_log
 from ..services import mentions
 from ..services import attachments
+from ..services.comment_threads import apply_resolved
 from ..models.user import User
 from ..models.repository import Repository
 from ..models.document import Document, DocumentRevision, DocumentLockLog, Folder, DocumentReview, DocumentComment, DocumentCommentReaction, DocumentSuggestion, SpecSection, AcceptanceCriterion, ACStatus, ContextType, ContextStatus, ReviewStatus, SpecReadiness, SPEC_READINESS_TRANSITIONS, DocumentVerification, DocumentSignoff, SpecQuestion, next_ac_ref
@@ -3283,6 +3284,12 @@ async def list_reviews(
     ]
 
 
+def _in_open_threads(comments: list, open_ids: set) -> list:
+    """The comments that are an open thread or a reply in one (input order kept)."""
+    return [c for c in comments
+            if str(c.id) in open_ids or (c.parent_comment_id and str(c.parent_comment_id) in open_ids)]
+
+
 def _reactions_map(db: Session, comment_ids: list, user_id) -> dict:
     """``{comment_id: {emoji: {count, mine}}}`` for a set of comments (batch — no N+1)."""
     if not comment_ids:
@@ -3304,9 +3311,10 @@ async def add_document_comment(
     doc_id: str,
     data: DocumentCommentCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Add a comment on a document (optionally tied to a review and section)."""
+    """Add a comment on a document (optionally tied to a review and section). Agents can call this
+    with their API key (the ros MCP ``add_document_comment`` tool) to answer a reviewer's thread."""
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
@@ -3379,10 +3387,14 @@ async def list_document_comments(
     owner: str,
     repo: str,
     doc_id: str,
+    open_only: bool = False,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """List all comments on a document."""
+    """List all comments on a document.
+
+    ``open_only=true`` keeps only the threads that block approval (the same rule as the approval
+    gate, services/comment_threads) plus their replies, so an agent sees exactly what's left to answer."""
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
@@ -3399,6 +3411,9 @@ async def list_document_comments(
     comments = db.query(DocumentComment).filter(
         DocumentComment.document_id == doc_id,
     ).order_by(DocumentComment.created_at).all()
+    if open_only:
+        from ..services.comment_threads import open_thread_ids
+        comments = _in_open_threads(comments, open_thread_ids(db, document))
 
     reactions = _reactions_map(db, [c.id for c in comments], current_user.id)
 
@@ -3433,10 +3448,12 @@ async def resolve_comment(
     repo: str,
     doc_id: str,
     comment_id: str,
+    resolved: Optional[bool] = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Toggle resolved status of a document comment."""
+    """Toggle resolved status of a document comment, or set it with ``?resolved=true|false`` (safe
+    to retry — the ros MCP ``resolve_document_comment`` tool always sets it)."""
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
@@ -3461,14 +3478,7 @@ async def resolve_comment(
             detail="Comment not found",
         )
 
-    from datetime import datetime, timezone
-    comment.resolved = not comment.resolved
-    if comment.resolved:
-        comment.resolved_by_id = current_user.id
-        comment.resolved_at = datetime.now(timezone.utc)
-    else:
-        comment.resolved_by_id = None
-        comment.resolved_at = None
+    apply_resolved(comment, resolved, current_user)
     db.commit()
     db.refresh(comment)
 

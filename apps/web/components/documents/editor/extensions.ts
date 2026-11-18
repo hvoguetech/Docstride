@@ -61,6 +61,8 @@ export const Placeholder = Extension.create<PlaceholderOptions>({
             const isDocEmpty = doc.childCount <= 1 && doc.firstChild?.content.size === 0;
 
             doc.descendants((node, pos) => {
+              // Table cells take plain text only ("/" does nothing there), so they get no hint.
+              if (node.type.name === 'tableCell' || node.type.name === 'tableHeader') return false;
               if (!node.isTextblock || node.content.size > 0) return;
               const from = pos;
               const to = pos + node.nodeSize;

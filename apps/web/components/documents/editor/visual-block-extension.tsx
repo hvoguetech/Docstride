@@ -18,6 +18,8 @@ import { getBlock, listBlocks } from '@/lib/editors/registry';
 import type { BlockKind } from '@/lib/editors/types';
 import { useIsDark } from '../mermaid-diagram';
 import { VisualBlockView } from '../visual-block-view';
+import { toast } from 'sonner';
+import { currentPos, saveBlockSource } from './node-source';
 
 type Attrs = Record<string, unknown>;
 
@@ -119,7 +121,7 @@ export function visualBlockExtensions(onEdit: (req: VisualBlockEditRequest) => v
 }
 
 // ── node view ──────────────────────────────────────────────────────────────────
-function VisualBlockNodeView({ node, editor, selected, updateAttributes, deleteNode, extension }: NodeViewProps) {
+function VisualBlockNodeView({ node, editor, selected, getPos, deleteNode, extension }: NodeViewProps) {
   const kind = (extension.name as string).replace(/^visual_/, '') as BlockKind;
   const def = getBlock(kind);
   const Icon = def.icon;
@@ -128,7 +130,11 @@ function VisualBlockNodeView({ node, editor, selected, updateAttributes, deleteN
   const editable = editor.isEditable;
   const dark = useIsDark();
 
-  const requestEdit = () => options.onEdit?.({ kind, source, apply: (next) => updateAttributes({ source: next }) });
+  // The block is looked up again on Save (see node-source.ts): writing through this view could be lost.
+  const requestEdit = () => {
+    const at = currentPos(getPos);
+    options.onEdit?.({ kind, source, apply: (next) => { if (!saveBlockSource(editor, node.type.name, source, at, next)) toast.error('This block changed while it was being edited, so the edit was not saved. Open it again to redo it.'); } });
+  };
   // Stop mousedown from starting a node selection/drag so the buttons click cleanly.
   const stop = (e: React.MouseEvent) => e.stopPropagation();
 

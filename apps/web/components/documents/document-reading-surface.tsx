@@ -472,6 +472,10 @@ function CmtStyles() {
         -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background .12s ease; }
       mark.doc-cmt:hover { background: hsl(var(--warning) / 0.4); }
       mark.doc-cmt--resolved { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+      /* To-do lists: the tick box is the marker, so no bullet in front of it. */
+      .contains-task-list { list-style: none; padding-left: 0.2rem; }
+      .contains-task-list .task-list-item { list-style: none; }
+      .contains-task-list .task-list-item-checkbox { margin: 0 0.45rem 0 0; vertical-align: -1px; }
     `}</style>
   );
 }

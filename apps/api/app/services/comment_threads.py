@@ -39,3 +39,25 @@ def open_threads_query(db: Session, doc: Document):
 
 def open_thread_count(db: Session, doc: Document) -> int:
     return open_threads_query(db, doc).count()
+
+
+def open_thread_ids(db: Session, doc: Document) -> set[str]:
+    """Ids of the threads that block approval — the same set :func:`open_thread_count` counts."""
+    return {str(row.id) for row in open_threads_query(db, doc).with_entities(DocumentComment.id)}
+
+
+def apply_resolved(comment: DocumentComment, resolved, user) -> None:
+    """Resolve or reopen a comment. ``resolved=None`` flips it (the web panel's toggle); True/False
+    sets it, so a retried call can't undo itself. Setting the state it already has changes nothing."""
+    from datetime import datetime, timezone
+
+    target = (not comment.resolved) if resolved is None else bool(resolved)
+    if target == bool(comment.resolved):
+        return
+    comment.resolved = target
+    if target:
+        comment.resolved_by_id = user.id
+        comment.resolved_at = datetime.now(timezone.utc)
+    else:
+        comment.resolved_by_id = None
+        comment.resolved_at = None
