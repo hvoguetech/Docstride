@@ -3087,7 +3087,7 @@ async def request_review(
     doc_id: str,
     data: RequestReviewInput,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Request review on a document from specific users."""
     repository = _repo_only_or_404(owner, repo, db)
@@ -3154,9 +3154,11 @@ async def submit_review(
     doc_id: str,
     data: DocumentReviewCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
-    """Submit a review for a document."""
+    """Submit a review for a document. Human-only: the review decision is the accountable act, so an
+    agent key gets a clear 403 (not a 401) and can read/route reviews but never decide them."""
+    _require_human(current_user)
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
 
     document = db.query(Document).filter(
@@ -3234,7 +3236,7 @@ async def list_reviews(
     repo: str,
     doc_id: str,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """List all reviews for a document."""
     repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)

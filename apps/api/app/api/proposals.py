@@ -183,7 +183,7 @@ async def decide_proposal(
     proposal_id: uuid.UUID,
     body: ProposalDecision,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """Accept or reject a pending proposal. Human-only (accountability). Only ``pending`` proposals
     are decidable; the decision + reason + decider are recorded (a training signal)."""

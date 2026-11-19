@@ -475,7 +475,7 @@ async def create_milestone(
     repo: str,
     milestone_data: MilestoneCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user_or_api_key)
 ):
     """Create a new milestone."""
     repository = get_repository_or_404(owner, repo, db, current_user)

@@ -821,6 +821,41 @@ def test_list_document_comments_all_on_workspace_doc(api):
     assert "open_only" not in req.url.params
 
 
+def test_set_document_stage_repo_and_workspace(api):
+    server.set_document_stage("d1", "legal")
+    req = api.requests[-1]
+    assert req.method == "PUT"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/stage"
+    assert _body(req) == {"stage_key": "legal"}
+    server.set_document_stage("d1", "legal", workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/stage"
+    assert _body(req) == {"stage_key": "legal"}
+
+
+def test_set_version_label_repo_and_workspace(api):
+    server.set_version_label("d1", "qa", 3)
+    req = api.requests[-1]
+    assert req.method == "PUT"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/labels/qa"
+    assert _body(req) == {"revision_number": 3}
+    server.set_version_label("d1", "qa", 3, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/labels/qa"
+    assert _body(req) == {"revision_number": 3}
+
+
+def test_remove_version_label_and_read_at_label_on_workspace_doc(api):
+    server.remove_version_label("d1", "qa")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("DELETE", "/api/v1/repos/alice/repo/documents/d1/labels/qa")
+    server.remove_version_label("d1", "qa", workspace="acme")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("DELETE", "/api/v1/workspaces/acme/documents/d1/labels/qa")
+    server.get_document_at_label("d1", "production")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("GET", "/api/v1/repos/alice/repo/documents/d1/at/production")
+    server.get_document_at_label("d1", "production", workspace="acme")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("GET", "/api/v1/workspaces/acme/documents/d1/at/production")
+
+
 def test_add_document_comment_replies_in_thread(api):
     server.add_document_comment("d1", "Fixed in section 2", parent_comment_id="c9")
     req = api.requests[-1]
@@ -852,3 +887,38 @@ def test_resolve_document_comment_sets_state_not_toggle(api):
     req = api.requests[-1]
     assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments/c9/resolve"
     assert req.url.params["resolved"] == "false"
+
+
+# ── tools run on worker threads ────────────────────────────────────────────────
+
+
+def test_sync_tool_is_registered_as_a_thread_running_coroutine(monkeypatch):
+    import inspect
+    import threading
+
+    registered = []
+    monkeypatch.setattr(server, "_register_tool", lambda *a, **k: registered.append)
+
+    def sample(x: int, y: str = "b") -> dict:
+        """doc"""
+        return {"x": x, "y": y, "thread": threading.get_ident()}
+
+    assert server._tool()(sample) is sample                       # direct callers keep the plain function
+    (wrapper,) = registered
+    assert inspect.iscoroutinefunction(wrapper)
+    assert wrapper.__name__ == "sample" and wrapper.__doc__ == "doc"
+    assert list(inspect.signature(wrapper).parameters) == ["x", "y"]   # the SDK builds the schema from this
+    out = asyncio.run(wrapper(1, y="z"))
+    assert out["x"] == 1 and out["y"] == "z"
+    assert out["thread"] != threading.get_ident()                 # ran off the event loop's thread
+
+
+def test_async_tool_is_registered_as_is(monkeypatch):
+    registered = []
+    monkeypatch.setattr(server, "_register_tool", lambda *a, **k: registered.append)
+
+    async def native():
+        return 1
+
+    assert server._tool()(native) is native
+    assert registered == [native]

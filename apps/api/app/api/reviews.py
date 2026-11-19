@@ -13,10 +13,11 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, aliased
 
 from ..core.database import get_db
-from ..middleware.auth import get_current_user
+from ..middleware.auth import get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.document import Document, DocumentReview, DocumentComment
+from ..models.document import Document, DocumentReview
+from ..services import comment_threads
 
 router = APIRouter()
 
@@ -28,14 +29,14 @@ async def list_my_reviews(
         description="Filter by review status: pending, approved, changes_requested",
     ),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user_or_api_key),
 ):
     """List every review assigned to the current user, across all repositories.
 
     Each item carries enough context to render an inbox row and link straight
     to the document editor (which hosts the approve / comment workflow):
     document title, owning repo (owner/name), the doc author, the reviewed
-    revision, and a count of unresolved comments on the document.
+    revision, and the number of open comment threads on the current version.
     """
     owner_user = aliased(User)
 
@@ -53,21 +54,9 @@ async def list_my_reviews(
     rows = query.order_by(DocumentReview.created_at.desc()).all()
 
     document_ids = {doc.id for _, doc, _, _ in rows}
-    open_comment_counts: dict = {}
-    if document_ids:
-        counts = (
-            db.query(
-                DocumentComment.document_id,
-                func.count(DocumentComment.id),
-            )
-            .filter(
-                DocumentComment.document_id.in_(document_ids),
-                DocumentComment.resolved.is_(False),
-            )
-            .group_by(DocumentComment.document_id)
-            .all()
-        )
-        open_comment_counts = {doc_id: count for doc_id, count in counts}
+    # Open THREADS on the current version — the same count that blocks approval and that the
+    # Comments panel shows (replies and threads on older versions don't count).
+    open_comment_counts = comment_threads.open_thread_counts(db, document_ids)
 
     # Username lookup: prefer the recorded requester; fall back to the doc
     # author for reviews created before requested_by_id existed.

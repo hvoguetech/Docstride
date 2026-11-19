@@ -126,11 +126,20 @@ pip install -r apps/mcp/requirements-dev.txt
 cd apps/mcp && python -m pytest
 ```
 
-The suite (`test_server.py`) is hermetic: it mocks httpx at the transport layer and
+The unit suite (`test_server.py`) is hermetic: it mocks httpx at the transport layer and
 stubs the `mcp` package (`conftest.py`), so it needs no running backend, no network,
 and no `mcp` install. It covers auth-header selection (`gpc_` keys go to `X-API-Key`,
 JWTs to `Authorization: Bearer`), path/method/query construction, body serialization,
 and response/error handling.
+
+`test_live_transport.py` runs the hosted server for real — the actual `mcp` SDK in a subprocess,
+streamable HTTP, against a fake backend — and checks what the stub can't: a request with no key
+is refused, each agent's own key reaches the backend, and two agents' calls run at the same time.
+It is skipped when the real `mcp` package isn't installed.
+
+**Tools run on worker threads.** Every tool is a plain function making a blocking HTTP call; the
+server registers each one so the SDK runs it on a worker thread (`_tool` in `server.py`), so one
+agent's slow call doesn't hold up the others. Up to 40 calls run at once (anyio's default).
 
 ## Typical loop
 

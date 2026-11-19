@@ -33,11 +33,15 @@ Auth + scope (per-client when hosted over HTTP):
 from __future__ import annotations
 
 import base64
+import functools
+import inspect
 import json
 import os
 import time
 from typing import Any, Optional
 
+import anyio
+import anyio.to_thread
 import httpx
 from mcp.server.fastmcp import FastMCP
 
@@ -70,6 +74,34 @@ if _TRANSPORT in ("streamable-http", "sse"):
         pass  # a non-localhost host alone already makes the SDK skip the check
 
 mcp = FastMCP("ros-agent", **_fastmcp_kwargs)
+
+
+# Tools run on worker threads. The SDK calls a plain (sync) tool directly on its one event loop, and
+# every tool here makes a blocking httpx call (up to 30s; 120s for uploads) — so when hosted, one
+# agent's slow call stalled every other agent's. Each sync tool is registered as an async wrapper that
+# runs it via anyio.to_thread, which carries the request's context into the thread, so
+# _incoming_headers() still sees THIS caller's key. The module-level name stays the plain function
+# (tests and internal callers use it directly). anyio's default limiter caps it at 40 calls at once.
+_register_tool = mcp.tool
+
+
+def _tool(*dargs, **dkwargs):
+    def decorate(fn):
+        if inspect.iscoroutinefunction(fn):
+            _register_tool(*dargs, **dkwargs)(fn)
+            return fn
+
+        @functools.wraps(fn)
+        async def run_in_thread(*args, **kwargs):
+            return await anyio.to_thread.run_sync(functools.partial(fn, *args, **kwargs))
+
+        _register_tool(*dargs, **dkwargs)(run_in_thread)
+        return fn
+
+    return decorate
+
+
+mcp.tool = _tool
 
 
 # ── transport helpers ─────────────────────────────────────────────────────────
@@ -503,8 +535,8 @@ def list_proposals(status: str = "", kind: str = "", limit: int = 50,
 
 @mcp.tool()
 def decide_proposal(proposal_id: str, decision: str, reason: str = "") -> Any:
-    """Accept or reject a pending proposal. HUMAN-ONLY (accountability) — an agent credential
-    gets 403 here. decision — 'accepted' or 'rejected'. On accept, the proposal is enacted
+    """Accept or reject a pending proposal. HUMAN-ONLY (accountability) — an agent key gets
+    403 "only a human can decide a proposal"; leave the decision to a person. decision — 'accepted' or 'rejected'. On accept, the proposal is enacted
     (e.g. a decomposition_plan creates its child issues). `reason` is recorded as a training
     signal for the trust ladder."""
     return _request("POST", f"/proposals/{proposal_id}/decide",
@@ -1188,7 +1220,8 @@ def search_code(query: str, limit: int = 10, owner: str = "", repo: str = "") ->
 
 @mcp.tool()
 def reindex_code(owner: str = "", repo: str = "") -> Any:
-    """Build/refresh the repo's code index (owner only; runs in background). Requires the
+    """Build/refresh the repo's code index (repo owner only, signed in as a human — an agent key gets
+    401; ask the owner to reindex from the web app). Runs in background. Requires the
     GitHub App connected + the repo linked. Unchanged files are skipped by hash."""
     o, r = _repo(owner, repo)
     return _request("POST", f"/repos/{o}/{r}/code-index/reindex")
@@ -1728,7 +1761,9 @@ def submit_document_review(doc_id: str, decision: str, body: str = "",
                            owner: str = "", repo: str = "") -> Any:
     """Record the calling reviewer's decision on a document routed to them. ``decision`` is 'approved' or
     'changes_requested'; ``body`` is an optional note. Only a routed (pending) reviewer may act, on their
-    own review. When all reviewers approve, the document's review_status rolls up to approved."""
+    own review. When all reviewers approve, the document's review_status rolls up to approved.
+    HUMAN-ONLY (accountability): an agent key gets 403 — agents may route (request_document_review) and
+    read (list_document_reviewers / list_review_queue) reviews, never decide them."""
     o, r = _repo(owner, repo)
     if decision not in ("approved", "changes_requested"):
         raise ValueError("decision must be 'approved' or 'changes_requested'")
@@ -1750,8 +1785,9 @@ def list_document_comments(doc_id: str, open_only: bool = True, workspace: str =
 
     Each comment has ``id``, ``body``, ``author_username``, ``resolved``, ``parent_comment_id`` (null on
     a thread's first comment, else the thread it replies to), ``revision_number``, and where it points:
-    ``section_ref`` and/or ``line_start``/``line_end`` with ``anchor_text`` (the commented text).
-    Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    ``section_ref`` and/or ``line_start``/``line_end`` with ``anchor_text`` (the commented text),
+    ``attachments`` (files/links on the comment: ``filename``, ``content_type``, ``size``, ``url``) and,
+    on workspace documents, ``edited_at`` (set when the author rewrote it). Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
     params = {"open_only": "true"} if open_only else None
     if workspace:
         return _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments", params=params)
@@ -1926,37 +1962,55 @@ def get_issue_lifecycle(issue_number: int, owner: str = "", repo: str = "") -> A
 
 
 @mcp.tool()
-def set_version_label(doc_id: str, label: str, revision_number: int, owner: str = "", repo: str = "") -> Any:
+def set_version_label(doc_id: str, label: str, revision_number: int, workspace: str = "",
+                      owner: str = "", repo: str = "") -> Any:
     """Put a version label (e.g. 'dev', 'qa', 'production' — the workspace defines the set) on a
     published version of a document. A label sits on ONE version per document, so this MOVES it off
-    whichever version had it. Protected labels (production by default) can only be moved by a human."""
+    whichever version had it. Protected labels (production by default) can only be moved by a human.
+    Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    payload = {"revision_number": revision_number}
+    if workspace:
+        return _request("PUT", f"/workspaces/{workspace}/documents/{doc_id}/labels/{label}", json=payload)
     o, r = _repo(owner, repo)
-    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/labels/{label}",
-                    json={"revision_number": revision_number})
+    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/labels/{label}", json=payload)
 
 
 @mcp.tool()
-def remove_version_label(doc_id: str, label: str, owner: str = "", repo: str = "") -> Any:
-    """Take a version label off a document (no version carries it afterwards)."""
+def remove_version_label(doc_id: str, label: str, workspace: str = "", owner: str = "", repo: str = "") -> Any:
+    """Take a version label off a document (no version carries it afterwards). Protected labels
+    (production by default) can only be removed by a human. Pass ``workspace`` (its slug) for a
+    workspace document; otherwise the repo (owner/repo) is used."""
+    if workspace:
+        return _request("DELETE", f"/workspaces/{workspace}/documents/{doc_id}/labels/{label}")
     o, r = _repo(owner, repo)
     return _request("DELETE", f"/repos/{o}/{r}/documents/{doc_id}/labels/{label}")
 
 
 @mcp.tool()
-def get_document_at_label(doc_id: str, label: str, owner: str = "", repo: str = "") -> Any:
+def get_document_at_label(doc_id: str, label: str, workspace: str = "", owner: str = "", repo: str = "") -> Any:
     """Read the version of a document a label points to — e.g. label='production' for the spec as
-    released, rather than the latest draft. Returns that revision's number and content."""
+    released, rather than the latest draft. Returns that revision's number and content. Pass
+    ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    if workspace:
+        return _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/at/{label}")
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/at/{label}")
 
 
 @mcp.tool()
-def set_document_stage(doc_id: str, stage_key: str, owner: str = "", repo: str = "") -> Any:
-    """Move a document to another workspace-defined stage WITHIN its current phase (e.g. from
-    'In Review' to 'Legal Review'). Changing phase still goes through submit_spec_for_review /
-    approval (human) / resume_spec_editing; the error says which action moves it."""
+def set_document_stage(doc_id: str, stage_key: str, workspace: str = "", owner: str = "",
+                       repo: str = "") -> Any:
+    """Move a document to a workspace-defined stage (e.g. 'In Review' → 'Legal Review'). Within the
+    document's current phase the move is free. A stage in another phase also changes the phase, with
+    the same rules as the matching action: an agent may submit a draft for review (draft → in review),
+    but approving, requesting changes, starting, finishing, reworking and reopening are human-only —
+    the error says so. Pass ``workspace`` (its slug) for a workspace document; otherwise the repo
+    (owner/repo) is used."""
+    payload = {"stage_key": stage_key}
+    if workspace:
+        return _request("PUT", f"/workspaces/{workspace}/documents/{doc_id}/stage", json=payload)
     o, r = _repo(owner, repo)
-    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/stage", json={"stage_key": stage_key})
+    return _request("PUT", f"/repos/{o}/{r}/documents/{doc_id}/stage", json=payload)
 
 
 @mcp.tool()

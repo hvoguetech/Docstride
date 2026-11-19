@@ -12,7 +12,7 @@ approval check always agree:
 
 from __future__ import annotations
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from ..models.document import Document, DocumentComment, DocumentRevision
@@ -39,6 +39,33 @@ def open_threads_query(db: Session, doc: Document):
 
 def open_thread_count(db: Session, doc: Document) -> int:
     return open_threads_query(db, doc).count()
+
+
+def open_thread_counts(db: Session, document_ids) -> dict:
+    """Open-thread count per document for many documents in one query — the same rule as
+    :func:`open_thread_count` (top-level, unresolved, on the current version or with no version).
+    Documents with no open threads are absent from the result."""
+    ids = list(document_ids)
+    if not ids:
+        return {}
+    rows = (
+        db.query(DocumentComment.document_id, func.count(DocumentComment.id))
+        .join(Document, Document.id == DocumentComment.document_id)
+        .outerjoin(DocumentRevision, DocumentRevision.id == Document.current_revision_id)
+        .filter(
+            DocumentComment.document_id.in_(ids),
+            DocumentComment.parent_comment_id.is_(None),
+            DocumentComment.resolved.is_(False),
+            or_(
+                DocumentComment.revision_number.is_(None),
+                DocumentRevision.revision_number.is_(None),
+                DocumentComment.revision_number == DocumentRevision.revision_number,
+            ),
+        )
+        .group_by(DocumentComment.document_id)
+        .all()
+    )
+    return {doc_id: count for doc_id, count in rows}
 
 
 def open_thread_ids(db: Session, doc: Document) -> set[str]:

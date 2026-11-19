@@ -2,5 +2,7 @@
 # there), and the unbounded ``>=1.2.0`` silently resolved to 2.0 on rebuild → crash-loop. Stay on 1.x.
 mcp>=1.2.0,<2
 httpx>=0.27.0
+# Tools run on worker threads via anyio.to_thread (server.py `_tool`); already pulled in by mcp/httpx.
+anyio>=4.0
 # Needed for the streamable-http / sse transports when hosted (FastMCP serves via uvicorn).
 uvicorn[standard]>=0.30.0
