@@ -1,17 +1,31 @@
 """User model."""
 
-from sqlalchemy import Column, String, DateTime, Text, JSON, Boolean, ForeignKey
+from sqlalchemy import CheckConstraint, Column, String, DateTime, Text, JSON, Boolean, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import validates
 from sqlalchemy.sql import func
+from sqlalchemy.sql.naming import conv
 import uuid
 
 from ..core.database import Base
+
+
+def normalize_email(email):
+    """The stored form of an email: trimmed and lowercased. Email addresses are matched without regard
+    to capitalisation, so ``Alice@Acme.com`` and ``alice@acme.com`` are the same person — compare
+    against ``User.email`` with this, never the raw input. ``None`` stays ``None``."""
+    return email.strip().lower() if isinstance(email, str) else email
 
 
 class User(Base):
     """User model for authentication and authorization."""
 
     __tablename__ = "users"
+    __table_args__ = (
+        # Emails are stored lowercased (see ``_normalize_email``), so the unique index on ``email`` is
+        # a case-insensitive uniqueness rule. The check stops any write that skips the model (raw SQL).
+        CheckConstraint("email = lower(email)", name=conv("ck_users_email_lowercase")),
+    )
 
     id = Column(
         UUID(as_uuid=True),
@@ -113,6 +127,10 @@ class User(Base):
         onupdate=func.now(),
         nullable=False
     )
+
+    @validates("email")
+    def _normalize_email(self, _key, value):
+        return normalize_email(value)
 
     def __repr__(self) -> str:
         return f"<User(id={self.id}, username={self.username})>"

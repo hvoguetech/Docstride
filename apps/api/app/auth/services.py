@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 
 from ..models import User
+from ..models.user import normalize_email
 from ..schemas.auth import UserCreate, UserLogin, TokenResponse, UserResponse
 from ..core.security import (
     verify_password,
@@ -21,7 +22,7 @@ class AuthService:
     def register_user(db: Session, user_data: UserCreate) -> TokenResponse:
         """Register a new user."""
         # Check if email already exists
-        existing_user = db.query(User).filter(User.email == user_data.email).first()
+        existing_user = db.query(User).filter(User.email == normalize_email(user_data.email)).first()
         if existing_user:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -60,7 +61,7 @@ class AuthService:
     @staticmethod
     def login_user(db: Session, login_data: UserLogin) -> TokenResponse:
         """Authenticate user and return tokens."""
-        user = db.query(User).filter(User.email == login_data.email).first()
+        user = db.query(User).filter(User.email == normalize_email(login_data.email)).first()
 
         if not user or not verify_password(login_data.password, user.password_hash):
             raise HTTPException(
