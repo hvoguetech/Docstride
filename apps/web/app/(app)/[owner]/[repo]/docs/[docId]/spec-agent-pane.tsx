@@ -247,7 +247,8 @@ export function SpecAgentPane({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center gap-2 px-3 py-2 border-b shrink-0">
+      {/* 36px, border included: the same height as the document toolbar row beside it, so the lines meet. */}
+      <div className="flex h-9 items-center gap-2 px-3 border-b shrink-0">
         <Sparkles className="h-4 w-4 text-primary" />
         <span className="text-sm font-medium">Spec Agent</span>
         <span className="text-[10px] text-muted-foreground ml-auto">proposes edits · you apply</span>

@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import create_access_token, create_refresh_token
-from ..models.user import User
+from ..models.user import User, normalize_email
 from ..models.workspace import Workspace
 from ..rbac.enforcer import assign_role, get_user_roles, seed_workspace_roles
 
@@ -114,6 +114,7 @@ def _unique_username(db: Session, email: str) -> str:
 
 def _get_or_create_user(db: Session, *, google_id: str, email: str,
                         name: str = None, picture: str = None) -> User:
+    email = normalize_email(email)
     user = db.query(User).filter(User.google_id == google_id).first()
     if user:
         if picture and not user.avatar_url:

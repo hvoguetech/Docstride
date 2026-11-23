@@ -235,6 +235,17 @@ export const TaskItem = Node.create({
     return ['li', mergeAttributes({ 'data-type': 'taskItem' }, HTMLAttributes), 0];
   },
 
+  // Like the other lists: Enter starts the next to-do (unticked), Enter on an empty one leaves the
+  // list, Tab / Shift+Tab nest and un-nest. Without these, Enter only added a line inside the same
+  // to-do. Each returns false outside a to-do, so other blocks keep their own keys.
+  addKeyboardShortcuts() {
+    return {
+      Enter: () => this.editor.commands.splitListItem(this.name),
+      Tab: () => this.editor.commands.sinkListItem(this.name),
+      'Shift-Tab': () => this.editor.commands.liftListItem(this.name),
+    };
+  },
+
   // A node view, because a checkbox painted by renderHTML sits inside contentEditable and can't be
   // toggled: the label/input live OUTSIDE the content hole so clicking one flips the attribute
   // instead of moving the caret.

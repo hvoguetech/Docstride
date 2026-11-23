@@ -57,13 +57,20 @@ import { WorkspaceShareDialog } from '@/app/(app)/documents/share-dialog';
 import { RequestReviewDialog } from './request-review-dialog';
 import { DocumentTabsBar, useDocumentTabPanelProps, useHasDocumentTabs } from '@/app/(app)/workspaces/[slug]/docs/document-tabs';
 import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
-import { DocOutlineRail, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
+import { OutlineRailDock, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
+import {
+  AttachButton, CommentFiles, ComposerFileStrip, DropOverlay, useCommentFiles, useFileDrop, type CommentFileItem,
+} from '@/components/documents/comment-files';
+import { StageMapInfo } from '@/components/documents/stage-map';
+import { PanelResizeHandle, useAlignedPanelWidth, usePanelWidth } from '@/components/documents/side-panel-resize';
+import { CommentComposer } from '@/components/documents/comment-composer';
+import { CommentEditBox, CommentOwnerContext, OwnCommentMenu, type CommentOwner } from '@/components/documents/comment-own-actions';
 import { relativeTime as when } from '@/lib/relative-time';
 import {
   ChevronRight, Sparkles, MessageSquare, Loader2, Lock, ShieldCheck, Ban, SmilePlus,
@@ -97,6 +104,10 @@ const readinessPill = (r?: string | null) => (r === 'agent_ready' ? 'pill-ok' : 
 // SINGLE source of truth shared by the render (canEditDirect) and the "open straight into edit mode"
 // effect, so the two can never disagree about whether the editor should be shown.
 type ReviewLite = { reviewer_username: string; status: string };
+// One height (36px, border included) for the doc toolbar row and every side-panel header (Comments,
+// the assistant's History row), so their bottom lines run as one straight line across the page.
+const PANEL_HEADER_H = 'h-9';
+
 function canEditDocDirectly(
   doc: {
     current_revision?: { content_text?: string | null; content_html?: string | null } | null;
@@ -126,7 +137,8 @@ interface DocComment {
   author_username?: string; resolved?: boolean; anchor_text?: string | null;
   line_start?: number | null; line_end?: number | null;
   revision_number?: number | null;   // the version this comment belongs to (set on create)
-  created_at?: string; reactions?: Reactions;
+  created_at?: string; edited_at?: string | null; reactions?: Reactions;
+  attachments?: CommentFileItem[];   // files on the comment
 }
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
 interface ParticipantsResp { me?: { username?: string; capabilities?: string[] }; participants?: Participant[] }
@@ -177,6 +189,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // comment highlight and the approved banner's "Next steps".
   const [rail, setRail] = useState<'ai' | 'comments' | null>(null);
   const toggleRail = (r: 'ai' | 'comments') => setRail((cur) => (cur === r ? null : r));
+  // Each side panel's width (drag its left edge; remembered per panel on this browser). Its narrowest —
+  // and default — width puts the panel's left edge right under the divider between the people (AL) and
+  // the version (v10) in the header, so the two line up; measured, because the header's width varies.
+  const alignedPanelWidth = useAlignedPanelWidth(!!rail);
+  const panelWidth = usePanelWidth(rail ?? 'comments', alignedPanelWidth);
   // Open a tab of the assistant / workspace panel (opening the panel if it's closed).
   const showRailTab = (t: Tab) => { setTab(t); setRail('ai'); };
   // The live markdown while editing (updated on every keystroke), so the section mini-map tracks the
@@ -246,11 +263,12 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // `focused` = the thread the user last pointed at, and from WHICH side. Setting it reveals the thread
   // on the OTHER side: a rail click scrolls the document to its highlight; a document click scrolls the
   // rail to its card (and switches to its open/resolved tab). `source` keeps a document click from
-  // scrolling the document out from under the just-opened popover. `threadPopover` is that in-document
-  // thread bubble shown when a highlight is clicked.
+  // scrolling the document out from under the just-opened thread. `threadPopover` is the thread opened
+  // from a highlight, shown inside the document under its line.
   const [focused, setFocused] = useState<{ id: string; nonce: number; source: 'doc' | 'rail' } | null>(null);
   const [threadPopover, setThreadPopover] = useState<{ id: string; rect: DOMRect } | null>(null);
   const commentsBase = `/workspaces/${slug}/documents/${docId}`;
+  const commentFilesPath = `${commentsBase}/attachments`;   // where the comment boxes upload files
 
   // All comment writes route through the ONE shared refetch, so the highlights, the mini-map and the
   // rail all update at once (issue: "comments don't reflect until refresh").
@@ -262,12 +280,25 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     try { await apiFetch(`${commentsBase}/comments/${id}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) }); refetchComments(); }
     catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to react'); }
   }, [commentsBase, refetchComments]);
-  const replyComment = useCallback(async (parentId: string, body: string) => {
-    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId }) }); refetchComments(); }
+  const replyComment = useCallback(async (parentId: string, body: string, attachmentIds: string[] = []) => {
+    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId, attachment_ids: attachmentIds }) }); refetchComments(); }
     catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to reply'); throw e; }   // keep composer open on failure
   }, [commentsBase, refetchComments]);
-  const addTopLevelComment = useCallback(async (body: string) => {
-    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, revision_number: currentRevNumber }) }); refetchComments(); toast.success('Comment added'); }
+  // Edit / delete your own comment. Both refetch so the rail, popover and highlights update together;
+  // on failure they show why and rethrow so the edit box / confirm stays put.
+  const editComment = useCallback(async (id: string, body: string) => {
+    try { await apiFetch(`${commentsBase}/comments/${id}`, { method: 'PATCH', body: JSON.stringify({ body }) }); refetchComments(); }
+    catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to save comment'); throw e; }
+  }, [commentsBase, refetchComments]);
+  const deleteComment = useCallback(async (id: string) => {
+    try {
+      await apiFetch(`${commentsBase}/comments/${id}`, { method: 'DELETE' });
+      setThreadPopover((p) => (p && p.id === id ? null : p));   // the thread is gone — close its bubble
+      refetchComments(); toast.success('Comment deleted');
+    } catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to delete comment'); throw e; }
+  }, [commentsBase, refetchComments]);
+  const addTopLevelComment = useCallback(async (body: string, attachmentIds: string[] = []) => {
+    try { await apiFetch(`${commentsBase}/comments`, { method: 'POST', body: JSON.stringify({ body, revision_number: currentRevNumber, attachment_ids: attachmentIds }) }); refetchComments(); toast.success('Comment added'); }
     catch (e) { toast.error(e instanceof Error ? e.message : 'Failed to add comment'); throw e; }
   }, [commentsBase, refetchComments, currentRevNumber]);
 
@@ -300,9 +331,26 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
 
   const myCaps = participants?.me?.capabilities ?? [];
   const meName = participants?.me?.username ?? null;
+  const commentOwner = useMemo<CommentOwner>(() => ({ meName, edit: editComment, remove: deleteComment }), [meName, editComment, deleteComment]);
   const canApprove = myCaps.includes('approve');       // human editor who can govern + doc in review
   const canComment = myCaps.includes('comment');       // any reader with access
   const canEdit = myCaps.includes('edit') || myCaps.includes('approve'); // may accept/reject suggestions
+  // The thread opened from a highlight, shown inside the document under its line (see InlineThread).
+  const inlineThread = useMemo(() => {
+    if (!threadPopover) return null;
+    const top = visibleComments.find((c) => c.id === threadPopover.id && !c.parent_comment_id);
+    if (!top) return null;
+    return {
+      id: top.id,
+      node: (
+        <InlineThread top={top}
+          childrenOf={(id) => visibleComments.filter((c) => c.parent_comment_id === id)}
+          slug={slug} uploadPath={commentFilesPath} canComment={canComment}
+          onClose={() => setThreadPopover(null)}
+          onReply={replyComment} onReact={reactComment} onToggleResolve={toggleResolveComment} />
+      ),
+    };
+  }, [threadPopover, visibleComments, slug, commentFilesPath, canComment, replyComment, reactComment, toggleResolveComment]);
   // Who can put the doc into review (open reviews for others / self). Editors + access managers.
   const canRequestReview = myCaps.includes('request_review') || myCaps.includes('edit') || myCaps.includes('manage_sharing');
   const onApprovalChanged = () => { refetchParticipants(); refetchReviews(); refetch(); };
@@ -425,9 +473,13 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       toast.success(`Published version ${published.revision_number}`);
       publishedMdRef.current = pending;
       hasDraftRef.current = false; draftMdRef.current = null;
-      viewingRef.current = null; setViewingRev(null); setViewingMd(null);   // the preview is now the live version
+      viewingRef.current = null; setViewingRev(null);   // the preview is now the live version
       setHasUnpublished(false); setSaveState('idle');
-      await refetch();
+      // Keep the editor on what was just published until the new version has loaded. Clearing the
+      // pinned content first briefly handed the editor the PREVIOUS live text (the refetch was still in
+      // flight); the editor took it, autosave stored it as a fresh draft, and reopening the document
+      // showed that old text — the edits looked lost until the next publish.
+      try { await refetch(); } finally { setViewingMd(null); }
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not publish this version');
       setSaveState('error');
@@ -440,16 +492,21 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // `revision_number` so a later reader can tell an outdated anchor from one that never matched.
   // The editor only offers the button when the selection exists verbatim in the published markdown,
   // so the anchor resolves once the draft is published.
-  const addAnchoredComment = useCallback(async (anchor: string, body: string) => {
+  const addAnchoredComment = useCallback(async (anchor: string, body: string, attachmentIds: string[] = []) => {
     try {
       await apiFetch(`/workspaces/${slug}/documents/${docId}/comments`, {
         method: 'POST',
-        body: JSON.stringify({ body, anchor_text: anchor, revision_number: viewingRef.current?.num ?? revNumRef.current ?? null }),
+        body: JSON.stringify({
+          body, anchor_text: anchor, attachment_ids: attachmentIds,
+          revision_number: viewingRef.current?.num ?? revNumRef.current ?? null,
+        }),
       });
       refetchComments();   // paint the new highlight + list it immediately (no refresh needed)
       toast.success('Comment added to the document');
+      return true;
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to add comment');
+      return false;   // tells the comment box to stay open with the draft
     }
   }, [slug, docId, refetchComments]);
 
@@ -721,6 +778,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   ) : null;
 
   return (
+    <CommentOwnerContext.Provider value={commentOwner}>
     <div className="flex h-full min-h-0 flex-col bg-background">
       {/* Header: the Documents tab bar (or, outside the Documents section, the breadcrumb) on the left;
           this document's controls on the right. */}
@@ -817,8 +875,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               bar on the right. */}
           {(editing || !!doc.stage || !!readiness || !!doc.is_locked || isUploadedKnowledge) && (
             // bg-card: the same colour as the open tab above, so the tab flows into this bar (Chrome-style).
-            <div className="shrink-0 border-b border-border bg-card px-4 py-1">
-              <div className="flex min-h-7 items-center gap-3">
+            <div className={cn('flex shrink-0 items-center border-b border-border bg-card px-4', PANEL_HEADER_H)}>
+              <div className="flex min-h-7 w-full items-center gap-3">
                 {editing && saveIndicator}
                 <div className="ml-auto flex min-w-0 items-center gap-2">
                   {editing && historyControl('toolbar')}
@@ -835,7 +893,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
           <div className="mx-auto flex min-h-full max-w-[1440px] gap-3">
             {/* Section + citations mini-map (hidden on narrow viewports), vertically centred in the viewport. */}
             <div className="hidden shrink-0 sm:block" style={{ width: 52 }}>
-              <div className="sticky top-1/2 -translate-y-1/2"><DocOutlineRail containerRef={scrollRef} items={outline} /></div>
+              <OutlineRailDock containerRef={scrollRef} items={outline} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
             {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
@@ -882,10 +940,11 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 <RichDocumentEditor
                   key={`${docId}:${editorGeneration}`}
                   value={editorValue} editable={!publishing} autofocus onChange={onEditorChange}
-                  slug={slug}
+                  slug={slug} commentUploadPath={commentFilesPath}
                   canComment={canComment}
                   comments={commentAnchors}
                   onCommentClick={onDocCommentClick}
+                  inlineThread={inlineThread}
                   onAddComment={addAnchoredComment}
                   onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
@@ -893,6 +952,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 <DocumentReadingSurface
                   slug={slug} docId={docId} md={md}
                   canComment={canComment} canEdit={canEdit} readOnly={approved}
+                  revisionNumber={currentRevNumber}
                   onDocChanged={refetch}
                   onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
@@ -920,10 +980,12 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
             workspace (once locked), as toggled from the doc toolbar. */}
         {rail && (
         <aside id="doc-side-panel" aria-label={rail === 'comments' ? 'Comments' : 'Assistant'}
-          className="flex w-[352px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+          className="relative flex shrink-0 flex-col overflow-hidden border-l border-border bg-card" style={{ width: panelWidth.width }}>
+          <PanelResizeHandle width={panelWidth.width} onWidth={panelWidth.setWidth} onReset={panelWidth.reset} min={panelWidth.min}
+            label={rail === 'comments' ? 'Resize the comments panel' : 'Resize the assistant panel'} />
           {rail === 'comments' ? (
             <>
-              <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
+              <div className={cn('flex shrink-0 items-center gap-2 border-b border-border px-3.5', PANEL_HEADER_H)}>
                 <MessageSquare className="h-4 w-4 text-muted-foreground" />
                 <span className="text-[13px] font-semibold">Comments</span>
                 {openCommentCount > 0 && (
@@ -935,7 +997,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 )}
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
-                <CommentsList slug={slug} canComment={canComment}
+                <CommentsList slug={slug} uploadPath={commentFilesPath} canComment={canComment}
                   comments={visibleComments}
                   onReply={replyComment} onReact={reactComment}
                   onToggleResolve={toggleResolveComment} onAddTopLevel={addTopLevelComment}
@@ -1016,23 +1078,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
         {sideBar}
       </div>
 
-      {/* In-document thread bubble — pops open when a comment highlight is clicked (issue: the popout
-          stopped showing in the editor). Anchored to the highlight's screen rect; reuses the shared
-          comment handlers so a reply/resolve here updates the rail + highlights at once. */}
-      {threadPopover && (() => {
-        const top = visibleComments.find((c) => c.id === threadPopover.id);
-        if (!top) return null;
-        return (
-          <ThreadPopover
-            rect={threadPopover.rect} top={top}
-            childrenOf={(id) => visibleComments.filter((c) => c.parent_comment_id === id)}
-            slug={slug} canComment={canComment}
-            onClose={() => setThreadPopover(null)}
-            onReply={replyComment} onReact={reactComment} onToggleResolve={toggleResolveComment}
-          />
-        );
-      })()}
     </div>
+    </CommentOwnerContext.Provider>
   );
 }
 
@@ -1088,7 +1135,7 @@ function DocPeopleBar({
     <RequestReviewDialog slug={slug} docId={docId} open={requestOpen} onClose={() => setRequestOpen(false)} onRequested={onApprovalChanged} />
   );
 
-  const wellDivider = <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />;
+  const wellDivider = <span aria-hidden data-people-divider="" className="mx-1 h-4 w-px shrink-0 bg-foreground/15" />;
   const avatarSize = inWell ? 'h-[26px] w-[26px]' : 'h-7 w-7';
 
   // No people resolved yet — still let an editor kick off review from a plain button.
@@ -1296,7 +1343,7 @@ function WorkspaceDocChat({ slug, docId, onApplied, seedReference }: {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {/* History — switch between this document's chats or start a new one (top-right). */}
-        <div className="flex h-9 shrink-0 items-center justify-end border-b border-border px-2">
+        <div className={cn('flex shrink-0 items-center justify-end border-b border-border px-2', PANEL_HEADER_H)}>
           <ChatHistoryPopover slug={slug} scopeDocId={docId} activeSessionId={sessionId}
             onSelect={setSessionId} onNew={start} busy={starting} />
         </div>
@@ -1514,14 +1561,14 @@ function EditableTitle({ title, editBasePath, canEdit, onRenamed }: {
 // highlight) switches to the tab holding it and scrolls its card into view + flashes it; clicking a
 // card's anchor calls `onFocusComment` to reveal it back in the document.
 function CommentsList({
-  slug, canComment, comments, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
+  slug, uploadPath, canComment, comments, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
 }: {
-  slug: string; canComment: boolean;
+  slug: string; uploadPath: string; canComment: boolean;
   comments: DocComment[];
-  onReply: (parentId: string, body: string) => Promise<void>;
+  onReply: (parentId: string, body: string, attachmentIds: string[]) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
-  onAddTopLevel: (body: string) => Promise<void>;
+  onAddTopLevel: (body: string, attachmentIds: string[]) => Promise<void>;
   focus: { id: string; nonce: number } | null;
   onFocusComment: (topId: string) => void;
 }) {
@@ -1575,83 +1622,151 @@ function CommentsList({
         </p>
       )}
       {shown.map((c) => (
-        <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} canComment={canComment}
+        <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} uploadPath={uploadPath} canComment={canComment}
           onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
           onFocus={c.anchor_text ? () => onFocusComment(c.id) : undefined} />
       ))}
 
       {/* New comments are always "open", so the composer lives on the Comments tab. */}
-      {canComment && tab === 'open' && <TopLevelComposer slug={slug} onSubmit={onAddTopLevel} />}
+      {canComment && tab === 'open' && <TopLevelComposer slug={slug} uploadPath={uploadPath} onSubmit={onAddTopLevel} />}
     </div>
   );
 }
 
-// The in-document thread bubble shown when a comment highlight is clicked. Anchored below the highlight's
-// screen rect; reuses CommentThread (reply / resolve / react) with the shared handlers, so acting here
-// updates the rail and highlights too.
-function ThreadPopover({
-  rect, top, childrenOf, slug, canComment, onClose, onReply, onReact, onToggleResolve,
+// The thread opened from a comment highlight, shown INSIDE the document right under the highlighted
+// line — like a GitHub pull-request review thread: the text below moves down instead of being covered.
+// Header (Comment · N replies · Resolve · ✕), the quoted text, each message beside its avatar with its
+// replies indented, then "Reply…" which opens the full comment box (Write / Preview, formatting, files).
+// Uses the shared handlers, so acting here updates the rail and highlights too.
+function InlineThread({
+  top, childrenOf, slug, uploadPath, canComment, onClose, onReply, onReact, onToggleResolve,
 }: {
-  rect: DOMRect; top: DocComment; childrenOf: (id: string) => DocComment[];
-  slug: string; canComment: boolean; onClose: () => void;
-  onReply: (parentId: string, body: string) => Promise<void>;
+  top: DocComment; childrenOf: (id: string) => DocComment[];
+  slug: string; uploadPath: string; canComment: boolean; onClose: () => void;
+  onReply: (parentId: string, body: string, attachmentIds: string[]) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
 }) {
-  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
-  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-  const left = Math.min(Math.max(rect.left, 12), vw - 360);
-  // Bound the popover to whatever room the highlight leaves — below it by default, flipped above when
-  // there's more room there — and let its body scroll inside that. Without a real height cap a long
-  // thread ran off the bottom of the screen with no way to reach it (issue: "unable to scroll").
-  const margin = 16;
-  const spaceBelow = vh - (rect.bottom + 8) - margin;
-  const spaceAbove = rect.top - 8 - margin;
-  const placeAbove = spaceBelow < 240 && spaceAbove > spaceBelow;
-  const maxHeight = Math.max(200, placeAbove ? spaceAbove : spaceBelow);
+  const countReplies = (id: string): number => childrenOf(id).reduce((n, r) => n + 1 + countReplies(r.id), 0);
+  const replyCount = countReplies(top.id);
+  const [replying, setReplying] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Bring the thread into view when it opens (it may open near the bottom of the screen).
+  useEffect(() => { rootRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [top.id]);
+
   return (
-    <>
-      <div className="fixed inset-0 z-40" onMouseDown={onClose} />
-      <div className="fixed z-50 flex w-[340px] flex-col rounded-xl border border-border bg-popover shadow-xl"
-        style={{ left, maxHeight, ...(placeAbove ? { bottom: vh - rect.top + 8 } : { top: rect.bottom + 8 }) }}
-        onMouseDown={(e) => e.stopPropagation()}>
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-          <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
-          <span className="flex-1 text-[12px] font-semibold">Comment</span>
-          <button onClick={onClose} className="text-muted-foreground hover:text-foreground" aria-label="Close">
+    <div ref={rootRef} role="region" aria-label="Comment thread" data-inline-thread={top.id}
+      className="w-full overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm"
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); onClose(); } }}>
+      <div className="flex items-center gap-2 border-b border-border bg-muted/40 px-3.5 py-2">
+        <MessageSquare aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
+        <span className="text-[12.5px] font-semibold">Comment</span>
+        {replyCount > 0 && <span className="text-[12px] text-muted-foreground">· {replyCount} {replyCount === 1 ? 'reply' : 'replies'}</span>}
+        {top.resolved && <span className="text-[12px] text-success">· resolved</span>}
+        <div className="ml-auto flex items-center gap-3">
+          {canComment && (
+            <button type="button" onClick={() => onToggleResolve(top.id)}
+              className="text-[12px] font-medium text-muted-foreground hover:text-foreground">
+              {top.resolved ? 'Reopen' : 'Resolve conversation'}
+            </button>
+          )}
+          <button type="button" onClick={onClose} className="text-muted-foreground hover:text-foreground" aria-label="Close thread" title="Close (Esc)">
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2.5">
-          <CommentThread c={top} childrenOf={childrenOf} slug={slug} canComment={canComment}
-            onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve} />
+      </div>
+      <div className="px-3.5 py-2.5">
+        {top.anchor_text && (
+          <div title={top.anchor_text}
+            className="mb-2 truncate rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[12px] italic text-muted-foreground">
+            “{top.anchor_text}”
+          </div>
+        )}
+        <PopoverMessage c={top} slug={slug} childrenOf={childrenOf} canComment={canComment} onReact={onReact} />
+      </div>
+      {canComment && (
+        <div className="border-t border-border bg-muted/20 px-3.5 py-2.5">
+          {replying ? (
+            <CommentComposer slug={slug} uploadPath={uploadPath} placeholder="Reply… @ to mention" submitLabel="Reply"
+              onCancel={() => setReplying(false)}
+              onSubmit={async (body, ids) => { await onReply(top.id, body, ids); setReplying(false); }} />
+          ) : (
+            <button type="button" onClick={() => setReplying(true)}
+              className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-left text-[13px] text-muted-foreground hover:border-primary/50 hover:text-foreground">
+              Reply…
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// One message in the in-document popover: avatar beside the name, time and text, reactions on the right;
+// its replies follow, indented under a thin line. Recurses for replies to replies.
+function PopoverMessage({
+  c, slug, childrenOf, canComment, onReact, depth = 0,
+}: {
+  c: DocComment; slug: string; childrenOf: (id: string) => DocComment[]; canComment: boolean;
+  onReact: (id: string, emoji: string) => void; depth?: number;
+}) {
+  const replies = childrenOf(c.id);
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className={cn(depth > 0 && 'mt-2 border-l-2 border-border pl-3')} data-popover-comment-id={c.id}>
+      <div className="flex items-start gap-2.5">
+        <span aria-hidden className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white"
+          style={{ background: avatarColor(c.author_username || '?') }}>
+          {initials(c.author_username)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-1.5 text-[12px] text-muted-foreground">
+            <span className="font-semibold text-foreground">{c.author_username || 'Someone'}</span>
+            {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
+            {c.edited_at && <span title={`Edited ${when(c.edited_at).abs}`}>· edited</span>}
+            <OwnCommentMenu id={c.id} author={c.author_username} onEdit={() => setEditing(true)} className="ml-auto" />
+          </div>
+          {editing
+            ? <CommentEditBox id={c.id} slug={slug} initial={c.body} onDone={() => setEditing(false)} />
+            : <MarkdownText content={c.body} className="text-[13px] leading-[19px]" />}
+          <CommentFiles attachments={c.attachments} />
+        </div>
+        <div className="shrink-0">
+          <RailReactions reactions={c.reactions || {}} onReact={(e) => onReact(c.id, e)} readOnly={!canComment} pickerAlign="right" />
         </div>
       </div>
-    </>
+      {replies.map((r) => (
+        <PopoverMessage key={r.id} c={r} slug={slug} childrenOf={childrenOf} canComment={canComment} onReact={onReact} depth={depth + 1} />
+      ))}
+    </div>
   );
 }
 
 // A single comment card + its nested replies + an inline reply composer. Recurses so replies-to-replies
 // nest (arbitrary depth), mirroring line-comments-view's CommentCard in a compact card styling.
 function CommentThread({
-  c, childrenOf, depth = 0, slug, canComment, onReply, onReact, onToggleResolve, onFocus,
+  c, childrenOf, depth = 0, slug, uploadPath, canComment, onReply, onReact, onToggleResolve, onFocus,
 }: {
-  c: DocComment; childrenOf: (id: string) => DocComment[]; depth?: number; slug: string; canComment: boolean;
-  onReply: (parentId: string, body: string) => Promise<void>;
+  c: DocComment; childrenOf: (id: string) => DocComment[]; depth?: number; slug: string; uploadPath: string; canComment: boolean;
+  onReply: (parentId: string, body: string, attachmentIds: string[]) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
   /** Reveal this thread's anchor in the document (only wired at depth 0 for anchored threads). */
   onFocus?: () => void;
 }) {
   const [replyOpen, setReplyOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const replies = childrenOf(c.id);
+  const files = useCommentFiles(uploadPath);
+  const drop = useFileDrop(files);
 
   const submit = async () => {
-    if (!draft.trim() || busy) return;
+    if (!draft.trim() || busy || files.uploading) return;
     setBusy(true);
-    try { await onReply(c.id, draft.trim()); setDraft(''); setReplyOpen(false); } finally { setBusy(false); }
+    try { await onReply(c.id, draft.trim(), files.ids); setDraft(''); files.clear(); setReplyOpen(false); } finally { setBusy(false); }
   };
 
   return (
@@ -1659,18 +1774,20 @@ function CommentThread({
       <div className={cn('rounded-[10px] p-2.5',
         depth === 0 ? 'border border-border bg-card' : 'bg-muted/50',   // replies: borderless + tinted, so the tree reads
         c.resolved && 'opacity-60')}>
-        <div className="mb-1 flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+        <div className="mb-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
           <span className="flex h-5 w-5 items-center justify-center rounded-full text-[8.5px] font-semibold text-white" style={{ background: avatarColor(c.author_username || '?') }}>
             {initials(c.author_username)}
           </span>
           <span className="font-semibold text-foreground">{c.author_username || 'Someone'}</span>
           {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
+          {c.edited_at && <span title={`Edited ${when(c.edited_at).abs}`}>· edited</span>}
           {c.resolved && <span className="text-success">· resolved</span>}
           {canComment && (
             <button type="button" className="ml-auto hover:text-foreground" onClick={() => onToggleResolve(c.id)}>
               {c.resolved ? 'Reopen' : 'Resolve'}
             </button>
           )}
+          <OwnCommentMenu id={c.id} author={c.author_username} onEdit={() => setEditing(true)} className={canComment ? '' : 'ml-auto'} />
         </div>
         {c.anchor_text && (onFocus ? (
           <button type="button" onClick={onFocus} title="Jump to this text in the document"
@@ -1680,16 +1797,22 @@ function CommentThread({
         ) : (
           <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{c.anchor_text}”</div>
         ))}
-        <MarkdownText content={c.body} className="text-[12.5px] leading-[18px]" />
+        {editing
+          ? <CommentEditBox id={c.id} slug={slug} initial={c.body} onDone={() => setEditing(false)} />
+          : <MarkdownText content={c.body} className="text-[12.5px] leading-[18px]" />}
+        <CommentFiles attachments={c.attachments} />
         <RailReactions reactions={c.reactions || {}} onReact={(e) => onReact(c.id, e)} readOnly={!canComment} />
 
         {canComment && (replyOpen ? (
-          <div className="mt-2">
+          <div className="relative mt-2 rounded-md" {...drop.handlers}>
+            {drop.dragging && <DropOverlay />}
             <MentionTextarea slug={slug} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
-              autoFocus placeholder="Reply… @ people" className="text-sm" />
-            <div className="mt-1 flex justify-end gap-2">
-              <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => { setReplyOpen(false); setDraft(''); }}>Cancel</Button>
-              <Button size="sm" className="h-7 px-3 text-xs" onClick={submit} disabled={busy || !draft.trim()}>
+              autoFocus placeholder="Reply… @ people — paste or drop files" className="text-sm" />
+            <ComposerFileStrip files={files} className="mt-1.5" />
+            <div className="mt-1 flex items-center justify-end gap-2">
+              <AttachButton files={files} className="mr-auto" />
+              <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => { setReplyOpen(false); setDraft(''); files.clear(); }}>Cancel</Button>
+              <Button size="sm" className="h-7 px-3 text-xs" onClick={submit} disabled={busy || files.uploading || !draft.trim()}>
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Reply'}
               </Button>
             </div>
@@ -1701,7 +1824,7 @@ function CommentThread({
         ))}
       </div>
       {replies.map((r) => (
-        <CommentThread key={r.id} c={r} childrenOf={childrenOf} depth={depth + 1} slug={slug} canComment={canComment}
+        <CommentThread key={r.id} c={r} childrenOf={childrenOf} depth={depth + 1} slug={slug} uploadPath={uploadPath} canComment={canComment}
           onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve} />
       ))}
     </div>
@@ -1711,7 +1834,11 @@ function CommentThread({
 // Reaction chips + an add-reaction picker (compact variant of line-comments-view's ReactionBar).
 // Clicking an existing chip toggles your own reaction; the "+" opens a small palette. Read-only shows
 // existing chips only (no toggling, no picker).
-function RailReactions({ reactions, onReact, readOnly }: { reactions: Reactions; onReact: (emoji: string) => void; readOnly: boolean }) {
+// `pickerAlign="right"` opens the emoji palette leftwards from its button — for a button that sits at the
+// right edge of its container (the in-document popover), where a rightward palette is cut off.
+function RailReactions({ reactions, onReact, readOnly, pickerAlign = 'left' }: {
+  reactions: Reactions; onReact: (emoji: string) => void; readOnly: boolean; pickerAlign?: 'left' | 'right';
+}) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const chips = Object.entries(reactions).filter(([, v]) => v.count > 0);
   if (readOnly && chips.length === 0) return null;
@@ -1737,7 +1864,7 @@ function RailReactions({ reactions, onReact, readOnly }: { reactions: Reactions;
           {pickerOpen && (
             <>
               <div className="fixed inset-0 z-10" onClick={() => setPickerOpen(false)} />
-              <div className="absolute left-0 z-20 mt-1 flex gap-0.5 rounded-md border bg-popover p-1 shadow-md">
+              <div className={cn('absolute z-20 mt-1 flex gap-0.5 rounded-md border bg-popover p-1 shadow-md', pickerAlign === 'right' ? 'right-0' : 'left-0')}>
                 {QUICK_EMOJIS.map((e) => (
                   <button key={e} type="button" className="rounded px-1 py-0.5 text-sm hover:bg-accent"
                     onClick={() => { onReact(e); setPickerOpen(false); }}>
@@ -1756,20 +1883,27 @@ function RailReactions({ reactions, onReact, readOnly }: { reactions: Reactions;
 // Bottom composer for a new top-level (doc-level) comment. The comments POST accepts a body-only
 // payload (no line anchor) — confirmed against the live API — so we can add a comment without a line
 // selection.
-function TopLevelComposer({ slug, onSubmit }: { slug: string; onSubmit: (body: string) => Promise<void> }) {
+function TopLevelComposer({ slug, uploadPath, onSubmit }: {
+  slug: string; uploadPath: string; onSubmit: (body: string, attachmentIds: string[]) => Promise<void>;
+}) {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
+  const files = useCommentFiles(uploadPath);
+  const drop = useFileDrop(files);
   const submit = async () => {
-    if (!draft.trim() || busy) return;
+    if (!draft.trim() || busy || files.uploading) return;
     setBusy(true);
-    try { await onSubmit(draft.trim()); setDraft(''); } finally { setBusy(false); }
+    try { await onSubmit(draft.trim(), files.ids); setDraft(''); files.clear(); } finally { setBusy(false); }
   };
   return (
-    <div className="rounded-[12px] border border-border bg-card p-2.5">
+    <div className="relative rounded-[12px] border border-border bg-card p-2.5" {...drop.handlers}>
+      {drop.dragging && <DropOverlay />}
       <MentionTextarea slug={slug} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
-        placeholder="Comment or @mention…" className="text-sm" />
-      <div className="mt-1 flex justify-end">
-        <Button size="sm" className="h-8 px-3 text-xs" onClick={submit} disabled={busy || !draft.trim()}>
+        placeholder="Comment or @mention… paste or drop files" className="text-sm" />
+      <ComposerFileStrip files={files} className="mt-1.5" />
+      <div className="mt-1 flex items-center justify-end gap-2">
+        <AttachButton files={files} className="mr-auto" />
+        <Button size="sm" className="h-8 px-3 text-xs" onClick={submit} disabled={busy || files.uploading || !draft.trim()}>
           {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Comment'}
         </Button>
       </div>
@@ -1862,6 +1996,7 @@ function StageControl({ slug, docId, stage, onChanged }: { slug: string; docId: 
         ))}
       </span>
     )}
+    <StageMapInfo stages={stages ?? undefined} currentPhase={stage.phase} className={showProgress ? '' : 'mr-1'} />
     </span>
   );
 }

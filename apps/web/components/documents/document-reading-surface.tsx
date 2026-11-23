@@ -5,8 +5,9 @@
  *
  *   • anchored comments appear as inline highlights (with a count badge) exactly where they were
  *     made; clicking one opens its thread (replies + resolve) right there;
- *   • selecting any text pops a small menu — "Add comment" (opens a composer whose comment is
- *     anchored to the selection) or "Add to chat";
+ *   • hovering a line shows a comment button in the gutter, and selecting any text pops a small menu
+ *     ("Add comment" or "Add to chat"). Either opens the GitHub-style comment box right under that
+ *     line, anchored to the line's (or the selection's) text;
  *   • a pending track-changes suggestion (POST …/suggestions) renders inline as an Approve / Reject
  *     diff card in place of the line it edits — the same card an AI edit uses, attributed to its
  *     author (e.g. Bob). Approve calls the human-gated accept endpoint (splices a new revision).
@@ -15,21 +16,25 @@
  * The markdown is split into segments so a suggestion card can sit exactly at its anchored line.
  */
 
-import { useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApi, apiFetch } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { useMermaidHydration } from './use-mermaid-hydration';
 import { useVisualBlockHydration } from './use-visual-block-hydration';
-import { MentionTextarea } from '@/components/mention-textarea';
+import { CommentComposer } from './comment-composer';
+import { CommentFiles, type CommentFileItem } from './comment-files';
+import { blockText, boxAnchorFor, commentableBlock, markAcrossTags, ownHeight } from './comment-anchor';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { relativeTime as when } from '@/lib/relative-time';
 import { slugifyHeading } from '@/components/documents/doc-outline-rail';
-import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight, Loader2 } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight } from 'lucide-react';
 
 interface DocComment {
   id: string; parent_comment_id: string | null; body: string;
   author_username?: string; resolved?: boolean; anchor_text?: string | null; created_at?: string;
+  attachments?: CommentFileItem[];
 }
 interface Suggestion {
   id: string; author_username?: string; status: string;
@@ -52,11 +57,13 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 interface Thread { topId: string; anchor: string; count: number; resolved: boolean }
 
 export function DocumentReadingSurface({
-  slug, docId, md, canComment, canEdit, readOnly, onDocChanged, onAddToChat,
+  slug, docId, md, canComment, canEdit, readOnly, onDocChanged, onAddToChat, revisionNumber,
 }: {
   slug: string; docId: string; md: string;
   canComment: boolean; canEdit: boolean; readOnly: boolean;
   onDocChanged: () => void; onAddToChat?: (quote: string) => void;
+  /** The version being read — recorded on each new comment so it stays with that version. */
+  revisionNumber?: number | null;
 }) {
   const base = `/workspaces/${slug}/documents/${docId}`;
   const { data: commentsRaw, refetch: refetchComments } = useApi<DocComment[]>(`${base}/comments`);
@@ -65,17 +72,27 @@ export function DocumentReadingSurface({
   const suggestions = useMemo(() => (Array.isArray(suggRaw) ? suggRaw : []).filter((s) => s.status === 'pending'), [suggRaw]);
 
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [menu, setMenu] = useState<{ top: number; left: number; quote: string } | null>(null);
-  const [composer, setComposer] = useState<{ top: number; left: number; quote: string } | null>(null);
-  const [thread, setThread] = useState<{ topId: string; top: number; left: number } | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<{ top: number; left: number; quote: string; target: Element | null } | null>(null);
+  // The line under the pointer (gets the gutter comment button) …
+  const [hover, setHover] = useState<{ el: HTMLElement; top: number; height: number } | null>(null);
+  // … and the comment box that is open under a line: a host element placed right after the line's
+  // block, which the box is rendered into (a portal), so it sits in the flow of the document.
+  const [box, setBox] = useState<{ host: HTMLElement; quote: string } | null>(null);
+  const boxRef = useRef<{ host: HTMLElement; quote: string } | null>(null);
+  // … and the thread opened from a highlight: also in the flow, in its own host right after the line.
+  const [thread, setThread] = useState<{ topId: string; host: HTMLElement } | null>(null);
+  const threadRef = useRef<{ topId: string; host: HTMLElement } | null>(null);
 
   // Threads = top-level comments; replies hang off parent_comment_id.
-  const topLevel = comments.filter((c) => !c.parent_comment_id);
   const repliesOf = (id: string) => comments.filter((c) => c.parent_comment_id === id);
-  const threads: Thread[] = topLevel
-    .filter((c) => c.anchor_text)
-    .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, count: 1 + repliesOf(c.id).length, resolved: !!c.resolved }))
-    .sort((a, b) => b.anchor.length - a.anchor.length); // longer anchors first, so a shorter one can't pre-empt
+  // Memoised, so the body below is only rebuilt when the comments or suggestions really change —
+  // not on every hover or menu state change.
+  const threads = useMemo<Thread[]>(() => comments
+    .filter((c) => !c.parent_comment_id && c.anchor_text)
+    .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, count: 1 + comments.filter((r) => r.parent_comment_id === c.id).length, resolved: !!c.resolved }))
+    .sort((a, b) => b.anchor.length - a.anchor.length), // longer anchors first, so a shorter one can't pre-empt
+  [comments]);
 
   // Build the body: markdown split into segments, with a suggestion card replacing its anchored line(s).
   const segments = useMemo(() => buildSegments(md, suggestions, threads), [md, suggestions, threads]);
@@ -98,8 +115,11 @@ export function DocumentReadingSurface({
     const quote = sel.toString().trim();
     if (!quote) { setMenu(null); return; }
     const r = range.getBoundingClientRect();
-    setThread(null);
-    setMenu({ top: r.top - 46, left: r.left + r.width / 2, quote });
+    // The box opens under the block the selection ends in.
+    const end = range.endContainer;
+    const target = end.nodeType === 1 ? (end as Element) : end.parentElement;
+    closeThread();
+    setMenu({ top: r.top - 46, left: r.left + r.width / 2, quote, target });
   };
 
   // — click an inline highlight → open its thread —
@@ -107,25 +127,91 @@ export function DocumentReadingSurface({
     const mark = (e.target as HTMLElement).closest?.('mark[data-thread]') as HTMLElement | null;
     if (!mark) return;
     const topId = mark.dataset.thread!;
-    const r = mark.getBoundingClientRect();
     setMenu(null);
-    setThread({ topId, top: r.bottom + 8, left: Math.min(r.left, window.innerWidth - 360) });
+    if (threadRef.current?.topId === topId) return;          // already open under this line
+    const root = bodyRef.current;
+    const anchor = root ? boxAnchorFor(mark, root) : null;
+    if (!anchor) return;
+    threadRef.current?.host.remove();
+    const host = document.createElement(anchor.tagName === 'LI' ? 'li' : 'div');
+    host.className = 'doc-line-thread';
+    host.style.cssText = 'list-style:none;margin:8px 0 12px;max-width:760px;';
+    anchor.after(host);
+    threadRef.current = { topId, host };
+    setThread({ topId, host });
   };
+  const closeThread = useCallback(() => {
+    threadRef.current?.host.remove();
+    threadRef.current = null;
+    setThread(null);
+  }, []);
+  useEffect(() => () => { threadRef.current?.host.remove(); }, []);
+  useEffect(() => { if (thread && !thread.host.isConnected) closeThread(); }, [segments, thread, closeThread]);
 
-  const addComment = async (body: string, anchor: string) => {
+  // — the comment box under a line —
+  const closeBox = useCallback(() => {
+    boxRef.current?.host.remove();
+    boxRef.current = null;
+    setBox(null);
+  }, []);
+  const openBoxAt = (target: Element | null, quote: string) => {
+    const root = bodyRef.current;
+    const anchor = root ? boxAnchorFor(target, root) : null;
+    if (!anchor || !quote.trim()) return;
+    boxRef.current?.host.remove();
+    const host = document.createElement(anchor.tagName === 'LI' ? 'li' : 'div');
+    host.className = 'doc-line-composer';
+    host.style.cssText = 'list-style:none;margin:8px 0;max-width:760px;';
+    anchor.after(host);
+    boxRef.current = { host, quote };
+    setHover(null);
+    setMenu(null);
+    setBox({ host, quote });
+  };
+  // Remove the host if the page unmounts while a box is open; and if the document body is redrawn
+  // (new comments / a new version) the host goes with it, so drop the box state too.
+  useEffect(() => () => { boxRef.current?.host.remove(); }, []);
+  useEffect(() => { if (box && !box.host.isConnected) closeBox(); }, [segments, box, closeBox]);
+
+  const addLineComment = async (body: string, attachmentIds: string[] = []) => {
+    const quote = boxRef.current?.quote;
+    if (!quote) return;
     try {
-      await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body, anchor_text: anchor }) });
+      await apiFetch(`${base}/comments`, {
+        method: 'POST',
+        body: JSON.stringify({
+          body, anchor_text: quote, attachment_ids: attachmentIds,
+          ...(revisionNumber != null ? { revision_number: revisionNumber } : {}),
+        }),
+      });
       window.getSelection()?.removeAllRanges();
-      setComposer(null);
+      closeBox();
       refetchComments();
       toast.success('Comment added to the document');
-    } catch (err: any) { toast.error(err?.message || 'Failed to add comment'); }
+    } catch (err: any) { toast.error(err?.message || 'Failed to add comment'); }   // the box stays open with the draft
   };
-  const reply = async (parentId: string, anchor: string | null | undefined, body: string) => {
+
+  // — hovering a line → the gutter comment button —
+  const onWrapMove = (e: React.MouseEvent) => {
+    if (!canComment || readOnly || boxRef.current) return;
+    const root = bodyRef.current;
+    const wrap = wrapRef.current;
+    if (!root || !wrap || !root.contains(e.target as Node)) return;   // over the gutter: keep the button
+    const el = commentableBlock(e.target as Element, root);
+    if (!el) return;
+    setHover((cur) => {
+      if (cur?.el === el) return cur;
+      return { el, top: el.getBoundingClientRect().top - wrap.getBoundingClientRect().top, height: ownHeight(el) };
+    });
+  };
+
+  // Resolves true when the reply was posted; false (after saying why) keeps the reply box and its draft.
+  const reply = async (parentId: string, anchor: string | null | undefined, body: string): Promise<boolean> => {
     try {
       await apiFetch(`${base}/comments`, { method: 'POST', body: JSON.stringify({ body, parent_comment_id: parentId, anchor_text: anchor ?? null }) });
       refetchComments();
-    } catch (err: any) { toast.error(err?.message || 'Failed to reply'); }
+      return true;
+    } catch (err: any) { toast.error(err?.message || 'Failed to reply'); return false; }
   };
   const toggleResolve = async (id: string) => {
     try { await apiFetch(`${base}/comments/${id}/resolve`, { method: 'PATCH' }); refetchComments(); }
@@ -143,16 +229,37 @@ export function DocumentReadingSurface({
   return (
     <>
       <CmtStyles />
-      <div ref={bodyRef} onMouseUp={onMouseUp} onClick={onClick}>
-        {segments.map((seg, i) => seg.kind === 'html' ? (
-          <div key={i} className="prose prose-sm max-w-none dark:prose-invert [&_mark.doc-cmt]:cursor-pointer"
-            dangerouslySetInnerHTML={{ __html: seg.html }} />
-        ) : (
-          <SuggestionCard key={i} s={seg.suggestion} canEdit={canEdit && !readOnly}
-            onApprove={() => decideSuggestion(seg.suggestion.id, 'accept')}
-            onReject={() => decideSuggestion(seg.suggestion.id, 'reject')} />
-        ))}
+      {/* The wrapper reaches 40px into the card's left padding: that strip is the gutter the comment
+          button lives in, and being inside the wrapper keeps the button while the pointer travels to it. */}
+      <div ref={wrapRef} className="relative -ml-10 pl-10" onMouseMove={onWrapMove} onMouseLeave={() => setHover(null)}>
+        {hover && canComment && !readOnly && !box && (
+          <>
+            <div aria-hidden className="pointer-events-none absolute right-0 left-9 rounded-md bg-primary/[0.05]"
+              style={{ top: hover.top - 2, height: hover.height + 4 }} />
+            <button type="button" aria-label="Comment on this line" title="Comment on this line"
+              onClick={() => openBoxAt(hover.el, blockText(hover.el))}
+              className="absolute left-1 z-10 grid h-7 w-7 place-items-center rounded-md bg-primary text-primary-foreground shadow-sm outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              style={{ top: hover.top - 2 }}>
+              <MessageSquarePlus aria-hidden className="h-3.5 w-3.5" />
+            </button>
+          </>
+        )}
+        <div ref={bodyRef} onMouseUp={onMouseUp} onClick={onClick}>
+          {segments.map((seg, i) => seg.kind === 'html' ? (
+            <HtmlSegment key={i} html={seg.html} />
+          ) : (
+            <SuggestionCard key={i} s={seg.suggestion} canEdit={canEdit && !readOnly}
+              onApprove={() => decideSuggestion(seg.suggestion.id, 'accept')}
+              onReject={() => decideSuggestion(seg.suggestion.id, 'reject')} />
+          ))}
+        </div>
       </div>
+
+      {/* the comment box, rendered into its host under the line */}
+      {box && createPortal(
+        <CommentComposer slug={slug} uploadPath={`${base}/attachments`} quote={box.quote} onCancel={closeBox} onSubmit={addLineComment} />,
+        box.host,
+      )}
 
       {/* selection menu */}
       {menu && (
@@ -160,7 +267,7 @@ export function DocumentReadingSurface({
           <div className="fixed inset-0 z-40" onMouseDown={() => setMenu(null)} />
           <div className="fixed z-50 flex -translate-x-1/2 overflow-hidden rounded-lg border border-border bg-popover shadow-lg"
             style={{ top: menu.top, left: menu.left }} onMouseDown={(e) => e.preventDefault()}>
-            <button onClick={() => { setComposer({ ...menu }); setMenu(null); }}
+            <button onClick={() => { openBoxAt(menu.target, menu.quote); window.getSelection()?.removeAllRanges(); }}
               className="flex items-center gap-1.5 px-3 py-2 text-[12.5px] font-medium hover:bg-muted">
               <MessageSquarePlus className="h-3.5 w-3.5 text-primary" /> Add comment
             </button>
@@ -173,29 +280,28 @@ export function DocumentReadingSurface({
         </>
       )}
 
-      {/* comment composer */}
-      {composer && (
-        <>
-          <div className="fixed inset-0 z-40" onMouseDown={() => { setComposer(null); window.getSelection()?.removeAllRanges(); }} />
-          <Composer top={composer.top} left={composer.left} quote={composer.quote} slug={slug}
-            onCancel={() => { setComposer(null); window.getSelection()?.removeAllRanges(); }}
-            onSubmit={(body) => addComment(body, composer.quote)} />
-        </>
-      )}
-
       {/* thread popover */}
-      {thread && activeTop && (
-        <>
-          <div className="fixed inset-0 z-40" onMouseDown={() => setThread(null)} />
-          <ThreadCard top={thread.top} left={thread.left} top_comment={activeTop} replies={repliesOf(activeTop.id)}
-            canComment={canComment} onClose={() => setThread(null)}
-            onReply={(body) => reply(activeTop.id, activeTop.anchor_text, body)}
-            onToggleResolve={() => toggleResolve(activeTop.id)} />
-        </>
+      {thread && activeTop && createPortal(
+        <ThreadCard slug={slug} top_comment={activeTop} replies={repliesOf(activeTop.id)}
+          canComment={canComment} onClose={closeThread}
+          onReply={(body) => reply(activeTop.id, activeTop.anchor_text, body)}
+          onToggleResolve={() => toggleResolve(activeTop.id)} />,
+        thread.host,
       )}
     </>
   );
 }
+
+// One chunk of the rendered document. Memoised on purpose: React 19 re-assigns `innerHTML` whenever a
+// component with `dangerouslySetInnerHTML` re-renders, which would throw away the text selection, the
+// hovered line and any comment box placed inside the document. With `memo` it only re-renders when the
+// HTML itself changes.
+const HtmlSegment = memo(function HtmlSegment({ html }: { html: string }) {
+  return (
+    <div className="prose prose-sm max-w-none dark:prose-invert [&_mark.doc-cmt]:cursor-pointer"
+      dangerouslySetInnerHTML={{ __html: html }} />
+  );
+});
 
 // —— body builder ——————————————————————————————————————————————————————————
 type Segment = { kind: 'html'; html: string } | { kind: 'suggestion'; suggestion: Suggestion };
@@ -223,9 +329,14 @@ function annotate(html: string, threads: Thread[]): string {
     for (const part of parts) {
       const needle = esc(part);
       const idx = out.indexOf(needle);
-      if (idx === -1) continue;
-      const mark = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}" data-thread="${t.topId}" data-count="${t.count}">${needle}</mark>`;
-      out = out.slice(0, idx) + mark + out.slice(idx + needle.length);
+      const open = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}" data-thread="${t.topId}" data-count="${t.count}">`;
+      if (idx === -1) {
+        // The text may be split by inline formatting (bold, links…): highlight each piece of it.
+        const wrapped = markAcrossTags(out, part, open);
+        if (wrapped) out = wrapped;
+        continue;
+      }
+      out = out.slice(0, idx) + open + needle + '</mark>' + out.slice(idx + needle.length);
     }
   }
   return out;
@@ -300,47 +411,27 @@ function SuggestionCard({ s, canEdit, onApprove, onReject }: { s: Suggestion; ca
   );
 }
 
-// —— composer + thread ————————————————————————————————————————————————————
-function Composer({ top, left, quote, slug, onCancel, onSubmit }: { top: number; left: number; quote: string; slug: string; onCancel: () => void; onSubmit: (b: string) => void }) {
-  const [body, setBody] = useState('');
-  const [busy, setBusy] = useState(false);
-  const clampedLeft = Math.min(Math.max(left, 150), (typeof window !== 'undefined' ? window.innerWidth : 1200) - 150);
-  const submit = async () => { if (!body.trim() || busy) return; setBusy(true); try { await onSubmit(body.trim()); } finally { setBusy(false); } };
-  return (
-    <div className="fixed z-50 w-[280px] -translate-x-1/2 rounded-xl border border-border bg-popover p-3 shadow-xl"
-      style={{ top: top + 8, left: clampedLeft }} onMouseDown={(e) => e.stopPropagation()}>
-      <div className="mb-2 rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{quote}”</div>
-      {/* @mention people/issues/docs while composing (same typeahead the Comments rail uses). */}
-      <MentionTextarea slug={slug} autoFocus rows={3} value={body} onChange={(e) => setBody(e.target.value)} placeholder="Add a comment… @ to mention"
-        className="w-full resize-none rounded-md border border-border bg-background px-2.5 py-2 text-[13px] outline-none focus:border-primary"
-        onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submit(); }} />
-      <div className="mt-2 flex justify-end gap-2">
-        <button onClick={onCancel} className="rounded-md px-2.5 py-1.5 text-[12px] font-medium text-muted-foreground hover:bg-muted">Cancel</button>
-        <button onClick={submit} disabled={!body.trim() || busy}
-          className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-[12px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50">
-          {busy && <Loader2 className="h-3 w-3 animate-spin" />} Comment
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function ThreadCard({ top, left, top_comment, replies, canComment, onClose, onReply, onToggleResolve }: {
-  top: number; left: number; top_comment: DocComment; replies: DocComment[]; canComment: boolean;
-  onClose: () => void; onReply: (b: string) => void; onToggleResolve: () => void;
+// —— thread ———————————————————————————————————————————————————————————————
+function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, onToggleResolve }: {
+  slug: string; top_comment: DocComment; replies: DocComment[]; canComment: boolean;
+  onClose: () => void; onReply: (b: string) => Promise<boolean>; onToggleResolve: () => void;
 }) {
-  const [reply, setReply] = useState('');
+  // GitHub-style review thread, in the flow under its line: the messages, then "Reply…" which opens the
+  // full comment box. Esc or ✕ closes it.
+  const [replying, setReplying] = useState(false);
   const all = [top_comment, ...replies];
-  const submit = () => { if (reply.trim()) { onReply(reply.trim()); setReply(''); } };
   return (
-    <div className="fixed z-50 w-[330px] rounded-xl border border-border bg-popover shadow-xl" style={{ top, left }} onMouseDown={(e) => e.stopPropagation()}>
-      <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+    <div role="region" aria-label="Comment thread" data-inline-thread={top_comment.id}
+      className="w-full overflow-hidden rounded-xl border border-border bg-card shadow-sm"
+      onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); onClose(); } }}>
+      <div className="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-2">
         <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="flex-1 text-[12px] font-semibold">{all.length} comment{all.length === 1 ? '' : 's'}</span>
-        {canComment && <button onClick={onToggleResolve} className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground">{top_comment.resolved ? 'Reopen' : 'Resolve'}</button>}
-        <button onClick={onClose} className="text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
+        {canComment && <button onClick={onToggleResolve} className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground">{top_comment.resolved ? 'Reopen' : 'Resolve conversation'}</button>}
+        <button onClick={onClose} aria-label="Close thread" title="Close (Esc)" className="text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
       </div>
-      <div className="max-h-[280px] space-y-3 overflow-y-auto p-3">
+      <div className="space-y-3 p-3">
         {top_comment.anchor_text && <div className="rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{top_comment.anchor_text}”</div>}
         {all.map((c) => (
           <div key={c.id} className="flex gap-2">
@@ -351,17 +442,23 @@ function ThreadCard({ top, left, top_comment, replies, canComment, onClose, onRe
                 {c.created_at && <span className="text-[11px] text-muted-foreground">{when(c.created_at).rel}</span>}
               </div>
               <p className="mt-0.5 whitespace-pre-wrap text-[12.5px] leading-[18px]">{c.body}</p>
+              <CommentFiles attachments={c.attachments} />
             </div>
           </div>
         ))}
       </div>
       {canComment && (
-        <div className="flex items-center gap-2 border-t border-border p-2.5">
-          <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <input value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Reply…"
-            onKeyDown={(e) => { if (e.key === 'Enter') submit(); }}
-            className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-[12.5px] outline-none focus:border-primary" />
-          <button onClick={submit} disabled={!reply.trim()} className="rounded-md bg-primary px-2.5 py-1.5 text-[12px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50">Reply</button>
+        <div className="border-t border-border bg-muted/20 p-2.5">
+          {replying ? (
+            <CommentComposer slug={slug} placeholder="Reply… @ to mention" submitLabel="Reply"
+              onCancel={() => setReplying(false)}
+              onSubmit={async (body) => { if (await onReply(body)) setReplying(false); }} />
+          ) : (
+            <button type="button" onClick={() => setReplying(true)}
+              className="flex w-full items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-left text-[12.5px] text-muted-foreground hover:border-primary/50 hover:text-foreground">
+              <CornerDownRight className="h-3.5 w-3.5" /> Reply…
+            </button>
+          )}
         </div>
       )}
     </div>
@@ -375,6 +472,10 @@ function CmtStyles() {
         -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background .12s ease; }
       mark.doc-cmt:hover { background: hsl(var(--warning) / 0.4); }
       mark.doc-cmt--resolved { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+      /* To-do lists: the tick box is the marker, so no bullet in front of it. */
+      .contains-task-list { list-style: none; padding-left: 0.2rem; }
+      .contains-task-list .task-list-item { list-style: none; }
+      .contains-task-list .task-list-item-checkbox { margin: 0 0.45rem 0 0; vertical-align: -1px; }
     `}</style>
   );
 }

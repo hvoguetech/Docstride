@@ -779,3 +779,146 @@ def test_guard_rate_limits_per_credential():
     assert _drive(g, headers=h) == 200
     assert _drive(g, headers=h) == 429                                    # 3rd within the window
     assert _drive(g, headers={"x-api-key": "other"}) == 200               # a different key is independent
+
+
+def test_hosted_sse_is_guarded_on_every_path(monkeypatch):
+    # SSE used to run bare (no guard) with DNS-rebinding protection off — an open relay.
+    monkeypatch.setattr(server.mcp, "sse_app", lambda: _fake_app, raising=False)
+    app = server._hosted_app("sse")
+    assert isinstance(app, server.InboundGuard)
+    for path in ("/sse", "/messages/"):
+        assert _drive(app, headers={}, path=path) == 401
+        assert _drive(app, headers={"x-api-key": "gpc_abc"}, path=path) == 200
+
+
+def test_hosted_streamable_http_is_guarded(monkeypatch):
+    monkeypatch.setattr(server.mcp, "streamable_http_app", lambda: _fake_app, raising=False)
+    app = server._hosted_app("streamable-http")
+    assert _drive(app, headers={}, path="/mcp") == 401
+    assert _drive(app, headers={"x-api-key": "gpc_abc"}, path="/mcp") == 200
+
+
+def test_hosted_app_rejects_stdio():
+    with pytest.raises(ValueError):
+        server._hosted_app("stdio")
+
+
+# ── document comment threads ───────────────────────────────────────────────────
+
+
+def test_list_document_comments_defaults_to_open_threads(api):
+    server.list_document_comments("d1")
+    req = api.requests[-1]
+    assert req.method == "GET"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert req.url.params["open_only"] == "true"
+
+
+def test_list_document_comments_all_on_workspace_doc(api):
+    server.list_document_comments("d1", open_only=False, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert "open_only" not in req.url.params
+
+
+def test_set_document_stage_repo_and_workspace(api):
+    server.set_document_stage("d1", "legal")
+    req = api.requests[-1]
+    assert req.method == "PUT"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/stage"
+    assert _body(req) == {"stage_key": "legal"}
+    server.set_document_stage("d1", "legal", workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/stage"
+    assert _body(req) == {"stage_key": "legal"}
+
+
+def test_set_version_label_repo_and_workspace(api):
+    server.set_version_label("d1", "qa", 3)
+    req = api.requests[-1]
+    assert req.method == "PUT"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/labels/qa"
+    assert _body(req) == {"revision_number": 3}
+    server.set_version_label("d1", "qa", 3, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/labels/qa"
+    assert _body(req) == {"revision_number": 3}
+
+
+def test_remove_version_label_and_read_at_label_on_workspace_doc(api):
+    server.remove_version_label("d1", "qa")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("DELETE", "/api/v1/repos/alice/repo/documents/d1/labels/qa")
+    server.remove_version_label("d1", "qa", workspace="acme")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("DELETE", "/api/v1/workspaces/acme/documents/d1/labels/qa")
+    server.get_document_at_label("d1", "production")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("GET", "/api/v1/repos/alice/repo/documents/d1/at/production")
+    server.get_document_at_label("d1", "production", workspace="acme")
+    assert (api.requests[-1].method, api.requests[-1].url.path) == ("GET", "/api/v1/workspaces/acme/documents/d1/at/production")
+
+
+def test_add_document_comment_replies_in_thread(api):
+    server.add_document_comment("d1", "Fixed in section 2", parent_comment_id="c9")
+    req = api.requests[-1]
+    assert req.method == "POST"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert _body(req) == {"body": "Fixed in section 2", "parent_comment_id": "c9"}
+
+
+def test_add_document_comment_workspace_new_thread(api):
+    server.add_document_comment("d1", "Question", section_ref="s-2", workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert _body(req) == {"body": "Question", "section_ref": "s-2"}
+
+
+def test_add_document_comment_requires_body(api):
+    with pytest.raises(ValueError):
+        server.add_document_comment("d1", "   ")
+    assert api.requests == []
+
+
+def test_resolve_document_comment_sets_state_not_toggle(api):
+    server.resolve_document_comment("d1", "c9")
+    req = api.requests[-1]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments/c9/resolve"
+    assert req.url.params["resolved"] == "true"
+    server.resolve_document_comment("d1", "c9", resolved=False, workspace="acme")
+    req = api.requests[-1]
+    assert req.url.path == "/api/v1/workspaces/acme/documents/d1/comments/c9/resolve"
+    assert req.url.params["resolved"] == "false"
+
+
+# ── tools run on worker threads ────────────────────────────────────────────────
+
+
+def test_sync_tool_is_registered_as_a_thread_running_coroutine(monkeypatch):
+    import inspect
+    import threading
+
+    registered = []
+    monkeypatch.setattr(server, "_register_tool", lambda *a, **k: registered.append)
+
+    def sample(x: int, y: str = "b") -> dict:
+        """doc"""
+        return {"x": x, "y": y, "thread": threading.get_ident()}
+
+    assert server._tool()(sample) is sample                       # direct callers keep the plain function
+    (wrapper,) = registered
+    assert inspect.iscoroutinefunction(wrapper)
+    assert wrapper.__name__ == "sample" and wrapper.__doc__ == "doc"
+    assert list(inspect.signature(wrapper).parameters) == ["x", "y"]   # the SDK builds the schema from this
+    out = asyncio.run(wrapper(1, y="z"))
+    assert out["x"] == 1 and out["y"] == "z"
+    assert out["thread"] != threading.get_ident()                 # ran off the event loop's thread
+
+
+def test_async_tool_is_registered_as_is(monkeypatch):
+    registered = []
+    monkeypatch.setattr(server, "_register_tool", lambda *a, **k: registered.append)
+
+    async def native():
+        return 1
+
+    assert server._tool()(native) is native
+    assert registered == [native]

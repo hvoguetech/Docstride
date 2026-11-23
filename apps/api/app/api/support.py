@@ -21,7 +21,7 @@ from ..core.config import settings
 from ..core.database import get_db
 from ..core.crypto import encrypt_secret
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
-from ..models.user import User
+from ..models.user import User, normalize_email
 from ..models.repository import Repository
 from ..models.issue import Issue, Label, IssuePriority, LabelColor
 from ..models.workspace import Workspace
@@ -334,7 +334,7 @@ async def add_customer_member(slug: str, customer_id: str, data: CustomerMemberA
 
     user = (
         db.query(User)
-        .filter((User.username == data.user) | (User.email == data.user))
+        .filter((User.username == data.user.strip()) | (User.email == normalize_email(data.user)))
         .first()
     )
     created_user = False
@@ -346,7 +346,7 @@ async def add_customer_member(slug: str, customer_id: str, data: CustomerMemberA
             )
         user = User(
             username=_derive_username(data.user, db),
-            email=data.user.strip().lower(),
+            email=normalize_email(data.user),
             password_hash=None,          # OAuth-only — they sign in with Google
             user_type="human",
         )
