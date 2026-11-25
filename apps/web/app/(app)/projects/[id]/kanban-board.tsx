@@ -112,6 +112,9 @@ interface KanbanBoardProps {
   // card's issue repository as a best-effort fallback.
   owner?: string;
   repo?: string;
+  /** Inside a repo section page (components/shell/repo-page.tsx): that page shows the title, view
+   *  switch and progress in its own headline, so the board drops its header and fills the space. */
+  embedded?: boolean;
 }
 
 // Backend response shapes (subset).
@@ -196,9 +199,10 @@ interface SortableCardProps {
   card: ProjectCard;
   columnId: string;
   onDeleteCard: (columnId: string, cardId: string) => void;
+  compact?: boolean;
 }
 
-function SortableCard({ card, columnId, onDeleteCard }: SortableCardProps) {
+function SortableCard({ card, columnId, onDeleteCard, compact = false }: SortableCardProps) {
   const {
     attributes,
     listeners,
@@ -227,9 +231,9 @@ function SortableCard({ card, columnId, onDeleteCard }: SortableCardProps) {
     <Card
       ref={setNodeRef}
       style={style}
-      className="cursor-move hover:shadow-md transition-shadow group"
+      className={compact ? 'group cursor-move rounded-[13px] shadow-none transition-shadow hover:shadow-md' : 'cursor-move hover:shadow-md transition-shadow group'}
     >
-      <CardContent className="p-4">
+      <CardContent className={compact ? 'p-3' : 'p-4'}>
         <div className="flex items-start justify-between">
           <CardInner card={card} />
           <div className="flex items-start space-x-1 opacity-0 group-hover:opacity-100 transition-opacity">
@@ -276,6 +280,8 @@ interface DroppableColumnProps {
   newCardContent: string;
   setNewCardContent: (content: string) => void;
   onAddCard: (columnId: string) => void;
+  /** The repo Board page's look: a tinted lane with a small uppercase header (as on the Issues board). */
+  compact?: boolean;
 }
 
 function DroppableColumn({
@@ -287,6 +293,7 @@ function DroppableColumn({
   newCardContent,
   setNewCardContent,
   onAddCard,
+  compact = false,
 }: DroppableColumnProps) {
   const cardIds = useMemo(
     () => column.cards.map((card) => card.id),
@@ -306,18 +313,25 @@ function DroppableColumn({
   });
 
   return (
-    <div className="flex flex-col w-80">
+    <div className={compact ? 'flex w-72 shrink-0 flex-col rounded-xl bg-foreground/[0.035] p-2' : 'flex flex-col w-80'}>
       {/* Column Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className={compact ? 'flex items-center justify-between px-1 pb-2 pt-0.5' : 'flex items-center justify-between mb-4'}>
+        {compact ? (
+          <h3 className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+            {column.name}
+            <span className="text-[11px] font-medium normal-case tracking-normal tabular-nums">{column.cards.length}</span>
+          </h3>
+        ) : (
         <div className="flex items-center space-x-2">
           <h3 className="font-semibold">{column.name}</h3>
           <Badge variant="secondary" className="h-5">
             {column.cards.length}
           </Badge>
         </div>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+            <Button variant="ghost" size="sm" className={compact ? 'h-6 w-6 p-0 text-muted-foreground' : 'h-8 w-8 p-0'}>
               <MoreHorizontal className="h-4 w-4" />
             </Button>
           </DropdownMenuTrigger>
@@ -339,15 +353,16 @@ function DroppableColumn({
       </div>
 
       {/* Cards - droppable area */}
-      <div ref={setNodeRef} className="flex-1 space-y-3 min-h-[80px]">
+      <div ref={setNodeRef} className={compact ? 'min-h-[80px] flex-1 space-y-2' : 'flex-1 space-y-3 min-h-[80px]'}>
         <SortableContext items={cardIds} strategy={verticalListSortingStrategy}>
-          <div className="space-y-3 pb-3">
+          <div className={compact ? 'space-y-2' : 'space-y-3 pb-3'}>
             {column.cards.map((card) => (
               <SortableCard
                 key={card.id}
                 card={card}
                 columnId={column.id}
                 onDeleteCard={onDeleteCard}
+                compact={compact}
               />
             ))}
           </div>
@@ -383,7 +398,7 @@ function DroppableColumn({
         {isAddingCard !== column.id && (
           <Button
             variant="ghost"
-            className="w-full justify-start text-muted-foreground"
+            className={compact ? 'h-8 w-full justify-start px-2 text-[12.5px] text-muted-foreground' : 'w-full justify-start text-muted-foreground'}
             onClick={() => setIsAddingCard(column.id)}
           >
             <Plus className="h-4 w-4 mr-2" />
@@ -397,7 +412,7 @@ function DroppableColumn({
 
 // ---- Main board component ----
 
-export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
+export function KanbanBoard({ project, user, owner, repo, embedded = false }: KanbanBoardProps) {
   const [columns, setColumns] = useState(project.columns);
   const [isAddingColumn, setIsAddingColumn] = useState(false);
   const [isAddingCard, setIsAddingCard] = useState<string | null>(null);
@@ -750,8 +765,9 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
   );
 
   return (
-    <div className="h-screen flex flex-col">
-      {/* Header */}
+    <div className={embedded ? 'flex min-h-0 flex-1 flex-col' : 'h-screen flex flex-col'}>
+      {/* Header (the repo Board page shows its own) */}
+      {!embedded && (
       <div className="border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
         <div className="container mx-auto px-4 py-4">
           <div className="flex items-center justify-between">
@@ -797,10 +813,11 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
           </div>
         </div>
       </div>
+      )}
 
       {/* Error banner */}
       {error && (
-        <div className="container mx-auto px-4 pt-3">
+        <div className={embedded ? 'pb-3' : 'container mx-auto px-4 pt-3'}>
           <div className="rounded-md border border-red-200 bg-red-50 p-3 flex items-center justify-between">
             <p className="text-sm text-red-700">{error}</p>
             <Button variant="ghost" size="sm" className="h-6 px-2" onClick={() => setError(null)}>
@@ -811,7 +828,7 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
       )}
 
       {/* Kanban Board */}
-      <div className="flex-1 overflow-x-auto">
+      <div className={embedded ? 'min-h-0 flex-1 overflow-x-auto' : 'flex-1 overflow-x-auto'}>
         <div className="min-w-max h-full">
           <DndContext
             sensors={sensors}
@@ -820,7 +837,7 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
             onDragOver={handleDragOver}
             onDragEnd={handleDragEnd}
           >
-            <div className="flex gap-6 p-6 h-full">
+            <div className={embedded ? 'flex h-full items-start gap-3 pb-1' : 'flex gap-6 p-6 h-full'}>
               {/* Columns */}
               <SortableContext items={allItemIds} strategy={verticalListSortingStrategy}>
                 {columns.map((column) => (
@@ -834,13 +851,14 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
                     newCardContent={newCardContent}
                     setNewCardContent={setNewCardContent}
                     onAddCard={handleAddCard}
+                    compact={embedded}
                   />
                 ))}
               </SortableContext>
 
               {/* Add Column */}
               {isAddingColumn ? (
-                <div className="flex flex-col w-80">
+                <div className={embedded ? 'flex w-72 flex-col' : 'flex flex-col w-80'}>
                   <Card className="border-dashed">
                     <CardContent className="p-4 space-y-3">
                       <Input
@@ -865,10 +883,10 @@ export function KanbanBoard({ project, user, owner, repo }: KanbanBoardProps) {
                   </Card>
                 </div>
               ) : (
-                <div className="flex items-start pt-12">
+                <div className={embedded ? 'flex items-start' : 'flex items-start pt-12'}>
                   <Button
                     variant="outline"
-                    className="w-80 h-12 border-dashed"
+                    className={embedded ? 'h-10 w-72 border-dashed text-[13px] text-muted-foreground' : 'w-80 h-12 border-dashed'}
                     onClick={() => setIsAddingColumn(true)}
                   >
                     <Plus className="h-4 w-4 mr-2" />

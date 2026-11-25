@@ -6,7 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 
 type ReleaseFilter = 'all' | 'planned' | 'in_progress' | 'released' | 'cancelled';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
+import { RepoPage, RepoPrimaryButton, RepoSearch, RepoTab, RepoStats, RepoSectionTitle, RepoEmpty } from '@/components/shell/repo-page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -211,13 +211,6 @@ export default function ReleasesPage() {
     return true;
   });
 
-  const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Releases', isCurrentPage: true },
-  ];
-
   const getStateIcon = (state: string) => {
     switch (state) {
       case 'planned':
@@ -257,139 +250,85 @@ export default function ReleasesPage() {
   const released = allReleases.filter((r: any) => r.state === 'released');
   const cancelled = allReleases.filter((r: any) => r.state === 'cancelled');
   const active = releases.filter((r: any) => r.state === 'planned' || r.state === 'in_progress');
+  // The Released / Cancelled lists follow the search and tab too (the counts above don't).
+  const releasedShown = releases.filter((r: any) => r.state === 'released');
+  const cancelledShown = releases.filter((r: any) => r.state === 'cancelled');
+
+  const openCreate = () => { setCreateError(null); setShowCreateDialog(true); };
 
   return (
-    <div className="space-y-6">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
-
-      <div className="container mx-auto px-4 py-6 space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="t-h1 flex items-center space-x-2">
-              <Package className="h-6 w-6" />
-              <span>Releases</span>
-            </h1>
-            <p className="text-muted-foreground mt-1">
-              Plan and track releases with automatic progress calculation
-            </p>
-          </div>
-          <Button onClick={() => { setCreateError(null); setShowCreateDialog(true); }}>
-            <Plus className="h-4 w-4 mr-2" />
-            Create Release
-          </Button>
-        </div>
+    <RepoPage
+      owner={owner}
+      repo={repo}
+      tab="releases"
+      icon={Package}
+      title="Releases"
+      actions={<RepoPrimaryButton onClick={openCreate}>New release</RepoPrimaryButton>}
+      toolbar={<RepoSearch value={search} onChange={setSearch} placeholder="Search releases" />}
+      tabs={
+        <>
+          {([
+            { key: 'all' as ReleaseFilter, label: 'All', count: allReleases.length, icon: Package },
+            { key: 'planned' as ReleaseFilter, label: 'Planned', count: planned.length, icon: Clock },
+            { key: 'in_progress' as ReleaseFilter, label: 'In progress', count: inProgress.length, icon: TrendingUp },
+            { key: 'released' as ReleaseFilter, label: 'Released', count: released.length, icon: CheckCircle },
+            { key: 'cancelled' as ReleaseFilter, label: 'Cancelled', count: cancelled.length, icon: XCircle },
+          ]).map((f) => (
+            <RepoTab
+              key={f.key}
+              active={filter === f.key}
+              onClick={() => setFilter(f.key)}
+              icon={f.icon}
+              label={f.label}
+              count={loading ? null : f.count}
+            />
+          ))}
+        </>
+      }
+    >
+        <p className="mb-3 text-[12.5px] text-muted-foreground">
+          Plan and track releases with automatic progress calculation.
+        </p>
 
         {/* Loading State */}
         {loading && (
-          <div className="space-y-6">
-            {/* Header skeleton */}
-            <div className="flex items-center justify-between">
-              <Skeleton className="h-8 w-40" />
-              <Skeleton className="h-9 w-32" />
-            </div>
-            {/* Row skeletons */}
-            <div className="space-y-2">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-16 w-full" />
-              ))}
-            </div>
+          <div className="overflow-hidden rounded-xl border border-border">
+            {Array.from({ length: 5 }).map((_, i) => (
+              <Skeleton key={i} className="h-16 w-full rounded-none border-t border-border/70 first:border-t-0" />
+            ))}
           </div>
         )}
 
         {/* Error State */}
         {error && (
-          <div className="rounded-md bg-red-50 p-4">
-            <p className="text-sm text-red-700">Failed to load releases from API: {error}</p>
-          </div>
+          <p role="alert" className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            Failed to load releases: {error}
+          </p>
         )}
 
         {/* Ship Error */}
         {shipError && (
-          <div className="rounded-md bg-red-50 p-4">
-            <p className="text-sm text-red-700">Failed to ship release: {shipError}</p>
-          </div>
+          <p role="alert" className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+            Failed to ship release: {shipError}
+          </p>
         )}
 
         {!loading && (
-          <>
-            {/* Stats */}
-            <div className="grid gap-4 md:grid-cols-4">
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <Package className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm font-medium">Total Releases</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2">{releases.length}</div>
-                  <p className="text-xs text-muted-foreground mt-1">{active.length} active</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <TrendingUp className="h-4 w-4 text-yellow-500" />
-                    <span className="text-sm font-medium">In Progress</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2 text-yellow-600">{inProgress.length}</div>
-                  <p className="text-xs text-muted-foreground mt-1">actively shipping</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <Clock className="h-4 w-4 text-blue-500" />
-                    <span className="text-sm font-medium">Planned</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2 text-blue-600">{planned.length}</div>
-                  <p className="text-xs text-muted-foreground mt-1">upcoming</p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <CheckCircle className="h-4 w-4 text-green-500" />
-                    <span className="text-sm font-medium">Released</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2 text-green-600">{released.length}</div>
-                  <p className="text-xs text-muted-foreground mt-1">shipped</p>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Filter Tabs */}
-            <div className="flex items-center space-x-4">
-              <div className="relative flex-1 max-w-sm">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-                <Input placeholder="Search releases..." className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} />
-              </div>
-              <div className="flex items-center space-x-2">
-                {([
-                  { key: 'all' as ReleaseFilter, label: 'All', count: allReleases.length },
-                  { key: 'planned' as ReleaseFilter, label: 'Planned', count: planned.length },
-                  { key: 'in_progress' as ReleaseFilter, label: 'In Progress', count: inProgress.length },
-                  { key: 'released' as ReleaseFilter, label: 'Released', count: released.length },
-                  { key: 'cancelled' as ReleaseFilter, label: 'Cancelled', count: cancelled.length },
-                ]).map((f) => (
-                  <Badge
-                    key={f.key}
-                    variant={filter === f.key ? 'secondary' : 'outline'}
-                    className="cursor-pointer hover:bg-secondary/80 px-3 py-1.5"
-                    onClick={() => setFilter(f.key)}
-                  >
-                    {f.label} ({f.count})
-                  </Badge>
-                ))}
-              </div>
-            </div>
+          <div className="space-y-6">
+            <RepoStats
+              items={[
+                { label: 'Releases', value: allReleases.length, hint: `${planned.length + inProgress.length} active`, icon: Package },
+                { label: 'In progress', value: inProgress.length, hint: 'actively shipping', icon: TrendingUp, tone: 'text-yellow-600 dark:text-yellow-400' },
+                { label: 'Planned', value: planned.length, hint: 'upcoming', icon: Clock, tone: 'text-blue-600 dark:text-blue-400' },
+                { label: 'Released', value: released.length, hint: 'shipped', icon: CheckCircle, tone: 'text-green-600 dark:text-green-400' },
+              ]}
+            />
 
             {/* Active Releases (In Progress + Planned) */}
             {active.length > 0 && (
-              <div className="space-y-4">
-                <h2 className="text-lg font-semibold">Active Releases</h2>
-                <div className="grid gap-4 lg:grid-cols-2">
+              <div>
+                <RepoSectionTitle>Active releases</RepoSectionTitle>
+                <div className="grid gap-3.5 lg:grid-cols-2">
                   {active.map((release: any) => {
                     const progress =
                       release.stats.totalIssues > 0
@@ -404,7 +343,7 @@ export default function ReleasesPage() {
                     return (
                       <Card
                         key={release.id}
-                        className="hover:shadow-md transition-shadow border-l-4"
+                        className="rounded-[13px] border-l-4 shadow-none transition-shadow hover:shadow-md"
                         style={{
                           borderLeftColor:
                             release.state === 'in_progress' ? '#EAB308' : '#3B82F6',
@@ -559,16 +498,16 @@ export default function ReleasesPage() {
             )}
 
             {/* Released */}
-            {released.length > 0 && (
-              <div className="space-y-4">
-                <h2 className="text-lg font-semibold flex items-center space-x-2">
-                  <CheckCircle className="h-5 w-5 text-green-500" />
-                  <span>Released</span>
-                </h2>
-                <div className="space-y-2">
-                  {released.map((release: any) => (
-                    <Card key={release.id} className="hover:shadow-sm transition-shadow">
-                      <CardContent className="p-4">
+            {releasedShown.length > 0 && (
+              <div>
+                <RepoSectionTitle>
+                  <CheckCircle className="h-3.5 w-3.5 text-green-500" />
+                  Released
+                </RepoSectionTitle>
+                <div className="overflow-hidden rounded-xl border border-border">
+                  {releasedShown.map((release: any) => (
+                    <div key={release.id} className="border-t border-border/70 transition-colors first:border-t-0 hover:bg-primary/[0.04]">
+                      <div className="px-3 py-2.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center space-x-4 min-w-0">
                             <CheckCircle className="h-5 w-5 text-green-500 flex-shrink-0" />
@@ -608,24 +547,24 @@ export default function ReleasesPage() {
                             </Link>
                           </div>
                         </div>
-                      </CardContent>
-                    </Card>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>
             )}
 
             {/* Cancelled */}
-            {cancelled.length > 0 && (
-              <div className="space-y-4">
-                <h2 className="text-lg font-semibold flex items-center space-x-2 text-muted-foreground">
-                  <XCircle className="h-5 w-5" />
-                  <span>Cancelled</span>
-                </h2>
-                <div className="space-y-2">
-                  {cancelled.map((release: any) => (
-                    <Card key={release.id} className="opacity-60 hover:opacity-80 transition-opacity">
-                      <CardContent className="p-4">
+            {cancelledShown.length > 0 && (
+              <div>
+                <RepoSectionTitle>
+                  <XCircle className="h-3.5 w-3.5" />
+                  Cancelled
+                </RepoSectionTitle>
+                <div className="overflow-hidden rounded-xl border border-border">
+                  {cancelledShown.map((release: any) => (
+                    <div key={release.id} className="border-t border-border/70 opacity-60 transition-opacity first:border-t-0 hover:opacity-80">
+                      <div className="px-3 py-2.5">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center space-x-4 min-w-0">
                             <XCircle className="h-5 w-5 text-red-400 flex-shrink-0" />
@@ -658,8 +597,8 @@ export default function ReleasesPage() {
                             </Link>
                           </div>
                         </div>
-                      </CardContent>
-                    </Card>
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>
@@ -667,25 +606,23 @@ export default function ReleasesPage() {
 
             {/* Empty State */}
             {releases.length === 0 && (
-              <Card className="text-center py-12">
-                <CardContent className="space-y-4">
-                  <Package className="h-12 w-12 text-muted-foreground mx-auto" />
-                  <div>
-                    <h3 className="text-lg font-semibold">No releases planned</h3>
-                    <p className="text-muted-foreground">
-                      Create your first release to start planning and tracking deliverables
-                    </p>
-                  </div>
-                  <Button onClick={() => { setCreateError(null); setShowCreateDialog(true); }}>
+              <RepoEmpty
+                icon={Package}
+                title={allReleases.length === 0 ? 'No releases planned' : 'No releases found'}
+                action={allReleases.length === 0 && (
+                  <Button onClick={openCreate}>
                     <Plus className="h-4 w-4 mr-2" />
-                    Create Release
+                    Create a release
                   </Button>
-                </CardContent>
-              </Card>
+                )}
+              >
+                {allReleases.length === 0
+                  ? 'Create your first release to start planning and tracking deliverables.'
+                  : 'Try another search or filter.'}
+              </RepoEmpty>
             )}
-          </>
+          </div>
         )}
-      </div>
 
       {/* Create Release Dialog */}
       <Dialog open={showCreateDialog} onOpenChange={setShowCreateDialog}>
@@ -740,6 +677,6 @@ export default function ReleasesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </RepoPage>
   );
 }

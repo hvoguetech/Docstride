@@ -150,13 +150,9 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
     },
     // 'Prompts' (spec-quality prompt overrides) is intentionally NOT a top-level rail item:
     // the per-spec Spec Quality panel already edits these inline. The standalone console is a
-    // power-user surface still reachable directly at /[owner]/[repo]/prompts (link it from a
-    // repo Settings page once that exists).
-    {
-      title: 'Settings',
-      href: `/${owner}/${repo}/settings`,
-      icon: Settings
-    },
+    // power-user surface still reachable directly at /[owner]/[repo]/prompts.
+    // 'Settings' is intentionally NOT in the repo menu either; the page still resolves at
+    // /[owner]/[repo]/settings for anyone with the link.
   ];
 }
 

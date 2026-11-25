@@ -7,6 +7,9 @@ import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { KanbanBoard } from '@/app/(app)/projects/[id]/kanban-board';
 import { Button } from '@/components/ui/button';
+import { RepoPage, RepoEmpty } from '@/components/shell/repo-page';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import { Kanban, BarChart3, Loader2, AlertTriangle } from 'lucide-react';
 
 // --- API shapes (mirror the backend ProjectResponse; field is `name`, not `title`) ---
@@ -133,89 +136,139 @@ export default function BoardPage() {
 
   const project = apiProject ? mapApiProject(apiProject, owner, repo) : null;
 
-  // Board / Gantt view switch (shared across both views).
+  const allCards = project ? project.columns.flatMap((c) => c.cards) : [];
+  const doneCards = project?.columns.find((c) => c.name.toLowerCase() === 'done')?.cards.length ?? 0;
+
+  // Board / Gantt view switch — the same pressed-in icon group as Issues' Table / Cards / Board.
+  const views = [['board', Kanban, 'Board'], ['gantt', BarChart3, 'Gantt']] as const;
   const viewToggle = (
-    <div className="flex items-center gap-2 mb-4">
-      <div className="flex border rounded-lg overflow-hidden">
-        <button
-          onClick={() => setView('board')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium transition-colors ${
-            view === 'board'
-              ? 'bg-primary text-primary-foreground'
-              : 'hover:bg-muted text-muted-foreground'
-          }`}
-        >
-          <Kanban className="h-4 w-4" />
-          Board
-        </button>
-        <button
-          onClick={() => setView('gantt')}
-          className={`flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium border-l transition-colors ${
-            view === 'gantt'
-              ? 'bg-primary text-primary-foreground'
-              : 'hover:bg-muted text-muted-foreground'
-          }`}
-        >
-          <BarChart3 className="h-4 w-4" />
-          Gantt
-        </button>
+    <TooltipProvider delayDuration={200}>
+      <div className="inset-well flex items-center gap-0.5 rounded-[10px] p-0.5" role="group" aria-label="View">
+        {views.map(([v, Icon, t]) => (
+          <Tooltip key={v}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t}
+                aria-pressed={view === v}
+                onClick={() => setView(v)}
+                className={cn(
+                  'flex h-[26px] w-7 items-center justify-center rounded-[7px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                  view === v ? 'inset-well-thumb' : 'text-muted-foreground hover:bg-card/50 hover:text-foreground',
+                )}
+              >
+                <Icon aria-hidden className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">{t}</TooltipContent>
+          </Tooltip>
+        ))}
       </div>
+    </TooltipProvider>
+  );
+
+  // Progress: cards in the Done column out of all cards, as a bar with the count beside it.
+  const donePct = allCards.length > 0 ? Math.round((doneCards / allCards.length) * 100) : 0;
+  const progress = project && (
+    <div
+      className="flex shrink-0 items-center gap-2"
+      title={`${doneCards} of ${allCards.length} cards done (${donePct}%)`}
+    >
+      <div
+        role="progressbar"
+        aria-label="Cards done"
+        aria-valuemin={0}
+        aria-valuemax={allCards.length}
+        aria-valuenow={doneCards}
+        className="h-1.5 w-32 overflow-hidden rounded-full bg-foreground/[0.08]"
+      >
+        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${donePct}%` }} />
+      </div>
+      <span className="text-[12.5px] text-muted-foreground tabular-nums">
+        {doneCards} / {allCards.length} done
+      </span>
     </div>
   );
 
-  if (view === 'gantt') {
-    return (
-      <div>
-        {viewToggle}
-        <div className="border rounded-lg p-8 text-center text-muted-foreground">
-          <BarChart3 className="h-10 w-10 mx-auto mb-3" />
-          <p className="font-medium">Gantt View</p>
-          <p className="text-sm mt-1">Timeline view coming soon for boards.</p>
-          {apiProject && (
-            <Button variant="outline" size="sm" className="mt-3" asChild>
-              <Link href={`/projects/${apiProject.id}/gantt?owner=${owner}&repo=${repo}`}>
-                View standalone Gantt chart
-              </Link>
-            </Button>
-          )}
-        </div>
-      </div>
-    );
-  }
+  // Under the headline: the board's name, state and description on the left; progress and the
+  // Board / Gantt switch on the right.
+  const toolbar = (
+    <>
+    {project && (
+    <div className="flex min-w-0 items-center gap-2">
+      <span className="truncate text-[14px] font-semibold">{project.title}</span>
+      <span
+        className={cn(
+          'inline-flex h-5 shrink-0 items-center rounded-full px-2 text-[11px] font-semibold capitalize',
+          project.state === 'open'
+            ? 'bg-green-100 text-green-800 dark:bg-green-950/60 dark:text-green-300'
+            : 'bg-muted text-muted-foreground',
+        )}
+      >
+        {project.state}
+      </span>
+      {project.description && (
+        <span className="truncate text-[12.5px] text-muted-foreground">· {project.description}</span>
+      )}
+    </div>
+    )}
+    <div className="ml-auto flex items-center gap-3">
+      {progress}
+      {viewToggle}
+    </div>
+    </>
+  );
 
   return (
-    <div>
-      {viewToggle}
-
-      {loading && (
+    <RepoPage
+      owner={owner}
+      repo={repo}
+      tab="board"
+      icon={Kanban}
+      title="Board"
+      toolbar={toolbar}
+      bodyClassName={view === 'board' && project && !loading && !error ? 'flex flex-col overflow-hidden' : undefined}
+    >
+      {loading ? (
         <div className="flex items-center justify-center py-16">
           <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
-      )}
-
-      {!loading && error && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 dark:border-red-700 dark:bg-red-950 dark:text-red-200">
+      ) : error ? (
+        <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           {error}
         </div>
+      ) : !project ? (
+        <RepoEmpty
+          icon={Kanban}
+          title="No board yet"
+          action={
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/repositories">Go to Projects</Link>
+            </Button>
+          }
+        >
+          This project doesn&apos;t have a board yet.
+        </RepoEmpty>
+      ) : view === 'gantt' ? (
+        <RepoEmpty
+          icon={BarChart3}
+          title="Gantt view"
+          action={
+            apiProject && (
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/projects/${apiProject.id}/gantt?owner=${owner}&repo=${repo}`}>
+                  View standalone Gantt chart
+                </Link>
+              </Button>
+            )
+          }
+        >
+          Timeline view coming soon for boards.
+        </RepoEmpty>
+      ) : (
+        <KanbanBoard project={project} user={user} owner={owner} repo={repo} embedded />
       )}
-
-      {!loading && !error && !project && (
-        <div className="border rounded-lg p-12 text-center">
-          <Kanban className="h-10 w-10 mx-auto mb-3 text-muted-foreground/40" />
-          <p className="font-medium">No board yet</p>
-          <p className="text-sm text-muted-foreground mt-1">
-            This project doesn&apos;t have a board yet.
-          </p>
-          <Button variant="outline" size="sm" className="mt-4" asChild>
-            <Link href="/repositories">Go to Projects</Link>
-          </Button>
-        </div>
-      )}
-
-      {!loading && !error && project && (
-        <KanbanBoard project={project} user={user} owner={owner} repo={repo} />
-      )}
-    </div>
+    </RepoPage>
   );
 }

@@ -12,6 +12,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { openNewProject } from '@/lib/new-project-events';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
@@ -138,8 +139,8 @@ export default function DashboardPage() {
                 <p className="text-sm text-muted-foreground">
                   Create one, or connect GitHub, to track issues, boards, releases and specs.
                 </p>
-                <Button size="sm" className="mt-3 gap-1.5" asChild>
-                  <Link href="/repositories/new"><Plus className="h-4 w-4" /> New repository</Link>
+                <Button size="sm" className="mt-3 gap-1.5" onClick={openNewProject}>
+                  <Plus className="h-4 w-4" /> New project
                 </Button>
               </Card>
             ) : (

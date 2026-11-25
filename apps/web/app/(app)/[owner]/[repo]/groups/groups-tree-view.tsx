@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
+import { RepoPrimaryButton } from '@/components/shell/repo-page';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -403,10 +404,13 @@ function CreateGroupDialog({
   owner,
   repo,
   groups,
+  inHeader = false,
 }: {
   owner: string;
   repo: string;
   groups: Group[];
+  /** Render the trigger as the page headline's "New group" button (RepoPrimaryButton). */
+  inHeader?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
@@ -468,10 +472,14 @@ function CreateGroupDialog({
 
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
-        <Plus className="h-4 w-4 mr-2" />
-        Create Group
-      </Button>
+      {inHeader ? (
+        <RepoPrimaryButton onClick={() => setOpen(true)}>New group</RepoPrimaryButton>
+      ) : (
+        <Button onClick={() => setOpen(true)}>
+          <Plus className="h-4 w-4 mr-2" />
+          Create Group
+        </Button>
+      )}
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
@@ -674,25 +682,27 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
 
   return (
     <div className="space-y-4">
-      {/* Tree Controls */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <Button variant="outline" size="sm" onClick={expandAll}>
-            <ChevronsUpDown className="h-3.5 w-3.5 mr-1.5" />
-            Expand All
-          </Button>
-          <Button variant="outline" size="sm" onClick={collapseAll}>
-            <ChevronsDownUp className="h-3.5 w-3.5 mr-1.5" />
-            Collapse All
-          </Button>
+      {/* Tree Controls — the hierarchy's title on the left, expand / collapse in a pressed-in group. */}
+      <div className="flex items-center justify-between gap-3 px-1">
+        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Group hierarchy · {groups.length} top-level
+          <span className="ml-2 normal-case tracking-normal font-normal">Drag to reorder.</span>
         </div>
-        <p className="text-sm text-muted-foreground">
-          {groups.length} top-level group{groups.length !== 1 ? 's' : ''}
-        </p>
+        <div role="group" aria-label="Tree" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+          <button type="button" onClick={expandAll} className="inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronsUpDown aria-hidden className="h-3.5 w-3.5" />
+            Expand all
+          </button>
+          <span aria-hidden className="h-4 w-px shrink-0 bg-foreground/15" />
+          <button type="button" onClick={collapseAll} className="inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronsDownUp aria-hidden className="h-3.5 w-3.5" />
+            Collapse all
+          </button>
+        </div>
       </div>
 
       {/* Tree */}
-      <div className="rounded-lg border border-border divide-y divide-border">
+      <div className="overflow-hidden rounded-xl border border-border divide-y divide-border/70">
         {groups.map((group) => (
           <GroupNode
             key={group.id}
@@ -713,7 +723,7 @@ export function GroupsTreeView({ groups, owner, repo }: GroupsTreeViewProps) {
       </div>
 
       {/* Instructions */}
-      <div className="text-sm text-muted-foreground p-4 bg-muted/30 rounded-lg border border-dashed">
+      <div className="rounded-xl border border-dashed border-border bg-muted/30 p-4 text-sm text-muted-foreground">
         <h4 className="font-medium mb-2 text-foreground">Using Groups</h4>
         <ul className="space-y-1 list-disc list-inside text-xs">
           <li>Groups organize issues into logical hierarchies by type (services, components, features, …)</li>

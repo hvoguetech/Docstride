@@ -9,6 +9,7 @@
 import { useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { openNewProject } from '@/lib/new-project-events';
 import { useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import {
@@ -34,6 +35,7 @@ export function ProjectSwitcher({
   repo,
   variant = 'button',
   expanded = false,
+  tab = 'issues',
 }: {
   owner: string;
   repo: string;
@@ -43,6 +45,8 @@ export function ProjectSwitcher({
   // 'rail' only: when the rail is pinned open, keep the name + chevron always visible rather than
   // gating them behind the rail's hover.
   expanded?: boolean;
+  // The project section to open after switching (the page you're on: 'issues', 'notes', …).
+  tab?: string;
 }) {
   const router = useRouter();
   const { data } = useApi<{ repositories: Repo[] }>('/repos');
@@ -60,7 +64,7 @@ export function ProjectSwitcher({
 
   const go = (o: string, r: string) => {
     if (o === owner && r === repo) return;
-    router.push(`/${o}/${r}/issues`);
+    router.push(`/${o}/${r}/${tab}`);
   };
 
   const trigger =
@@ -116,8 +120,8 @@ export function ProjectSwitcher({
         <DropdownMenuItem asChild>
           <Link href="/repositories"><LayoutGrid className="mr-2 h-4 w-4" /> All projects</Link>
         </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <Link href="/repositories/new"><Plus className="mr-2 h-4 w-4" /> New project</Link>
+        <DropdownMenuItem onClick={openNewProject} className="cursor-pointer">
+          <Plus className="mr-2 h-4 w-4" /> New project
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

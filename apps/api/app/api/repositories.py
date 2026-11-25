@@ -253,6 +253,20 @@ async def update_repository(
     # Update fields. Moving the repo INTO a workspace requires full access to that
     # workspace; detaching (workspace_id=null) is the owner's prerogative.
     update_data = repository_data.dict(exclude_unset=True)
+    # Renaming: the name is unique per owner, so say so plainly instead of letting the database's
+    # unique constraint turn it into a 500. (Same name → nothing to check.)
+    new_name = update_data.get("name")
+    if new_name is not None and new_name != repository.name:
+        taken = db.query(Repository.id).filter(
+            Repository.owner_id == repository.owner_id,
+            Repository.name == new_name,
+            Repository.id != repository.id,
+        ).first()
+        if taken:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"You already have a project named '{new_name}'",
+            )
     if update_data.get("workspace_id") is not None:
         ensure_workspace_full_access(db, update_data["workspace_id"], current_user)
     old_ws_id = repository.workspace_id

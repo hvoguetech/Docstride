@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { RepoPage, RepoPrimaryButton, RepoSearch, RepoTab, RepoStats, RepoEmpty } from '@/components/shell/repo-page';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -210,6 +211,8 @@ export default function AutomationsPage() {
   const params = useParams();
   const owner = params.owner as string;
   const repo = params.repo as string;
+  // Rules and Transition gates are two tabs of the page (they used to be stacked).
+  const [section, setSection] = useState<'rules' | 'gates'>('rules');
 
   const [rules, setRules] = useState<AutomationRule[]>([]);  // real data only; loaded from API
   const [search, setSearch] = useState('');
@@ -469,52 +472,50 @@ export default function AutomationsPage() {
     setGateConditions((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const openCreateRule = () => { resetForm(); setError(null); setShowCreateDialog(true); };
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="t-h1 flex items-center gap-2">
-            <Zap className="h-6 w-6 text-amber-500" />
-            Automations
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            Automate workflows with event-driven rules
-          </p>
-        </div>
-        <Button onClick={() => { resetForm(); setError(null); setShowCreateDialog(true); }}>
-          <Plus className="h-4 w-4 mr-2" />
-          New Rule
-        </Button>
+    <RepoPage
+      owner={owner}
+      repo={repo}
+      tab="automations"
+      icon={Zap}
+      iconClassName="text-amber-500"
+      title="Automations"
+      tabs={
+        <>
+          <RepoTab active={section === 'rules'} onClick={() => setSection('rules')} icon={Zap} label="Rules" count={loading ? null : rules.length} />
+          <RepoTab active={section === 'gates'} onClick={() => setSection('gates')} icon={Shield} label="Transition gates" count={gatesLoading ? null : gates.length} />
+          {/* The tab's own "New …" action, at the right end of the tabs row. */}
+          <div className="ml-auto flex items-center pl-3 pr-1">
+            {section === 'rules'
+              ? <RepoPrimaryButton onClick={openCreateRule}>New rule</RepoPrimaryButton>
+              : <RepoPrimaryButton onClick={() => openGateDialog()}>New gate</RepoPrimaryButton>}
+          </div>
+        </>
+      }
+    >
+      {section === 'rules' && (
+      <>
+      <p className="mb-3 text-[12.5px] text-muted-foreground">Automate workflows with event-driven rules.</p>
+      {/* Search belongs to the Rules tab only, so it sits inside it (under the tab's description). */}
+      <div className="mb-3 flex">
+        <RepoSearch value={search} onChange={setSearch} placeholder="Search rules" />
       </div>
 
-      {/* Stats */}
-      <div className="grid grid-cols-3 gap-3">
-        <Card className="p-4">
-          <div className="text-sm text-muted-foreground">Total Rules</div>
-          <div className="text-2xl font-bold mt-1">{rules.length}</div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-sm text-muted-foreground">Active</div>
-          <div className="text-2xl font-bold mt-1 text-green-600">{enabledCount}</div>
-        </Card>
-        <Card className="p-4">
-          <div className="text-sm text-muted-foreground">Total Executions</div>
-          <div className="text-2xl font-bold mt-1">{totalExecutions}</div>
-        </Card>
-      </div>
-
-      {/* Search */}
-      <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input placeholder="Search rules..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
-      </div>
+      <RepoStats
+        items={[
+          { label: 'Rules', value: rules.length },
+          { label: 'Active', value: enabledCount, tone: 'text-green-600 dark:text-green-400' },
+          { label: 'Executions', value: totalExecutions },
+        ]}
+      />
 
       {/* Rules List */}
       {loading ? (
         <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin" /></div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {filtered.map((rule) => {
             const trigger = TRIGGERS.find((t) => t.event === rule.trigger_event);
             const TriggerIcon = trigger?.icon || Zap;
@@ -522,9 +523,9 @@ export default function AutomationsPage() {
             return (
               <Card
                 key={rule.id}
-                className={`transition-all ${!rule.enabled ? 'opacity-60' : ''}`}
+                className={`rounded-[13px] shadow-none transition-all hover:shadow-md ${!rule.enabled ? 'opacity-60' : ''}`}
               >
-                <CardContent className="p-5">
+                <CardContent className="p-4">
                   <div className="flex items-start justify-between">
                     <div className="flex items-start gap-4 flex-1 min-w-0">
                       {/* Trigger icon */}
@@ -638,21 +639,22 @@ export default function AutomationsPage() {
           })}
 
           {filtered.length === 0 && (
-            <Card className="py-12 text-center">
-              <CardContent>
-                <Zap className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-                <h3 className="font-semibold mb-1">No automation rules</h3>
-                <p className="text-sm text-muted-foreground mb-4">
-                  Create your first rule to automate workflows.
-                </p>
-                <Button onClick={() => { resetForm(); setError(null); setShowCreateDialog(true); }}>
+            <RepoEmpty
+              icon={Zap}
+              title={rules.length === 0 ? 'No automation rules' : 'No rules found'}
+              action={rules.length === 0 && (
+                <Button onClick={openCreateRule}>
                   <Plus className="h-4 w-4 mr-2" />
-                  Create Rule
+                  Create a rule
                 </Button>
-              </CardContent>
-            </Card>
+              )}
+            >
+              {rules.length === 0 ? 'Create your first rule to automate workflows.' : 'No rules match your search.'}
+            </RepoEmpty>
           )}
         </div>
+      )}
+      </>
       )}
 
       {/* Create Rule Dialog */}
@@ -868,50 +870,36 @@ export default function AutomationsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* ── Transition Gates Section ── */}
-      <div className="space-y-4 mt-10">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="t-h2 flex items-center gap-2">
-              <Shield className="h-5 w-5 text-primary" />
-              Transition Gates
-            </h2>
-            <p className="text-muted-foreground text-sm mt-1">
-              Rules that must pass before an issue can change state
-            </p>
-          </div>
-          <Button onClick={() => openGateDialog()}>
-            <Plus className="h-4 w-4 mr-2" />
-            New Gate
-          </Button>
-        </div>
+      {/* ── Transition Gates tab ── */}
+      {section === 'gates' && (
+      <div>
+        <p className="mb-3 text-[12.5px] text-muted-foreground">Rules that must pass before an issue can change state.</p>
 
         {gatesLoading ? (
           <div className="flex justify-center py-8">
             <Loader2 className="h-6 w-6 animate-spin" />
           </div>
         ) : gates.length === 0 ? (
-          <Card className="py-12 text-center">
-            <CardContent>
-              <Shield className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-              <h3 className="font-semibold mb-1">No transition gates</h3>
-              <p className="text-sm text-muted-foreground mb-4">
-                Create gates to enforce rules before issues can change state.
-              </p>
+          <RepoEmpty
+            icon={Shield}
+            title="No transition gates"
+            action={
               <Button onClick={() => openGateDialog()}>
                 <Plus className="h-4 w-4 mr-2" />
-                Create Gate
+                Create a gate
               </Button>
-            </CardContent>
-          </Card>
+            }
+          >
+            Create gates to enforce rules before issues can change state.
+          </RepoEmpty>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {gates.map((gate) => (
               <Card
                 key={gate.id}
-                className={`transition-all ${!gate.enabled ? 'opacity-60' : ''}`}
+                className={`rounded-[13px] shadow-none transition-all hover:shadow-md ${!gate.enabled ? 'opacity-60' : ''}`}
               >
-                <CardContent className="p-5">
+                <CardContent className="p-4">
                   <div className="flex items-start justify-between">
                     <div className="flex items-start gap-4 flex-1 min-w-0">
                       <div className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-primary/10">
@@ -993,6 +981,7 @@ export default function AutomationsPage() {
           </div>
         )}
       </div>
+      )}
 
       {/* Create/Edit Gate Dialog */}
       <Dialog open={showGateDialog} onOpenChange={(open) => { if (!open) { setShowGateDialog(false); resetGateForm(); setGateError(null); } }}>
@@ -1155,6 +1144,6 @@ export default function AutomationsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </RepoPage>
   );
 }

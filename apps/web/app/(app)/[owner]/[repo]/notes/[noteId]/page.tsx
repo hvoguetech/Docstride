@@ -1,19 +1,17 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { queryKeys } from '@/lib/query-keys';
 import { formatDateTime } from '@/lib/format-date';
+import { cn } from '@/lib/utils';
 import { renderMarkdown } from '@/lib/markdown';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Separator } from '@/components/ui/separator';
+import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -28,7 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Pencil, Trash2, Users, Lock, ArrowLeft, Rocket, FileText, CircleDot, ChevronDown } from 'lucide-react';
+import { Pencil, Trash2, Users, Lock, ChevronLeft, Rocket, FileText, CircleDot, ChevronDown, Link as LinkIcon, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   ApiNote,
@@ -141,134 +139,155 @@ export default function NoteDetailPage() {
     }
   };
 
-  const breadcrumbs = [
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Notes', href: `/${owner}/${repo}/notes` },
-    { title: note?.title || 'Note', isCurrentPage: true },
-  ];
+  const copyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      toast.success('Link copied');
+    } catch {
+      toast.error('Could not copy the link');
+    }
+  };
+
+  // The same pressed-in action group as an issue's top bar.
+  const wellItem = 'inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 data-[state=open]:bg-card data-[state=open]:text-foreground';
+  const wellIcon = 'inset-well-item grid h-[26px] w-[30px] place-items-center rounded-[7px] text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 data-[state=open]:bg-card data-[state=open]:text-foreground';
+  const wellDivider = <span aria-hidden className="h-4 w-px shrink-0 bg-foreground/15" />;
+
+  // Top bar: back to Notes and where you are; the note's actions on the right (yours only).
+  const topBar = (
+    <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-4">
+      <Link
+        href={`/${owner}/${repo}/notes`}
+        className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md pl-1 pr-2 text-[13px] font-medium text-foreground/75 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <ChevronLeft aria-hidden className="h-4 w-4" />
+        Notes
+      </Link>
+      <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+        <span aria-hidden>/</span>
+        <Link href={`/${owner}/${repo}`} className="truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring">
+          {repo}
+        </Link>
+        <span aria-hidden>/</span>
+        <span aria-current="page" className="truncate font-semibold text-foreground">{note?.title || 'Note'}</span>
+      </nav>
+      {note && (
+        <div className="ml-auto flex shrink-0 items-center gap-2.5">
+          <div role="group" aria-label="Note actions" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+            <button type="button" onClick={copyLink} aria-label="Copy link" title="Copy link" className={wellIcon}>
+              <LinkIcon aria-hidden className="h-3.5 w-3.5" />
+            </button>
+            {note.is_mine && (
+              <>
+                {wellDivider}
+                <button type="button" onClick={() => setShowEdit(true)} disabled={busy} className={wellItem}>
+                  <Pencil aria-hidden className="h-3.5 w-3.5" /> Edit
+                </button>
+                <button type="button" onClick={toggleShare} disabled={busy} className={wellItem}>
+                  {note.is_shared
+                    ? <><Lock aria-hidden className="h-3.5 w-3.5" /> Make private</>
+                    : <><Users aria-hidden className="h-3.5 w-3.5" /> Share</>}
+                </button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger disabled={busy} className={wellItem}>
+                    <Rocket aria-hidden className="h-3.5 w-3.5" /> Promote
+                    <ChevronDown aria-hidden className="h-3 w-3 opacity-60" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="w-56">
+                    <DropdownMenuItem onClick={() => promote('document')} disabled={busy}>
+                      <FileText className="mr-2 h-4 w-4" />
+                      {note.doc_id ? 'View linked document' : 'To document (enters agent context)'}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => promote('issue')} disabled={busy}>
+                      <CircleDot className="mr-2 h-4 w-4" />
+                      {note.issue_number ? `View issue #${note.issue_number}` : 'To issue (tracked work)'}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                {wellDivider}
+                <button
+                  type="button"
+                  onClick={() => setShowDelete(true)}
+                  disabled={busy}
+                  aria-label="Delete note"
+                  title="Delete note"
+                  className={cn(wellIcon, 'text-destructive hover:text-destructive')}
+                >
+                  <Trash2 aria-hidden className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </header>
+  );
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
-
-      <div className="container mx-auto px-4 py-6 max-w-3xl">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mb-4 -ml-2"
-          onClick={() => router.push(`/${owner}/${repo}/notes`)}
-        >
-          <ArrowLeft className="h-4 w-4 mr-1" />
-          All notes
-        </Button>
-
-        {isLoading && (
-          <div className="space-y-4">
-            <Skeleton className="h-8 w-2/3" />
-            <Skeleton className="h-4 w-40" />
-            <Skeleton className="h-40 w-full" />
-          </div>
-        )}
-
-        {error && !isLoading && (
-          <Card>
-            <CardContent className="py-12 text-center text-muted-foreground">
-              <p className="font-medium">Note not found</p>
-              <p className="text-sm mt-1">
-                It may have been deleted, or you don&apos;t have access. {error.message}
+    // Edge to edge, like an issue's page: the top bar, then the note (scrolling on its own) with the
+    // Assistant strip on the right.
+    <div className="flex min-h-0 flex-1 flex-col bg-card">
+      {topBar}
+      <div className="flex min-h-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-y-auto">
+          {isLoading ? (
+            <div className="flex flex-col items-center justify-center py-24 text-center">
+              <Loader2 className="mb-3 h-6 w-6 animate-spin text-muted-foreground" />
+              <p className="text-sm text-muted-foreground">Loading note…</p>
+            </div>
+          ) : error || !note ? (
+            <div className="flex flex-col items-center justify-center py-24 text-center">
+              <h1 className="mb-1 text-lg font-semibold">Note not found</h1>
+              <p className="mb-4 max-w-md text-sm text-muted-foreground">
+                It may have been deleted, or you don&apos;t have access.{error ? ` ${error.message}` : ''}
               </p>
-            </CardContent>
-          </Card>
-        )}
-
-        {note && !isLoading && (
-          <div className="space-y-5">
-            {/* Header */}
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <h1 className="t-h1 break-words">
-                  {note.title || <span className="text-muted-foreground italic">Untitled note</span>}
+              <Link href={`/${owner}/${repo}/notes`} className="rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-muted">
+                Back to Notes
+              </Link>
+            </div>
+          ) : (
+            <div className="mx-auto w-full max-w-[980px] space-y-5 px-6 pb-10 pt-6 lg:px-8">
+              <div>
+                <h1 className="break-words text-[22px] font-bold leading-7 tracking-tight">
+                  {note.title || <span className="font-semibold italic text-muted-foreground">Untitled note</span>}
                 </h1>
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                   <NoteVisibilityBadge isShared={note.is_shared} />
-                  <span>{note.is_mine ? 'You' : `@${note.author_username ?? 'unknown'}`}</span>
+                  <span>{note.is_mine ? 'by you' : `by ${note.author_username ?? 'unknown'}`}</span>
                   {note.created_at && <span>· created {formatDateTime(note.created_at)}</span>}
                   {note.updated_at && note.updated_at !== note.created_at && (
                     <span>· edited {formatDateTime(note.updated_at)}</span>
                   )}
                 </div>
+                {((note.tags ?? []).length > 0 || note.issue_number || note.doc_id || note.pr_url) && (
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    {(note.tags ?? []).map((t) => (
+                      <span
+                        key={t}
+                        className="inline-flex h-[19px] shrink-0 items-center rounded-full border border-border bg-foreground/[0.04] px-2 text-[11px] font-semibold leading-none text-foreground/75"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                    <NoteLinks note={note} owner={owner} repo={repo} />
+                  </div>
+                )}
               </div>
-              {note.is_mine && (
-                <div className="flex shrink-0 items-center gap-2">
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <Button variant="outline" size="sm" disabled={busy}>
-                        <Rocket className="h-4 w-4 mr-1.5" /> Promote
-                        <ChevronDown className="h-4 w-4 ml-1" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" className="w-56">
-                      <DropdownMenuItem onClick={() => promote('document')} disabled={busy}>
-                        <FileText className="h-4 w-4 mr-2" />
-                        {note.doc_id ? 'View linked document' : 'To document (enters agent context)'}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => promote('issue')} disabled={busy}>
-                        <CircleDot className="h-4 w-4 mr-2" />
-                        {note.issue_number ? `View issue #${note.issue_number}` : 'To issue (tracked work)'}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Button variant="outline" size="sm" onClick={toggleShare} disabled={busy}>
-                    {note.is_shared ? (
-                      <>
-                        <Lock className="h-4 w-4 mr-1.5" /> Make private
-                      </>
-                    ) : (
-                      <>
-                        <Users className="h-4 w-4 mr-1.5" /> Share
-                      </>
-                    )}
-                  </Button>
-                  <Button variant="outline" size="sm" onClick={() => setShowEdit(true)} disabled={busy}>
-                    <Pencil className="h-4 w-4 mr-1.5" /> Edit
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="text-destructive hover:text-destructive"
-                    onClick={() => setShowDelete(true)}
-                    disabled={busy}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-              )}
+              <div className="rounded-xl border border-border px-5 py-4">
+                {note.body ? (
+                  <div
+                    className="prose prose-sm max-w-none text-foreground dark:prose-invert"
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(note.body, { mentions: true }) }}
+                  />
+                ) : (
+                  <p className="text-sm italic text-muted-foreground">This note is empty.</p>
+                )}
+              </div>
             </div>
-
-            {/* Tags + links */}
-            {((note.tags ?? []).length > 0 || note.issue_number || note.doc_id || note.pr_url) && (
-              <div className="flex flex-wrap items-center gap-2">
-                {(note.tags ?? []).map((t) => (
-                  <Badge key={t} variant="secondary" className="text-[10px]">
-                    {t}
-                  </Badge>
-                ))}
-                <NoteLinks note={note} owner={owner} repo={repo} />
-              </div>
-            )}
-
-            <Separator />
-
-            {/* Body */}
-            <div
-              className="prose prose-sm max-w-none text-foreground"
-              dangerouslySetInnerHTML={{ __html: renderMarkdown(note.body, { mentions: true }) }}
-            />
-          </div>
-        )}
+          )}
+        </div>
+        {/* The Assistant: a slim strip, or (once opened) the pane — in this row, below the top bar. */}
+        <AssistantSlot />
       </div>
 
       {note && (
