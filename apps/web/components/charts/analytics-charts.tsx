@@ -16,7 +16,6 @@ import {
   Bar,
   Cell,
 } from 'recharts';
-import { Card, CardContent } from '@/components/ui/card';
 
 export type ValueKind = 'count' | 'int' | 'usd' | 'ratio' | 'sec';
 
@@ -61,19 +60,18 @@ export function ChartCard({
   right?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  // A bordered panel in the Issues style: title row, then the chart (no card shadow).
   return (
-    <Card>
-      <CardContent className="py-4">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>
-          <div className="flex items-center gap-2">
-            {hint && <span className="text-xs text-muted-foreground/60">{hint}</span>}
-            {right}
-          </div>
+    <section className="rounded-xl border border-border bg-card">
+      <div className="flex h-10 items-center justify-between gap-2 border-b border-border/70 px-4">
+        <h3 className="text-[13px] font-semibold">{title}</h3>
+        <div className="flex items-center gap-2">
+          {hint && <span className="text-[11.5px] text-muted-foreground">{hint}</span>}
+          {right}
         </div>
-        {children}
-      </CardContent>
-    </Card>
+      </div>
+      <div className="px-4 py-3">{children}</div>
+    </section>
   );
 }
 

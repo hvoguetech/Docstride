@@ -1,12 +1,13 @@
 """Issue and related models."""
 
-from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table
+from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table, event
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 import uuid
 import enum
+from datetime import datetime, timezone
 
 from ..core.database import Base
 
@@ -256,6 +257,19 @@ class Issue(Base):
 
     def __repr__(self) -> str:
         return f"<Issue(id={self.id}, number={self.number}, title={self.title})>"
+
+
+@event.listens_for(Issue.state, "set")
+def _stamp_closed_at(target, value, oldvalue, initiator):
+    """Keep ``closed_at`` in step with ``state`` on every close/reopen path (the API, agents,
+    automations, sync). Closing stamps the time unless one is already set (seed data and imports
+    pass their own); reopening clears it."""
+    closed = IssueState.CLOSED.value
+    if value == closed and oldvalue != closed:
+        if target.closed_at is None:
+            target.closed_at = datetime.now(timezone.utc)
+    elif value != closed and oldvalue == closed:
+        target.closed_at = None
 
 
 class Label(Base):

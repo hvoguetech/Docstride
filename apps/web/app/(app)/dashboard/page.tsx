@@ -1,26 +1,37 @@
 'use client';
 
 /**
- * Dashboard — the workspace home (and the post-login landing). Reachable from the rail's Workspace
- * section (above Documents). It resolves the active workspace itself (remembered → owned → first),
- * like /documents does, so its href can stay workspace-agnostic.
+ * Dashboard — the workspace home (and the post-login landing). It resolves the active workspace
+ * itself (remembered → owned → first), like /documents does, so its href can stay workspace-agnostic.
  *
- * Content: your Repositories (open one → its issues, boards & specs) and the workspace's most
- * recent Documents. The "How it works" explainer only shows while the workspace is still being set
- * up (no repositories or no documents yet); once both exist it steps aside for the real overview.
+ * Laid out like the other sections (52px title bar, tabs row, edge to edge):
+ *   • Overview — workspace figures for the chosen window (7 / 30 days); a health card per project
+ *     (On track / At risk / No activity, a closed-per-day trend line, what's next or overdue, who's
+ *     on it, and its Issues / Board / Releases links); then Recent documents and Agent spend by role.
+ *   • Activity — the decisions + agent-actions feed, labelled with each item's project.
+ *   • Agents — the live agent runs (the same view as Inbox › Agent runs).
+ * The "How it works" explainer only shows while the workspace is still being set up (no projects
+ * or no documents yet).
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { openNewProject } from '@/lib/new-project-events';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { relativeTime } from '@/lib/relative-time';
-import { Card } from '@/components/ui/card';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { FileText, FolderGit2, ArrowRight, Sparkles, Plus } from 'lucide-react';
+import {
+  Activity, ArrowRight, Bot, CheckCircle2, CircleDot, FileText, FolderGit2, Home, LayoutGrid, Sparkles,
+  AlertTriangle, User as UserIcon,
+} from 'lucide-react';
+import { RepoEmpty, RepoStats, RepoTab } from '@/components/shell/repo-page';
+import { fmtValue } from '@/components/charts/analytics-charts';
+import { FleetView } from '../fleet/fleet-view';
 import { HowItWorksFlow } from './how-it-works-flow';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
@@ -29,6 +40,39 @@ interface Ws { slug: string; name?: string; owner_id?: string }
 interface Repo { id: string; name: string; owner?: { username?: string } | null; description?: string | null; updated_at?: string }
 interface DocRow { id: string; title: string; updated_at: string; status: string }
 interface ListingResponse { documents: DocRow[]; total: number }
+interface Overview {
+  window_days: number;
+  repos: {
+    id: string;
+    open: number;
+    closed: number;
+    closed_recent: number;
+    updated_recent: number;
+    closed_by_day: number[];
+    next_release: { name: string; target_date: string } | null;
+    overdue: { kind: 'milestone' | 'release'; name: string; days: number } | null;
+    people: string[];
+    last_activity: string | null;
+  }[];
+  totals: { open: number; closed: number; closed_recent: number; closed_previous: number };
+}
+interface RunSummary { summary: { runs: number; total_cost: number; error_runs: number } }
+interface Pivot { rows: { key: string; label?: string; value: number }[] }
+interface FeedItem {
+  source: 'governance' | 'agent';
+  kind: string;
+  title: string;
+  detail?: string | null;
+  actor_name?: string | null;
+  actor_type?: 'human' | 'agent' | null;
+  issue_number?: number | null;
+  run_id?: string | null;
+  at?: string | null;
+  repository?: { owner: string; name: string } | null;
+}
+
+type Tab = 'overview' | 'activity' | 'agents';
+const WINDOWS = [7, 30] as const;
 
 const STATUS_PILL: Record<string, { label: string; badge: string }> = {
   draft:     { label: 'Draft',     badge: 'pill-muted' },
@@ -47,6 +91,19 @@ function initials(name?: string | null) {
 export default function DashboardPage() {
   const { user } = useCurrentUser();
   const [slug, setSlug] = useState<string | null>(null);
+
+  // Tab and window live in the URL (?tab=activity&days=30) so a reload or a shared link keeps them.
+  const sp = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
+  const tab: Tab = sp.get('tab') === 'activity' ? 'activity' : sp.get('tab') === 'agents' ? 'agents' : 'overview';
+  const days = Number(sp.get('days')) === 30 ? 30 : 7;
+  const setParam = (k: string, v: string | null) => {
+    const p = new URLSearchParams(sp.toString());
+    if (v == null) p.delete(k); else p.set(k, v);
+    const q = p.toString();
+    router.replace(q ? `${pathname}?${q}` : pathname, { scroll: false });
+  };
 
   // Resolve the active workspace the same way the shell/documents do: remembered → owned → first.
   const { data: wsData } = useQuery<{ workspaces: Ws[] }>({
@@ -77,9 +134,46 @@ export default function DashboardPage() {
     retry: false,
   });
 
+  // Issue counts per project (one call), agent runs (workspace totals + per project), the feed.
+  const { data: overview } = useQuery<Overview>({
+    queryKey: ['dash-overview', days],
+    queryFn: () => apiFetch(`/repos/overview?days=${days}`),
+    retry: false,
+  });
+  const { data: runs } = useQuery<RunSummary>({
+    queryKey: ['dash-runs', days],
+    queryFn: () => apiFetch(`/runs/analytics?days=${days}`),
+    retry: false,
+  });
+  const { data: runsByRepo } = useQuery<Pivot>({
+    queryKey: ['dash-runs-by-repo', days],
+    queryFn: () => apiFetch(`/runs/pivot?metric=runs&dimension=repository&days=${days}&limit=100`),
+    retry: false,
+  });
+  const { data: spendByAgent } = useQuery<Pivot>({
+    queryKey: ['dash-spend-by-agent', days],
+    queryFn: () => apiFetch(`/runs/pivot?metric=cost&dimension=agent&days=${days}&limit=20`),
+    retry: false,
+  });
+  const { data: feed, isLoading: fLoading } = useQuery<{ items: FeedItem[] }>({
+    queryKey: ['dash-feed', days],
+    queryFn: () => apiFetch(`/activity/feed?days=${days}&source=all&limit=100`),
+    retry: false,
+  });
+
   const wsName = workspaces.find((w) => w.slug === slug)?.name || slug || 'Workspace';
   const repoList = (reposResp?.repositories ?? []).filter((r) => r.owner?.username);
   const docs = useMemo(() => (listing?.documents ?? []).slice(0, 6), [listing]);
+  const inReview = (listing?.documents ?? []).filter((d) => d.status === 'in_review').length;
+  const counts = useMemo(() => new Map((overview?.repos ?? []).map((r) => [r.id, r])), [overview]);
+  // The three projects with the latest activity (their own update or a new / edited issue);
+  // "View all" opens the rest.
+  const activityOf = (r: Repo) => counts.get(r.id)?.last_activity ?? r.updated_at ?? '';
+  const recentRepos = [...repoList]
+    .sort((a, b) => new Date(activityOf(b)).getTime() - new Date(activityOf(a)).getTime())
+    .slice(0, 3);
+  const runCounts = useMemo(() => new Map((runsByRepo?.rows ?? []).map((r) => [r.key, r.value])), [runsByRepo]);
+  const feedItems = feed?.items ?? [];
   const loading = !slug || rLoading || dLoading;
 
   // Signed in but no workspace at all — the shell routes here to /onboarding, but guard anyway.
@@ -98,121 +192,454 @@ export default function DashboardPage() {
   // there are no documents, or no repositories at all). Once both exist, the overview stands alone.
   const showHowItWorks = !loading && (repoList.length === 0 || docs.length === 0);
 
+  const t = overview?.totals;
+  const diff = t ? t.closed_recent - t.closed_previous : 0;
+  const rs = runs?.summary;
+  const docsHref = slug ? `/workspaces/${slug}/docs` : '/documents';
+
   return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-3">
+    // Edge to edge, like the Issues list: the title bar, the tabs, then the content.
+    <div className="flex min-h-full flex-col bg-card">
+      {/* Taller than the section title bars: the workspace's name as the title, its description under it. */}
+      <header className="flex h-[72px] shrink-0 items-center gap-3 border-b border-border px-4">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-[10px] bg-primary/10 text-primary">
+          <Home aria-hidden className="h-[18px] w-[18px]" />
+        </span>
         <div className="min-w-0">
-          {loading ? <Skeleton className="h-7 w-40" /> : <h1 className="t-display truncate">{wsName}</h1>}
-          <p className="mt-0.5 text-muted-foreground">Your workspace at a glance — repositories and recent documents.</p>
+          {loading ? (
+            <Skeleton className="my-0.5 h-5 w-40" />
+          ) : (
+            <h1 className="truncate text-[18px] font-bold leading-6 tracking-tight">{wsName}</h1>
+          )}
+          <p className="truncate text-[12.5px] leading-5 text-muted-foreground">Your workspace at a glance</p>
         </div>
-        <Button variant="outline" className="shrink-0 gap-1.5" asChild>
-          <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
-        </Button>
+      </header>
+
+      <div role="group" aria-label="Dashboard view" className="flex h-[50px] shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-border px-3">
+        <RepoTab active={tab === 'overview'} onClick={() => setParam('tab', null)} icon={LayoutGrid} label="Overview" />
+        <RepoTab active={tab === 'activity'} onClick={() => setParam('tab', 'activity')} icon={Activity} label="Activity" count={fLoading ? null : feedItems.length} />
+        <RepoTab active={tab === 'agents'} onClick={() => setParam('tab', 'agents')} icon={Bot} label="Agents" />
+        {/* The time window for the figures, project cards and activity (not shown on Agents, which is live). */}
+        {tab !== 'agents' && (
+          <div role="group" aria-label="Time window" className="inset-well ml-auto inline-flex self-center h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+            {WINDOWS.map((w) => (
+              <button
+                key={w}
+                type="button"
+                aria-pressed={days === w}
+                onClick={() => setParam('days', w === 7 ? null : String(w))}
+                className={cn(
+                  'inline-flex h-[26px] items-center rounded-[7px] px-2.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                  days === w ? 'bg-card text-foreground shadow-[var(--thumb-shadow),0_0_0_1px_var(--well-edge)]' : 'text-foreground/70 hover:text-foreground',
+                )}
+              >
+                {w} days
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className={showHowItWorks ? 'grid gap-8 lg:grid-cols-[300px_1fr]' : ''}>
-        {showHowItWorks && (
-          <aside className="lg:sticky lg:top-6 lg:self-start">
-            <HowItWorksFlow />
-          </aside>
+      <div className="flex-1 px-4 pb-6 pt-3">
+        {tab === 'agents' && <FleetView />}
+
+        {tab === 'activity' && (
+          <ActivityList items={feedItems} loading={fLoading} days={days} />
         )}
 
-        <div className="min-w-0 space-y-10">
-          {/* ── Repositories ─────────────────────────────────────────── */}
-          <section>
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FolderGit2 className="h-4 w-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Repositories</h2>
-              </div>
-              {!loading && repoList.length > 0 && (
-                <Link href="/repositories" className="text-xs font-medium text-primary hover:underline">View all</Link>
-              )}
-            </div>
+        {tab === 'overview' && (
+          <>
+            <RepoStats
+              items={[
+                { label: 'Open issues', icon: CircleDot, value: t ? fmtValue(t.open) : '—', hint: `across ${repoList.length} project${repoList.length === 1 ? '' : 's'}` },
+                {
+                  label: `Closed · ${days} days`, icon: CheckCircle2, value: t ? fmtValue(t.closed_recent) : '—',
+                  hint: t ? (diff === 0 ? 'same as before' : `${diff > 0 ? '+' : '−'}${Math.abs(diff)} vs previous ${days} days`) : undefined,
+                },
+                { label: 'Agent runs', icon: Bot, value: rs ? fmtValue(rs.runs) : '—', hint: rs ? `${fmtValue(rs.total_cost, 'usd')} spent` : undefined },
+                { label: 'Docs in review', icon: FileText, value: listing ? fmtValue(inReview) : '—' },
+                {
+                  label: 'Error runs', icon: AlertTriangle, value: rs ? fmtValue(rs.error_runs) : '—', hint: `last ${days} days`,
+                  tone: rs && rs.error_runs > 0 ? 'text-red-600 dark:text-red-400' : undefined,
+                },
+              ]}
+            />
+
+            {/* ── Projects ─────────────────────────────────────────────── */}
+            <SectionTitle icon={FolderGit2} title="Projects" href={!loading && repoList.length > 0 ? '/repositories' : undefined} />
             {loading ? (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-24" />)}
+              <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} className="h-[150px] rounded-xl" />)}
               </div>
             ) : repoList.length === 0 ? (
-              <Card className="flex flex-col items-start gap-1 p-5">
-                <p className="text-sm font-medium">No repositories yet</p>
-                <p className="text-sm text-muted-foreground">
+              <div className="mb-4">
+                <RepoEmpty
+                  icon={FolderGit2}
+                  title="No projects yet"
+                  action={<Button size="sm" onClick={openNewProject}>New project</Button>}
+                >
                   Create one, or connect GitHub, to track issues, boards, releases and specs.
-                </p>
-                <Button size="sm" className="mt-3 gap-1.5" onClick={openNewProject}>
-                  <Plus className="h-4 w-4" /> New project
-                </Button>
-              </Card>
+                </RepoEmpty>
+              </div>
             ) : (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {repoList.slice(0, 6).map((r) => (
-                  <Link
-                    key={r.id}
-                    href={`/${r.owner!.username}/${r.name}`}
-                    className="group flex flex-col gap-2 rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-muted/30"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-[11px] font-bold text-primary">
-                        {initials(r.name)}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-sm font-semibold">{r.name}</span>
-                      <ArrowRight className="h-4 w-4 -translate-x-1 text-muted-foreground opacity-0 transition-all group-hover:translate-x-0 group-hover:opacity-100" />
-                    </div>
-                    {r.description && <p className="line-clamp-2 text-xs text-muted-foreground">{r.description}</p>}
-                    {r.updated_at && <p className="mt-auto text-[11px] text-muted-foreground" title={relativeTime(r.updated_at).abs}>Updated {relativeTime(r.updated_at).rel}</p>}
-                  </Link>
+              <div className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {recentRepos.map((r) => (
+                  <ProjectCard key={r.id} repo={r} c={counts.get(r.id)} runs={runCounts.get(r.id) ?? 0} days={days} />
                 ))}
               </div>
             )}
-          </section>
 
-          {/* ── Recent documents ─────────────────────────────────────── */}
-          <section>
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FileText className="h-4 w-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Recent documents</h2>
-              </div>
-              {!loading && docs.length > 0 && (
-                <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'} className="text-xs font-medium text-primary hover:underline">
-                  View all
-                </Link>
-              )}
-            </div>
-            {loading ? (
-              <div className="space-y-2">
-                {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-12" />)}
-              </div>
-            ) : docs.length === 0 ? (
-              <Card className="flex flex-col items-start gap-1 p-5">
-                <p className="text-sm font-medium">No documents yet</p>
-                <p className="text-sm text-muted-foreground">
-                  Write specs, standards and research in Documents — each with its own AI assistant.
-                </p>
-                <Button size="sm" className="mt-3 gap-1.5" asChild>
-                  <Link href={slug ? `/workspaces/${slug}/docs` : '/documents'}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
-                </Button>
-              </Card>
-            ) : (
-              <Card className="divide-y divide-border overflow-hidden p-0">
-                {docs.map((d) => {
-                  const sp = statusPill(d.status);
+            {/* ── Recent documents + Agent spend by role (activity has its own tab) ── */}
+            <div className="grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+            <Panel title="Recent documents" href={docs.length > 0 ? docsHref : undefined}>
+              {loading ? (
+                <div className="space-y-2 p-3">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8" />)}</div>
+              ) : docs.length === 0 ? (
+                <div className="flex flex-col items-start gap-1 px-4 py-5">
+                  <p className="text-[13px] font-medium">No documents yet</p>
+                  <p className="text-[12.5px] text-muted-foreground">Write specs, standards and research in Documents — each with its own AI assistant.</p>
+                  <Button size="sm" variant="outline" className="mt-2 gap-1.5" asChild>
+                    <Link href={docsHref}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
+                  </Button>
+                </div>
+              ) : (
+                docs.map((d) => {
+                  const sp2 = statusPill(d.status);
                   return (
-                    <Link
-                      key={d.id}
-                      href={`/workspaces/${slug}/docs/${d.id}`}
-                      className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/40"
-                    >
-                      <FileText className="h-4 w-4 shrink-0 text-muted-foreground" />
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{d.title || 'Untitled'}</span>
-                      <span className={`pill ${sp.badge} shrink-0`}>{sp.label}</span>
-                      <span className="hidden w-20 shrink-0 text-right text-[11px] text-muted-foreground md:block" title={relativeTime(d.updated_at).abs}>{relativeTime(d.updated_at).rel}</span>
+                    <Link key={d.id} href={`/workspaces/${slug}/docs/${d.id}`} className="flex items-center gap-3 border-t border-border/70 px-4 py-2.5 transition-colors first:border-t-0 hover:bg-muted/40">
+                      <FileText aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{d.title || 'Untitled'}</span>
+                      <span className={`pill ${sp2.badge} shrink-0`}>{sp2.label}</span>
+                      <span className="w-14 shrink-0 text-right text-[11.5px] text-muted-foreground" title={relativeTime(d.updated_at).abs}>{relativeTime(d.updated_at).rel}</span>
                     </Link>
                   );
-                })}
-              </Card>
+                })
+              )}
+            </Panel>
+
+            <Panel title="Agent spend by role" href="/fleet/analytics">
+              <SpendByRole rows={spendByAgent?.rows} total={rs?.total_cost} runs={rs?.runs} days={days} />
+            </Panel>
+            </div>
+
+            {/* While the workspace is still being set up (no projects or no documents yet). */}
+            {showHowItWorks && (
+              <div className="mt-4 rounded-xl border border-border p-4">
+                <HowItWorksFlow />
+              </div>
             )}
-          </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SectionTitle({ icon: Icon, title, href }: { icon: typeof FolderGit2; title: string; href?: string }) {
+  return (
+    <div className="mb-2 flex items-center gap-1.5 px-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+      <Icon aria-hidden className="h-3.5 w-3.5" />
+      {title}
+      {href && (
+        <Link href={href} className="ml-auto text-[12px] font-semibold normal-case tracking-normal text-primary hover:underline">
+          View all →
+        </Link>
+      )}
+    </div>
+  );
+}
+
+function Panel({ title, href, children }: { title: string; href?: string; children: ReactNode }) {
+  const more = 'ml-auto text-[12px] font-semibold text-primary hover:underline';
+  return (
+    <section className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className="flex h-10 items-center gap-2 border-b border-border/70 px-4">
+        <h2 className="text-[13px] font-semibold">{title}</h2>
+        {href && <Link href={href} className={more}>View all →</Link>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function FeedRow({ it }: { it: FeedItem }) {
+  const when = it.at ? relativeTime(it.at) : null;
+  const repo = it.repository;
+  const href = repo && it.issue_number != null ? `/${repo.owner}/${repo.name}/issues/${it.issue_number}` : undefined;
+  const who = it.actor_name || (it.actor_type === 'agent' ? 'agent' : 'someone');
+  const inner = (
+    <>
+      {it.actor_type === 'agent' ? (
+        <Bot aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-blue-500" />
+      ) : (
+        <UserIcon aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+      )}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px]">
+          {it.source === 'agent' ? (
+            <span className="font-medium">{it.title}</span>
+          ) : (
+            <>
+              <span className="font-semibold">{who}</span>{' '}
+              <span className="text-foreground/80">{it.title.toLowerCase()}</span>
+              {it.issue_number != null && <span className="font-medium"> #{it.issue_number}</span>}
+            </>
+          )}
+        </span>
+        {it.detail && <span className="mt-0.5 line-clamp-2 block text-[12.5px] text-muted-foreground">{it.detail}</span>}
+      </span>
+      <span className="shrink-0 text-[11.5px] text-muted-foreground" title={when?.abs}>
+        {repo ? `${repo.name} · ` : ''}{when?.rel}
+      </span>
+    </>
+  );
+  const cls = 'flex items-start gap-2.5 border-t border-border/70 px-4 py-2.5 first:border-t-0';
+  return href ? (
+    <Link href={href} className={cn(cls, 'transition-colors hover:bg-muted/40')}>{inner}</Link>
+  ) : (
+    <div className={cls}>{inner}</div>
+  );
+}
+
+function ActivityList({ items, loading, days }: { items: FeedItem[]; loading: boolean; days: number }) {
+  const [source, setSource] = useState<'all' | 'governance' | 'agent'>('all');
+  const shown = source === 'all' ? items : items.filter((i) => i.source === source);
+  return (
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <p className="text-[12.5px] text-muted-foreground">Decisions and agent actions across your projects in the last {days} days, newest first.</p>
+        <div role="group" aria-label="Show" className="inset-well ml-auto inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
+          {([['all', 'All'], ['governance', 'Decisions'], ['agent', 'Agent actions']] as const).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={source === k}
+              onClick={() => setSource(k)}
+              className={cn(
+                'inline-flex h-[26px] items-center rounded-[7px] px-2.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                source === k ? 'bg-card text-foreground shadow-[var(--thumb-shadow),0_0_0_1px_var(--well-edge)]' : 'text-foreground/70 hover:text-foreground',
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {loading ? (
+        <div className="space-y-2">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-10" />)}</div>
+      ) : shown.length === 0 ? (
+        <RepoEmpty icon={Activity} title="No activity yet">Decisions and agent actions will appear here as work happens.</RepoEmpty>
+      ) : (
+        <div className="overflow-hidden rounded-xl border border-border">
+          {shown.map((it, i) => <FeedRow key={i} it={it} />)}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ── Project health ──────────────────────────────────────────────────────────
+type Health = 'on' | 'risk' | 'idle';
+type Counts = Overview['repos'][number];
+
+/** At risk: a milestone or release is past its date. No activity: nothing updated or closed in the
+ *  window. Otherwise on track. */
+function health(c: Counts | undefined): Health {
+  if (!c) return 'idle';
+  if (c.overdue) return 'risk';
+  if (c.updated_recent === 0 && c.closed_recent === 0) return 'idle';
+  return 'on';
+}
+
+const HEALTH: Record<Health, { label: string; why: string; pill: string; dot: string; tile: string; bar: string; stroke: string }> = {
+  on: {
+    label: 'On track', why: 'Recent activity and nothing overdue',
+    pill: 'bg-primary/10 text-primary', dot: 'bg-primary', tile: 'bg-primary/10 text-primary', bar: 'bg-primary', stroke: 'text-primary',
+  },
+  risk: {
+    label: 'At risk', why: 'A milestone or release is past its date',
+    pill: 'bg-orange-500/10 text-orange-700 dark:text-orange-400', dot: 'bg-orange-500',
+    tile: 'bg-orange-500/10 text-orange-700 dark:text-orange-400', bar: 'bg-orange-600', stroke: 'text-orange-600',
+  },
+  idle: {
+    label: 'No activity', why: 'Nothing updated or closed in this window',
+    pill: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground', tile: 'bg-muted text-muted-foreground', bar: 'bg-muted-foreground/50', stroke: 'text-muted-foreground',
+  },
+};
+
+function contextLine(c: Counts, days: number): string {
+  if (c.overdue) return `${c.overdue.kind === 'milestone' ? 'Milestone' : 'Release'} “${c.overdue.name}” overdue ${c.overdue.days}d`;
+  if (c.next_release) {
+    const d = Math.ceil((new Date(c.next_release.target_date).getTime() - Date.now()) / 86_400_000);
+    return `${c.next_release.name} ships ${d <= 0 ? 'today' : d === 1 ? 'tomorrow' : `in ${d} days`}`;
+  }
+  if (c.open + c.closed === 0) return 'No issues yet';
+  return c.closed_recent ? `${c.closed_recent} closed in the last ${days} days` : `Nothing closed in the last ${days} days`;
+}
+
+/** Issues closed per day across the window, as a small filled line (colour from `className`). */
+function Sparkline({ values, className, label }: { values: number[]; className?: string; label: string }) {
+  const w = 104, h = 30;
+  const n = Math.max(values.length, 2);
+  const max = Math.max(1, ...values);
+  const pts = (values.length ? values : [0, 0]).map((v, i) => [(i * w) / (n - 1), h - 3 - (v / max) * (h - 8)] as const);
+  const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  const last = pts[pts.length - 1];
+  return (
+    <svg role="img" aria-label={label} width={w} height={h} viewBox={`0 0 ${w} ${h}`} className={cn('shrink-0', className)}>
+      <title>{label}</title>
+      <path d={`${line} L${w},${h} L0,${h} Z`} fill="currentColor" opacity={0.12} />
+      <path d={line} fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={last[0]} cy={last[1]} r={2.75} fill="currentColor" />
+    </svg>
+  );
+}
+
+const AVATAR_TONES = ['bg-emerald-600', 'bg-blue-600', 'bg-violet-600', 'bg-amber-500', 'bg-rose-600', 'bg-teal-600'];
+function tone(name: string) {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return AVATAR_TONES[h % AVATAR_TONES.length];
+}
+
+function Avatars({ names }: { names: string[] }) {
+  return (
+    <span className="flex" title={`Working on it: ${names.join(', ')}`}>
+      {names.map((n, i) => (
+        <span
+          key={n}
+          className={cn('grid h-[22px] w-[22px] place-items-center rounded-full border-2 border-card text-[9px] font-bold uppercase text-white', tone(n), i > 0 && '-ml-1.5')}
+        >
+          {n[0]}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// ── Agent spend by role ─────────────────────────────────────────────────────
+const SPEND_COLORS = ['hsl(var(--primary))', '#2563eb', '#7c3aed', '#f59e0b', '#94a3b8'];
+const roleName = (key: string) =>
+  key && key !== 'None' ? key.replace(/[-_]+/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase()) : 'Unnamed agent';
+
+function SpendByRole({ rows, total, runs, days }: { rows?: { key: string; label?: string; value: number }[]; total?: number; runs?: number; days: number }) {
+  if (!rows) return <div className="p-3"><Skeleton className="h-[120px]" /></div>;
+  const sorted = [...rows].filter((r) => r.value > 0).sort((a, b) => b.value - a.value);
+  if (!sorted.length) return <p className="px-4 py-5 text-[12.5px] text-muted-foreground">No agent spend in the last {days} days.</p>;
+  // Top four roles, the rest grouped as "Other".
+  const top = sorted.slice(0, 4).map((r) => ({ name: roleName(r.label || r.key), value: r.value }));
+  const rest = sorted.slice(4).reduce((n, r) => n + r.value, 0);
+  if (rest > 0) top.push({ name: 'Other', value: rest });
+  const sum = top.reduce((n, r) => n + r.value, 0) || 1;
+
+  const R = 44, C = 2 * Math.PI * R;
+  let offset = 0;
+  return (
+    <div className="flex items-center gap-5 px-4 py-4">
+      <svg width={120} height={120} viewBox="0 0 120 120" role="img" aria-label={`Agent spend ${fmtValue(total ?? sum, 'usd')} by role`} className="shrink-0">
+        <circle cx={60} cy={60} r={R} fill="none" stroke="hsl(var(--muted))" strokeWidth={15} />
+        {top.map((r, i) => {
+          const len = (r.value / sum) * C;
+          const el = (
+            <circle
+              key={r.name}
+              cx={60} cy={60} r={R} fill="none" stroke={SPEND_COLORS[i]} strokeWidth={15}
+              strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-offset} transform="rotate(-90 60 60)"
+            >
+              <title>{`${r.name}: ${fmtValue(r.value, 'usd')}`}</title>
+            </circle>
+          );
+          offset += len;
+          return el;
+        })}
+        <text x={60} y={58} textAnchor="middle" className="fill-foreground" fontSize={16} fontWeight={700}>{fmtValue(total ?? sum, 'usd')}</text>
+        <text x={60} y={75} textAnchor="middle" className="fill-muted-foreground" fontSize={10.5}>{runs ?? 0} run{runs === 1 ? '' : 's'}</text>
+      </svg>
+      <ul className="min-w-0 flex-1 space-y-1.5">
+        {top.map((r, i) => (
+          <li key={r.name} className="flex items-center gap-2 text-[12.5px]" title={fmtValue(r.value, 'usd')}>
+            <span aria-hidden className="h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: SPEND_COLORS[i] }} />
+            <span className="min-w-0 flex-1 truncate">{r.name}</span>
+            <span className="tabular-nums text-muted-foreground">{Math.round((r.value / sum) * 100)}%</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// ── Project card ────────────────────────────────────────────────────────────
+/** One project's health card. On hover (or keyboard focus) it lifts slightly, with a soft shadow
+ *  and a green border — no extra content, so the grid never reflows. */
+function ProjectCard({ repo: r, c, runs: runsHere, days }: { repo: Repo; c?: Counts; runs: number; days: number }) {
+  const total = c ? c.open + c.closed : 0;
+  const pct = total ? Math.round(((c?.closed ?? 0) / total) * 100) : 0;
+  const base = `/${r.owner!.username}/${r.name}`;
+  const h = health(c);
+
+  return (
+    <div className="group relative transition-transform duration-200 ease-out hover:-translate-y-1 focus-within:-translate-y-1 motion-reduce:transform-none motion-reduce:transition-none">
+      <div className="flex h-full flex-col rounded-xl border border-border bg-card p-4 transition-[border-color,box-shadow] duration-200 ease-out group-hover:border-primary/40 group-hover:shadow-[0_12px_28px_-8px_rgba(16,18,29,0.18)] group-focus-within:border-primary/40 group-focus-within:shadow-[0_12px_28px_-8px_rgba(16,18,29,0.18)]">
+        <Link href={`${base}/issues`} className="flex items-start gap-2.5 outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold', HEALTH[h].tile)}>
+            {initials(r.name)}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[14px] font-semibold group-hover:text-primary">{r.name}</span>
+            <span className="block truncate text-[12px] text-muted-foreground">{r.description || 'No description'}</span>
+          </span>
+          {c && (
+            <span className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold', HEALTH[h].pill)} title={HEALTH[h].why}>
+              <span aria-hidden className={cn('h-1.5 w-1.5 rounded-full', HEALTH[h].dot)} />
+              {HEALTH[h].label}
+            </span>
+          )}
+        </Link>
+        <div className="mt-3 flex items-end gap-3">
+          <div className="min-w-0 flex-1 text-[12.5px]">
+            <div className="truncate">
+              <b className="tabular-nums">{c ? c.open : '—'}</b> <span className="text-muted-foreground">open</span>
+              <span className="text-muted-foreground"> · </span>
+              <b className="tabular-nums">{c ? c.closed : '—'}</b> <span className="text-muted-foreground">closed</span>
+              {runsHere > 0 && (
+                <>
+                  <span className="text-muted-foreground"> · </span>
+                  <b className="tabular-nums">{runsHere}</b> <span className="text-muted-foreground">agent run{runsHere === 1 ? '' : 's'}</span>
+                </>
+              )}
+            </div>
+            <div className={cn('mt-0.5 truncate text-[12px]', c?.overdue ? 'text-orange-700 dark:text-orange-400' : 'text-muted-foreground')}>
+              {c ? contextLine(c, days) : '\u00a0'}
+            </div>
+          </div>
+          {c && (
+            <Sparkline
+              values={c.closed_by_day}
+              className={HEALTH[h].stroke}
+              label={`${c.closed_recent} issue${c.closed_recent === 1 ? '' : 's'} closed in the last ${days} days`}
+            />
+          )}
+        </div>
+        <div className="mt-2.5 flex items-center gap-2" title={`${c?.closed ?? 0} of ${total} issues closed`}>
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+            <div className={cn('h-full rounded-full', HEALTH[h].bar)} style={{ width: `${pct}%` }} />
+          </div>
+          <span className="w-9 text-right text-[11.5px] tabular-nums text-muted-foreground">{pct}%</span>
+        </div>
+        <div className="mt-3 flex items-center gap-1.5">
+          {[['issues', 'Issues'], ['board', 'Board'], ['releases', 'Releases']].map(([seg, label]) => (
+            <Link key={seg} href={`${base}/${seg}`} className="rounded-full bg-muted px-2.5 py-0.5 text-[11.5px] font-medium text-foreground/75 transition-colors hover:bg-primary/10 hover:text-primary">
+              {label}
+            </Link>
+          ))}
+          <span className="ml-auto flex items-center gap-2">
+            {c && c.people.length > 0 && <Avatars names={c.people} />}
+            {(c?.last_activity ?? r.updated_at) && (
+              <span className="text-[11.5px] text-muted-foreground" title={`Last activity ${relativeTime(c?.last_activity ?? r.updated_at).abs}`}>
+                {relativeTime(c?.last_activity ?? r.updated_at).rel}
+              </span>
+            )}
+          </span>
         </div>
       </div>
     </div>

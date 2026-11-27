@@ -309,12 +309,8 @@ export default function IssuesPage() {
   // New issue opens as a side sheet over the list; reloadKey refetches the list after a create.
   const [newIssueOpen, setNewIssueOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const openNewIssue = (e: React.MouseEvent) => {
-    // Cmd/Ctrl/Shift-click and middle-click still open the full page.
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-    e.preventDefault();
-    setNewIssueOpen(true);
-  };
+  // The side sheet is the only way to create an issue (the old /issues/new page is gone).
+  const openNewIssue = () => setNewIssueOpen(true);
   const me = currentUser?.username ?? null;
   const [view, setView] = useState<IssuesView>('table');
   useEffect(() => {
@@ -1026,15 +1022,15 @@ export default function IssuesPage() {
           </TooltipProvider>
           <span aria-hidden className="h-5 w-px bg-foreground/15" />
           <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
-            <Link
-              href={`/${owner}/${repo}/issues/new`}
+            <button
+              type="button"
               onClick={openNewIssue}
               aria-haspopup="dialog"
               className="inline-flex h-[26px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus aria-hidden className="h-4 w-4" />
               New issue
-            </Link>
+            </button>
           </div>
         </div>
       </header>
@@ -1298,11 +1294,9 @@ export default function IssuesPage() {
                   : 'No issues have been created yet.'}
               </p>
               {!hasActiveFilters && !readyMode && !devDoneMode && (
-                <Button asChild>
-                  <Link href={`/${owner}/${repo}/issues/new`} onClick={openNewIssue} aria-haspopup="dialog">
-                    <Plus className="mr-2 h-4 w-4" />
-                    Create an issue
-                  </Link>
+                <Button onClick={openNewIssue} aria-haspopup="dialog">
+                  <Plus className="mr-2 h-4 w-4" />
+                  Create an issue
                 </Button>
               )}
             </div>

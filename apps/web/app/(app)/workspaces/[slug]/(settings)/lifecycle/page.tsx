@@ -17,6 +17,7 @@ import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
 import { Lock, Plus, Trash2, GitBranch } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
 
@@ -59,6 +60,11 @@ export default function DocumentLifecyclePage() {
   const pathVal = basePath ?? m?.base_path ?? 'docs/atlas';
 
   return (
+    <div>
+    <SettingsHeader
+      title="Document lifecycle"
+      description="The labels that mark which version of a document is live where, and the stages a document moves through."
+    />
     <div className="space-y-10">
       {/* ── Version labels ─────────────────────────────────────────────── */}
       <section className="space-y-3">
@@ -180,6 +186,7 @@ export default function DocumentLifecyclePage() {
           {m && <span className="text-xs text-muted-foreground">Mirroring to <code>{m.repo_full_name}</code> · {m.branch} · {m.base_path}/</span>}
         </div>
       </section>
+    </div>
     </div>
   );
 }

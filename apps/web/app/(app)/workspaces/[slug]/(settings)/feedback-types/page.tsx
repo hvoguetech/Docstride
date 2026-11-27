@@ -15,6 +15,7 @@ import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
 import { Eye, EyeOff, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -142,21 +143,15 @@ export default function FeedbackTypesPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-start gap-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold">Feedback types</h2>
-          <p className="text-[13px] text-foreground/70">
-            The kinds of feedback people give on an issue, and what each one does — whether it sends the work back, keeps the issue
-            from being closed, or can only be dropped by a person. Blocker, Should and Nit come built in; add your own.
-            A change applies to every note already given.
-          </p>
-        </div>
-        {canManage && !creating && (
+      <SettingsHeader
+        title="Feedback types"
+        description="The kinds of feedback people give on an issue, and what each one does — whether it sends the work back, keeps the issue from being closed, or can only be dropped by a person. Blocker, Should and Nit come built in; add your own. A change applies to every note already given."
+        action={canManage && !creating ? (
           <Button ref={newBtn} size="sm" variant="outline" className="h-8 gap-1" onClick={() => { setCreating(true); closeEditor(); }}>
             <Plus aria-hidden className="h-3.5 w-3.5" /> New type
           </Button>
-        )}
-      </div>
+        ) : undefined}
+      />
 
       {data && !canManage && (
         <p className="rounded-md bg-muted px-3 py-2 text-[13px] text-foreground/80" role="note">

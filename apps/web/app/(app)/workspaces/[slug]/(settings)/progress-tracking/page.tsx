@@ -11,8 +11,9 @@
 import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
-import { Activity, Plus, Trash2, Loader2, PlugZap } from 'lucide-react';
+import { Plus, Trash2, Loader2, PlugZap } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -88,12 +89,10 @@ export default function ProgressTrackingPage() {
   return (
     <div className="space-y-8">
       <section className="space-y-2">
-        <h2 className="flex items-center gap-1.5 text-[15px] font-semibold"><Activity className="h-4 w-4" /> Progress tracking</h2>
-        <p className="text-[13px] text-muted-foreground">
-          Agents keep a journal on each issue — their plan, progress updates, questions and subtasks. Atlas keeps it, and
-          can send a copy of each event to your progress tracker. Add its MCP server (Atlas calls one of its tools for each
-          event) or a webhook. With nothing added, progress stays in Atlas only.
-        </p>
+        <SettingsHeader
+          title="Progress tracking"
+          description="Agents keep a journal on each issue — their plan, progress updates, questions and subtasks. Atlas keeps it, and can send a copy of each event to your progress tracker. Add its MCP server (Atlas calls one of its tools for each event) or a webhook. With nothing added, progress stays in Atlas only."
+        />
         {error && <p className="text-[13px] text-red-600">Only the workspace owner or an admin can manage progress tracking.</p>}
       </section>
 

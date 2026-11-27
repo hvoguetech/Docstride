@@ -136,7 +136,7 @@ export function AppRail({
   type WsRow = { key: string; label: string; href: string; Icon: LucideIcon; active: boolean; muted?: boolean; badge?: number };
   const WORKSPACE_NAV: WsRow[] = [
     { key: 'dashboard', label: 'Dashboard', href: '/dashboard', Icon: Home, active: pathname === '/dashboard' },
-    { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews'), badge: unread },
+    { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews') || pathname.startsWith('/fleet'), badge: unread },
     { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname === '/repositories' || pathname.startsWith('/repositories/') },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
