@@ -37,6 +37,22 @@ A comprehensive project management system inspired by GitHub's Issues and Projec
 - pnpm (recommended) or npm
 - Docker and Docker Compose
 
+### Run everything in Docker (quickest)
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+```
+
+This builds and starts postgres (with pgvector), redis, the api, a Celery worker, the
+collaborative-editing server (hocuspocus) and the web app, and seeds demo data:
+
+- Web: http://localhost:3000 (sign in as `alice@example.com` / `password123`)
+- API: http://localhost:4000 (interactive docs at `/docs`)
+- Collab: ws://localhost:1234 · Postgres: localhost:5434
+
+Stop with `docker compose -f docker-compose.yml -f docker-compose.full.yml down`
+(add `-v` to wipe the data). See the header of `docker-compose.full.yml` for details.
+
 ### Development Setup
 
 1. **Clone the repository**
@@ -72,7 +88,7 @@ A comprehensive project management system inspired by GitHub's Issues and Projec
    - API server on http://localhost:8000
    - Web frontend on http://localhost:3000
    - PostgreSQL on localhost:5432
-   - MinIO on http://localhost:9000
+   - MinIO on http://localhost:9000 (opt-in: `STORAGE_DRIVER=minio docker compose --profile minio up`; uploads go to local disk by default)
 
 ## Project Structure
 

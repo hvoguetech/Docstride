@@ -1,0 +1,98 @@
+# Full local stack: layer this on top of docker-compose.yml.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml down        # stop (keeps data)
+#   docker compose -f docker-compose.yml -f docker-compose.full.yml down -v     # stop + wipe data
+#
+# On top of the base file (postgres, migrate, api, web) this adds:
+#   - redis + a Celery worker (with beat), which background jobs and reapers need
+#   - hocuspocus (real-time collaborative editing) on ws://localhost:1234
+#   - demo seed data (alice@example.com / password123, also bob@ and charlie@)
+#   - the web build arg NEXT_PUBLIC_API_URL (baked into the Next.js bundle at build time)
+# and changes:
+#   - postgres is published on host port 5434, so it doesn't clash with a local Postgres on 5432
+#   - the api's .beads bind mount is dropped (not needed for a local demo)
+#
+# AI features need keys: add ANTHROPIC_API_KEY / OPENAI_API_KEY under x-app-env (don't commit them).
+x-app-env: &app-env
+  DATABASE_URL: postgresql://postgres:postgres@postgres:5432/gh_projects_clone
+  REDIS_URL: redis://redis:6379/0
+  RUN_STREAM_FANOUT: redis
+  STORAGE_DRIVER: local
+  LOCAL_STORAGE_PATH: /data/uploads
+  DEBUG: "false"
+  # Dev-only secrets. They must be identical across api, worker and hocuspocus.
+  SECRET_KEY: dev-secret-key-change-in-production
+  JWT_SECRET: dev-jwt-secret-change-in-production
+  JWT_REFRESH_SECRET: dev-jwt-refresh-secret-change-in-production
+  BACKEND_CORS_ORIGINS: '["http://localhost:3000"]'   # must be a JSON list
+  FRONTEND_BASE_URL: http://localhost:3000
+  COLLAB_EDIT_ENABLED: "true"
+  HOCUSPOCUS_URL: ws://localhost:1234
+
+services:
+  postgres:
+    ports: !override
+      - "5434:5432"
+
+  migrate:
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/gh_projects_clone
+      SEED_DEMO_DATA: "true"
+
+  redis:
+    image: redis:7-alpine
+    container_name: gh-projects-redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - gh-projects-network
+
+  api:
+    environment: *app-env
+    volumes: !override
+      - uploads:/data/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  worker:
+    image: gh-projects-api:local
+    container_name: gh-projects-worker
+    restart: unless-stopped
+    command: ["celery", "-A", "app.celery_app", "worker", "-B", "--loglevel=INFO"]
+    environment: *app-env
+    volumes:
+      - uploads:/data/uploads
+    depends_on:
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - gh-projects-network
+
+  hocuspocus:
+    build:
+      context: ./hocuspocus
+    container_name: gh-projects-hocuspocus
+    restart: unless-stopped
+    environment:
+      PORT: "3000"
+      JWT_SECRET: dev-jwt-secret-change-in-production
+    ports:
+      - "1234:3000"
+    networks:
+      - gh-projects-network
+
+  web:
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:4000
+
+volumes:
+  uploads:
