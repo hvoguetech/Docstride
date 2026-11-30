@@ -6,7 +6,7 @@
  * The rail reads top-to-bottom as containment:
  *   • Brand (Docstride) + collapse toggle.
  *   • WORKSPACE band (sticky) — the workspace's constant surfaces: Dashboard · Inbox ·
- *     Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
+ *     Repositories · Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
  *   • A rule.
  *   • REPOSITORIES (the ONLY region that scrolls) — Linear-style collapsible repo rows, each
  *     expanding to its project-management surfaces.
@@ -38,6 +38,7 @@ import { NavIcon } from './nav-rail-icons';
 import { AppearanceMenuSection } from './appearance-menu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { isRepoRoute } from './app-sections';
+import { openNewProject } from '@/lib/new-project-events';
 import { useEffect, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { getRepoNavigation } from '@/components/navigation/main-nav';
@@ -90,29 +91,42 @@ export function AppRail({
   // Each repo is a collapsible row whose children are its project-management surfaces (Issues, Board,
   // Releases…); the repo you're in auto-expands. This replaces the old per-repo second rail.
   const { data: reposResp } = useApiQuery<{ repositories: RailRepo[] }>(['rail-repos'], '/repos?limit=100');
-  const repos = (reposResp?.repositories ?? []).filter((r) => r.owner?.username);
+  // A–Z by name (case-insensitive; owner breaks ties), so a project is always in the same place.
+  const repos = (reposResp?.repositories ?? [])
+    .filter((r) => r.owner?.username)
+    .sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+      || a.owner!.username.localeCompare(b.owner!.username, undefined, { sensitivity: 'base' }));
   const segs = pathname.split('/');
   const currentRepoKey = isRepoRoute(pathname) ? `${segs[1]}/${segs[2]}` : null;
+  // Only ONE repo row is open at a time (accordion): opening a repo — or going into one of its
+  // sections — closes the others, so the list doesn't pile up every repo's menu.
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    try { setExpanded(new Set(JSON.parse(window.localStorage.getItem(EXPANDED_REPOS_KEY) || '[]'))); } catch { /* ignore */ }
-  }, []);
   const persist = (next: Set<string>) => {
     try { window.localStorage.setItem(EXPANDED_REPOS_KEY, JSON.stringify([...next])); } catch { /* ignore */ }
     return next;
   };
-  // Navigating into a repo opens its row (Linear behaviour); it stays open until collapsed.
   useEffect(() => {
-    if (currentRepoKey) setExpanded((prev) => (prev.has(currentRepoKey) ? prev : persist(new Set(prev).add(currentRepoKey))));
+    try {
+      const saved: string[] = JSON.parse(window.localStorage.getItem(EXPANDED_REPOS_KEY) || '[]');
+      // Older saves may hold several open repos: keep the one you're in, else the last one opened.
+      const keep = currentRepoKey ?? saved[saved.length - 1];
+      setExpanded(persist(new Set(keep ? [keep] : [])));
+    } catch { /* ignore */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Navigating into a repo opens its row and closes any other (Linear behaviour).
+  useEffect(() => {
+    if (currentRepoKey) {
+      setExpanded((prev) => (prev.size === 1 && prev.has(currentRepoKey) ? prev : persist(new Set([currentRepoKey]))));
+    }
   }, [currentRepoKey]);
-  const toggleRepo = (key: string) => setExpanded((prev) => {
-    const next = new Set(prev);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return persist(next);
-  });
+  // The chevron: open this repo (closing the others), or close it.
+  const toggleRepo = (key: string) => setExpanded((prev) => persist(prev.has(key) ? new Set() : new Set([key])));
   const subActive = (href: string) => pathname === href || pathname.startsWith(href + '/');
 
   const activeWsName = workspaces.find((w) => w.slug === activeWs)?.name || activeWs || 'Workspace';
+
   const userName = user?.username || 'Account';
 
   // ── workspace-scoped hrefs (constant surfaces) ────────────────────────────
@@ -122,7 +136,8 @@ export function AppRail({
   type WsRow = { key: string; label: string; href: string; Icon: LucideIcon; active: boolean; muted?: boolean; badge?: number };
   const WORKSPACE_NAV: WsRow[] = [
     { key: 'dashboard', label: 'Dashboard', href: '/dashboard', Icon: Home, active: pathname === '/dashboard' },
-    { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews'), badge: unread },
+    { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews') || pathname.startsWith('/fleet'), badge: unread },
+    { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname === '/repositories' || pathname.startsWith('/repositories/') },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
   ];
@@ -133,11 +148,12 @@ export function AppRail({
   const AccountMenu = ({ children }: { children: React.ReactNode }) => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
-      <DropdownMenuContent align="start" side="top" className="w-60">
+      {/* 198px: starts at the chip (8px in) and ends just inside the side menu's right edge (208px rail). */}
+      <DropdownMenuContent align="start" side="top" className="w-[198px]">
         {user && (
           <div className="px-2 py-1.5">
-            <div className="truncate text-sm font-medium">{user.username}</div>
-            <div className="truncate text-xs text-muted-foreground">{user.email}</div>
+            <div className="truncate text-[13px] font-medium">{user.username}</div>
+            <div className="truncate text-[11.5px] text-muted-foreground">{user.email}</div>
           </div>
         )}
         <DropdownMenuSeparator />
@@ -145,8 +161,8 @@ export function AppRail({
         <DropdownMenuSeparator />
         {/* Workspace switching is a nested dropdown (no inline workspace name — the chip already shows it). */}
         <DropdownMenuSub>
-          <DropdownMenuSubTrigger>
-            <ArrowLeftRight className="mr-2 h-4 w-4" /> Switch workspace
+          <DropdownMenuSubTrigger className="text-[13px]">
+            <ArrowLeftRight className="mr-2 h-3.5 w-3.5" /> Switch workspace
           </DropdownMenuSubTrigger>
           <DropdownMenuPortal>
             <DropdownMenuSubContent className="w-56">
@@ -160,10 +176,10 @@ export function AppRail({
           </DropdownMenuPortal>
         </DropdownMenuSub>
         <DropdownMenuItem asChild>
-          <Link href="/settings"><Settings className="mr-2 h-4 w-4" /> Settings</Link>
+          <Link href="/settings" className="text-[13px]"><Settings className="mr-2 h-3.5 w-3.5" /> Settings</Link>
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={handleLogout}>
-          <LogOut className="mr-2 h-4 w-4" /> Sign out
+        <DropdownMenuItem onClick={handleLogout} className="text-[13px]">
+          <LogOut className="mr-2 h-3.5 w-3.5" /> Sign out
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -202,14 +218,8 @@ export function AppRail({
 
         <div className="my-1 h-px w-6 shrink-0 bg-border" />
 
-        {/* Repositories — the list, plus the current repo's surfaces as icons */}
+        {/* The current repo's surfaces as icons (Repositories itself is in the workspace band above) */}
         <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto">
-          <RailTip label="Repositories">
-            <Link href="/repositories" aria-label="Repositories"
-              className={cn(rowCls(pathname.startsWith('/repositories')), 'nav-row h-10 w-10 justify-center')}>
-              <FolderGit2 className="h-[18px] w-[18px]" />
-            </Link>
-          </RailTip>
           {currentRepoKey && getRepoNavigation(segs[1], segs[2]).map((item) => (
             <RailTip key={item.href} label={`${segs[2]} · ${item.title}`}>
               <Link href={item.href} aria-label={`${segs[2]} · ${item.title}`}
@@ -280,14 +290,13 @@ export function AppRail({
       <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-1 px-1">
           <Link href="/repositories"
-            className={cn('flex-1 truncate rounded-md px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide transition-colors hover:text-foreground',
-              pathname.startsWith('/repositories') ? 'text-primary' : 'text-muted-foreground')}>
+            className="flex-1 truncate rounded-md px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground">
             Repositories
           </Link>
-          <Link href="/repositories/new" title="New repository"
+          <button type="button" onClick={openNewProject} title="New project" aria-label="New project"
             className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
             <Plus className="h-3.5 w-3.5" />
-          </Link>
+          </button>
         </div>
         {repos.length === 0 ? (
           <p className="px-2.5 py-1 text-[11.5px] text-muted-foreground">No repositories yet.</p>

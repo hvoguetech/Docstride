@@ -6,7 +6,7 @@
 // mark all read, threaded (nested) replies, and opening the source page.
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { formatDateTime } from '@/lib/format-date';
@@ -15,7 +15,10 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
-import { CheckCheck, AtSign, ExternalLink, Loader2, Send, ArrowRight } from 'lucide-react';
+import { CheckCheck, AtSign, ExternalLink, Loader2, Send, ArrowRight, Inbox as InboxIcon, Layers, CircleDot, MessageCircle, Activity } from 'lucide-react';
+import Link from 'next/link';
+import { ReviewRequests } from '@/components/reviews/review-requests';
+import { FleetView } from '../fleet/fleet-view';
 import { NotificationBell } from '@/components/navigation/notification-bell';
 import { cn } from '@/lib/utils';
 
@@ -36,6 +39,10 @@ const SOURCE_LABEL: Record<string, string> = {
   spec_body: 'Spec', doc_share: 'Shared doc', chat_ask: 'Chat',
 };
 const REPLIABLE = new Set(['doc_comment', 'issue_comment']);
+// Real @-mentions (someone wrote @you in a comment or body). The rest of the feed — a shared doc, an
+// "Ask" pull into a chat, an approval gate — reaches you without an @, so the Mentions tab leaves it out.
+const AT_MENTION = new Set(['issue_comment', 'doc_comment', 'issue_body', 'spec_body']);
+type View = 'all' | 'unread' | 'mentions' | 'reviews' | 'agents';
 
 function initials(name: string | null) { return (name ?? '?').slice(0, 2).toUpperCase(); }
 
@@ -60,11 +67,28 @@ export default function InboxPage() {
   const items = data?.items ?? [];
   const unread = data?.unread_count ?? 0;
 
+  // All / Unread — tabs under the headline, like Open / Closed on Issues.
+  // Which list: the address (?view=unread / ?view=mentions), set by the page's left-hand navigation.
+  const viewParam = useSearchParams()?.get('view');
+  const view: View = viewParam === 'unread' || viewParam === 'mentions' || viewParam === 'reviews' || viewParam === 'agents' ? viewParam : 'all';
+  // The item you're reading stays in the Unread list even though opening it marks it read.
+  const [keepId, setKeepId] = useState<string | null>(null);
+  // Switching lists starts the Unread list fresh.
+  useEffect(() => { setKeepId(null); }, [view]);
+  const mentions = items.filter((i) => AT_MENTION.has(i.source_type));
+  const shown = view === 'unread'
+    ? items.filter((i) => !i.is_read || i.id === keepId)
+    : view === 'mentions' ? mentions : items;
+
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The reading pane always shows something from the current tab: switching tabs (or a list change)
+  // moves the selection to the tab's first item when the selected one isn't in it.
+  const shownIds = shown.map((i) => i.id).join(',');
   useEffect(() => {
-    if (!selectedId && items.length) setSelectedId(items[0].id);
-  }, [items, selectedId]);
-  const selected = items.find((i) => i.id === selectedId) ?? null;
+    if (!selectedId || !shown.some((i) => i.id === selectedId)) setSelectedId(shown[0]?.id ?? null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownIds, selectedId]);
+  const selected = shown.find((i) => i.id === selectedId) ?? null;
 
   function refresh() {
     qc.invalidateQueries({ queryKey: ['inbox'] });
@@ -75,50 +99,114 @@ export default function InboxPage() {
     refresh();
   }
   async function markAllRead() {
+    setKeepId(null);
     await apiFetch('/me/mentions/read-all', { method: 'POST' }).catch(() => {});
     refresh();
   }
   function selectItem(item: MentionItem) {
     setSelectedId(item.id);
+    setKeepId(item.id);
     if (!item.is_read) void markRead(item.id);
   }
 
-  const today = items.filter((i) => isToday(i.created_at));
-  const earlier = items.filter((i) => !isToday(i.created_at));
+  const today = shown.filter((i) => isToday(i.created_at));
+  const earlier = shown.filter((i) => !isToday(i.created_at));
 
   return (
     <div className="flex h-full flex-col bg-card">
-      {/* Header */}
-      <div className="flex shrink-0 items-end gap-4 border-b border-border px-7 pb-5 pt-7">
-        <div>
-          <div className="text-[20px] font-semibold tracking-tight">Inbox</div>
-          <div className="mt-1 text-[13px] text-muted-foreground">
-            {unread > 0 ? `${unread} unread` : 'All caught up'}
-          </div>
-        </div>
-        <div className="ml-auto flex items-center gap-1">
+      {/* Headline — as on Issues: the title, how many are unread, and the inbox's actions (the
+          notifications bell and Mark all read) on the right. */}
+      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
+        <h1 className="flex shrink-0 items-center gap-2 text-[18px] font-bold leading-none tracking-tight">
+          <InboxIcon aria-hidden className="h-[18px] w-[18px] text-primary" />
+          Inbox
+        </h1>
+        {/* Which list you're on — All / Unread / Mentions are in the page's own navigation on the left. */}
+        {view !== 'all' && (
+          <span className="text-[13px] font-medium text-muted-foreground">/ {view === 'unread' ? 'Unread' : view === 'mentions' ? 'Mentions' : view === 'reviews' ? 'Review requests' : 'Agent runs'}</span>
+        )}
+        <span className={cn(
+          'inline-flex h-5 items-center rounded-full px-2 text-[11.5px] font-semibold',
+          unread > 0 ? 'bg-primary/10 text-primary' : 'bg-foreground/[0.06] text-muted-foreground',
+        )}>
+          {unread > 0 ? `${unread} unread` : 'All caught up'}
+        </span>
+        <div className="ml-auto flex items-center gap-2">
           {/* Event notifications feed (assignments, locks, releases) — distinct from @mentions. */}
           <NotificationBell />
-          <button
-            onClick={markAllRead}
-            disabled={unread === 0}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-medium text-muted-foreground hover:bg-muted disabled:opacity-40"
-          >
-            <CheckCheck className="h-3.5 w-3.5 text-muted-foreground" /> Mark all read
-          </button>
+          <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
+            <button
+              type="button"
+              onClick={markAllRead}
+              disabled={unread === 0}
+              className="inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+            >
+              <CheckCheck aria-hidden className="h-3.5 w-3.5" /> Mark all read
+            </button>
+          </div>
         </div>
-      </div>
+      </header>
 
       <div className="flex min-h-0 flex-1">
+        {/* Inbox views — a small navigation on the left, under the title bar. */}
+        <nav aria-label="Inbox" className="flex w-[200px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-border px-2 py-3">
+          {[
+            { href: '/inbox', label: 'All', Icon: Layers, active: view === 'all', count: isLoading ? null : items.length },
+            { href: '/inbox?view=unread', label: 'Unread', Icon: CircleDot, active: view === 'unread', count: isLoading ? null : unread },
+            { href: '/inbox?view=mentions', label: 'Mentions', Icon: AtSign, active: view === 'mentions', count: isLoading ? null : mentions.length },
+          ].map(({ href, label, Icon, active, count }) => (
+            <Link key={label} href={href} replace scroll={false} aria-current={active ? 'page' : undefined}
+              className={cn(
+                'flex h-8 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                active ? 'bg-primary/10 text-primary' : 'text-foreground/75 hover:bg-muted hover:text-foreground',
+              )}>
+              <Icon aria-hidden className="h-4 w-4 shrink-0" />
+              <span className="flex-1 truncate">{label}</span>
+              {count != null && (
+                <span className={cn('text-[11.5px] font-semibold tabular-nums', active ? 'text-primary' : 'text-muted-foreground')}>{count}</span>
+              )}
+            </Link>
+          ))}
+          <div aria-hidden className="mx-2.5 my-2 h-px bg-border" />
+          {[
+            // Both open here, in the Inbox, not as separate pages.
+            { href: '/inbox?view=reviews', label: 'Review requests', Icon: MessageCircle, active: view === 'reviews' },
+            { href: '/inbox?view=agents', label: 'Agent runs', Icon: Activity, active: view === 'agents' },
+          ].map(({ href, label, Icon, active }) => (
+            <Link key={href} href={href} aria-current={active ? 'page' : undefined}
+              {...(href.startsWith('/inbox') ? { replace: true, scroll: false } : {})}
+              className={cn(
+                'flex h-8 items-center gap-2.5 rounded-[8px] px-2.5 text-[13px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                active ? 'bg-primary/10 text-primary' : 'text-foreground/75 hover:bg-muted hover:text-foreground',
+              )}>
+              <Icon aria-hidden className="h-4 w-4 shrink-0" />
+              <span className="flex-1 truncate">{label}</span>
+            </Link>
+          ))}
+        </nav>
+
+        {view === 'reviews' || view === 'agents' ? (
+          // Review requests / Agent runs, shown right here in the Inbox (not separate pages).
+          <div className="min-w-0 flex-1 overflow-y-auto px-4 pb-6 pt-3">
+            {view === 'reviews' ? <ReviewRequests /> : <FleetView />}
+          </div>
+        ) : (
+        <>
         {/* List */}
         <div className="w-[392px] shrink-0 overflow-y-auto border-r border-border bg-card">
           {isLoading ? (
             <div className="space-y-2 p-4">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-16 w-full" />)}</div>
-          ) : items.length === 0 ? (
+          ) : shown.length === 0 ? (
             <div className="flex flex-col items-center gap-2 px-6 py-16 text-center text-muted-foreground">
               <AtSign className="h-8 w-8" />
-              <p className="font-medium">No mentions yet</p>
-              <p className="text-sm">When someone @-mentions you, it shows up here.</p>
+              <p className="font-medium">
+                {items.length === 0 ? 'Nothing here yet' : view === 'unread' ? 'Nothing unread' : 'No mentions yet'}
+              </p>
+              <p className="text-sm">
+                {items.length === 0 || view === 'mentions'
+                  ? 'When someone @-mentions you, it shows up here.'
+                  : 'You’re all caught up.'}
+              </p>
             </div>
           ) : (
             <>
@@ -129,13 +217,15 @@ export default function InboxPage() {
         </div>
 
         {/* Detail */}
-        <div className="min-w-0 flex-1 overflow-y-auto bg-background">
+        <div className="min-w-0 flex-1 overflow-y-auto bg-card">
           {selected ? (
             <InboxDetail key={selected.id} item={selected} onRefresh={refresh} onOpen={(l) => router.push(l)} />
           ) : (
             <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a notification.</div>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );
@@ -146,7 +236,7 @@ function ListGroup({ label, items, selectedId, onSelect }: {
 }) {
   return (
     <>
-      <div className="ctx-label px-5 pb-1.5 pt-4">{label}</div>
+      <div className="px-5 pb-1.5 pt-4 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
       {items.map((item) => {
         const active = item.id === selectedId;
         return (

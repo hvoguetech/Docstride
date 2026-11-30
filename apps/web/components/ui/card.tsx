@@ -11,6 +11,7 @@ const Card = React.forwardRef<
   return (
     <Comp
       ref={ref}
+      data-slot="card"
       className={cn(
         "rounded-lg border bg-card text-card-foreground shadow-sm",
         className

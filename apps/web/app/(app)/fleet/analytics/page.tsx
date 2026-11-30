@@ -6,10 +6,8 @@
 // trends) and /runs/pivot (breakdowns + leaderboard). Filters live in the URL (shareable).
 
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useApiQuery } from '@/lib/api-query';
-import { Card, CardContent } from '@/components/ui/card';
 import {
   Select,
   SelectContent,
@@ -17,7 +15,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { BarChart3, ArrowLeft, X } from 'lucide-react';
+import { BarChart3, X } from 'lucide-react';
+import { RepoStats } from '@/components/shell/repo-page';
+import { FleetPage } from '../fleet-page';
 import {
   ChartCard,
   TrendChart,
@@ -137,26 +137,14 @@ export default function TelemetryAnalyticsPage() {
   const leaderKind = LEADER_METRICS.find((m) => m.value === leaderMetric)?.kind ?? 'count';
 
   return (
-    <div className="space-y-6 p-4 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <Link
-            href="../"
-            className="mb-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:underline"
-          >
-            <ArrowLeft className="h-3 w-3" /> Fleet
-          </Link>
-          <h1 className="flex items-center gap-2 t-h2">
-            <BarChart3 className="h-5 w-5" /> Telemetry analytics
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Trends, breakdowns and per-agent leaderboard across your agents&rsquo; runs — bucketed
-            in IST.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <FleetPage
+      icon={BarChart3}
+      title="Telemetry analytics"
+      description={<>Trends, breakdowns and per-agent leaderboard across your agents&rsquo; runs — bucketed in IST.</>}
+      actions={
+        <>
           <Select value={String(days)} onValueChange={(v) => setParams({ days: v })}>
-            <SelectTrigger className="h-8 w-[130px] text-xs">
+            <SelectTrigger aria-label="Time window" className="h-8 w-[130px] text-[12.5px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -167,7 +155,7 @@ export default function TelemetryAnalyticsPage() {
             </SelectContent>
           </Select>
           <Select value={interval} onValueChange={(v) => setParams({ interval: v })}>
-            <SelectTrigger className="h-8 w-[110px] text-xs">
+            <SelectTrigger aria-label="Interval" className="h-8 w-[110px] text-[12.5px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -176,12 +164,12 @@ export default function TelemetryAnalyticsPage() {
               <SelectItem value="week">Weekly</SelectItem>
             </SelectContent>
           </Select>
-        </div>
-      </div>
-
+        </>
+      }
+    >
       {/* Active drill filter */}
       {dim && val && (
-        <div className="flex items-center gap-2 text-sm">
+        <div className="mb-3 flex items-center gap-2 text-[12.5px]">
           <span className="text-muted-foreground">Filtered by</span>
           <button
             onClick={() => setParams({ dim: null, val: null, lbl: null })}
@@ -194,26 +182,28 @@ export default function TelemetryAnalyticsPage() {
         </div>
       )}
 
-      {/* KPI tiles */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <Tile label="Runs" value={fmtValue(s?.runs ?? 0, 'count')} />
-        <Tile label="Issues worked" value={fmtValue(s?.issues ?? 0, 'count')} />
-        <Tile label="Total cost" value={fmtValue(s?.total_cost ?? 0, 'usd')} />
-        <Tile label="Cache-hit" value={fmtValue(s?.cache_hit_ratio ?? 0, 'ratio')} />
-        <Tile label="Avg turns/run" value={s?.avg_turns != null ? String(s.avg_turns) : '—'} />
-        <Tile
-          label="Error runs"
-          value={fmtValue(s?.error_runs ?? 0, 'count')}
-          tone={(s?.error_runs ?? 0) > 0 ? 'danger' : 'default'}
-        />
-      </div>
+      {/* KPIs */}
+      <RepoStats
+        items={[
+          { label: 'Runs', value: fmtValue(s?.runs ?? 0, 'count') },
+          { label: 'Issues worked', value: fmtValue(s?.issues ?? 0, 'count') },
+          { label: 'Total cost', value: fmtValue(s?.total_cost ?? 0, 'usd') },
+          { label: 'Cache-hit', value: fmtValue(s?.cache_hit_ratio ?? 0, 'ratio') },
+          { label: 'Avg turns/run', value: s?.avg_turns != null ? String(s.avg_turns) : '—' },
+          {
+            label: 'Error runs',
+            value: fmtValue(s?.error_runs ?? 0, 'count'),
+            tone: (s?.error_runs ?? 0) > 0 ? 'text-red-600 dark:text-red-400' : undefined,
+          },
+        ]}
+      />
 
       {!mounted ? (
-        <div className="h-64 animate-pulse rounded-lg bg-muted/40" />
+        <div className="h-64 animate-pulse rounded-xl bg-muted/40" />
       ) : (
         <>
           {/* Trends */}
-          <div className="grid gap-3 lg:grid-cols-2">
+          <div className="mb-3 grid gap-3 lg:grid-cols-2">
             <ChartCard title="Runs over time">
               <TrendChart data={runsTs.data?.series ?? []} kind="count" tickFmt={tickFmt} />
             </ChartCard>
@@ -251,7 +241,7 @@ export default function TelemetryAnalyticsPage() {
               hint="click a bar to filter"
               right={
                 <Select value={leaderMetric} onValueChange={setLeaderMetric}>
-                  <SelectTrigger className="h-7 w-[120px] text-xs">
+                  <SelectTrigger aria-label="Leaderboard metric" className="h-7 w-[120px] text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -273,31 +263,6 @@ export default function TelemetryAnalyticsPage() {
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-function Tile({
-  label,
-  value,
-  tone = 'default',
-}: {
-  label: string;
-  value: string;
-  tone?: 'default' | 'danger';
-}) {
-  return (
-    <Card>
-      <CardContent className="py-3">
-        <div className="text-xs uppercase tracking-wide text-muted-foreground">{label}</div>
-        <div
-          className={`mt-1 text-2xl font-semibold tabular-nums ${
-            tone === 'danger' ? 'text-red-600 dark:text-red-400' : ''
-          }`}
-        >
-          {value}
-        </div>
-      </CardContent>
-    </Card>
+    </FleetPage>
   );
 }

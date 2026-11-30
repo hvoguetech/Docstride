@@ -407,3 +407,9 @@ button.doc-mermaid-empty:hover { background: hsl(var(--muted) / 0.5); color: hsl
 @media (prefers-reduced-motion: reduce) {
   .nav-anim, .nav-anim * { transition: none !important; animation: none !important; transform: none !important; }
 }
+
+/* Settings: cards as plain bordered panels in the Issues style (no shadow, 12px corners). */
+.settings-content [data-slot="card"] {
+  border-radius: 12px;
+  box-shadow: none;
+}

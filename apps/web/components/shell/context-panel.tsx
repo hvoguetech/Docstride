@@ -8,30 +8,25 @@
  */
 
 import Link from 'next/link';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import {
-  Search, Plus, MessageSquare, Clock, Users, Star, MessageCircle,
+  Plus, MessageSquare, Clock, Users, Star, MessageCircle,
   Inbox as InboxIcon, CircleDot, AtSign, Activity,
 } from 'lucide-react';
 import type { RailSection } from './app-rail';
 
-export function ContextPanel({ section, slug, onOpenSearch }: {
+export function ContextPanel({ section, slug }: {
   section: RailSection;
   slug: string;
-  onOpenSearch: () => void;
+  /** Kept for callers; the panel no longer has its own search box (the top bar has it). */
+  onOpenSearch?: () => void;
 }) {
   return (
     <aside className="ctx-panel w-[272px] shrink-0">
-      <div className="shrink-0 p-3.5 pb-2.5">
-        <button
-          onClick={onOpenSearch}
-          className="flex h-[34px] w-full items-center gap-2 rounded-[10px] border border-border bg-muted/50 px-2.5 text-left"
-        >
-          <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <span className="flex-1 text-[13px] text-muted-foreground">Search everything</span>
-          <span className="kbd">⌘K</span>
-        </button>
-      </div>
+      {/* No search box here: the top bar's Search (⌘K) sits right above this panel and opens the same
+          palette, so a second one only doubled it. */}
+      <div className="h-3.5 shrink-0" />
       {section === 'ask' && <AskPanel />}
       {section === 'documents' && <DocsPanel slug={slug} />}
       {section === 'inbox' && <InboxPanel />}
@@ -86,12 +81,16 @@ function DocsPanel({ slug }: { slug: string }) {
 }
 
 function InboxPanel() {
+  // All / Unread are the Inbox page's own tabs (?view=unread), so the panel and the tabs always agree.
+  const pathname = usePathname();
+  const unreadView = useSearchParams()?.get('view') === 'unread';
+  const onInbox = pathname === '/inbox';
   const items = [
-    { label: 'All', Icon: InboxIcon, href: '/inbox' },
-    { label: 'Unread', Icon: CircleDot, href: '/inbox' },
-    { label: 'Mentions', Icon: AtSign, href: '/inbox' },
-    { label: 'Review requests', Icon: MessageCircle, href: '/reviews' },
-    { label: 'Agent runs', Icon: Activity, href: '/fleet' },
+    { label: 'All', Icon: InboxIcon, href: '/inbox', active: onInbox && !unreadView },
+    { label: 'Unread', Icon: CircleDot, href: '/inbox?view=unread', active: onInbox && unreadView },
+    { label: 'Mentions', Icon: AtSign, href: '/inbox', active: false },
+    { label: 'Review requests', Icon: MessageCircle, href: '/reviews', active: pathname.startsWith('/reviews') },
+    { label: 'Agent runs', Icon: Activity, href: '/fleet', active: pathname.startsWith('/fleet') },
   ];
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -99,8 +98,8 @@ function InboxPanel() {
         <span className="ctx-label">Inbox</span>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3.5">
-        {items.map(({ label, Icon, href }, i) => (
-          <Link key={label} href={href} className={cn('ctx-item', i === 0 && 'active')}>
+        {items.map(({ label, Icon, href, active }) => (
+          <Link key={label} href={href} className={cn('ctx-item', active && 'active')}>
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /><span className="flex-1">{label}</span>
           </Link>
         ))}

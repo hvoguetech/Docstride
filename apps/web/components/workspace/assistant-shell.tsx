@@ -20,8 +20,14 @@ const SELF_MANAGED_TABS = new Set(['docs']);
 // Documents section, and place the Assistant themselves (<AssistantSlot/>) — the closed strip, or the
 // open pane in the same spot — so it sits under their header rather than running the full page
 // height. The Issues list and an issue's own page (/issues/<number>); "New issue" keeps the card.
+// Notes follow the same layout: the list (/notes) and a note's own page (/notes/<id>). So do the
+// other repo sections' main pages (components/shell/repo-page.tsx): Board, Groups, Releases,
+// Milestones and Automations.
+const FULL_BLEED_SECTIONS = new Set(['board', 'groups', 'releases', 'milestones', 'automations']);
 const isFullBleed = (seg: string[]) =>
-  seg[2] === 'issues' && (seg.length === 3 || (seg.length === 4 && /^\d+$/.test(seg[3])));
+  (seg[2] === 'issues' && (seg.length === 3 || (seg.length === 4 && /^\d+$/.test(seg[3]))))
+  || (seg[2] === 'notes' && (seg.length === 3 || seg.length === 4))
+  || (FULL_BLEED_SECTIONS.has(seg[2]) && seg.length === 3);
 
 interface AssistantControl {
   open: boolean;

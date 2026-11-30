@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
+import { RepoPage, RepoPrimaryButton, RepoSearch, RepoTab, RepoEmpty } from '@/components/shell/repo-page';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -277,12 +278,12 @@ export default function MilestonesPage() {
       : null;
 
     return (
-      <div key={milestone.id} className="border rounded-lg p-5 hover:shadow-sm transition-shadow">
+      <div key={milestone.id} className="rounded-[13px] border border-border bg-card p-4 transition-shadow hover:shadow-md">
         <div className="flex items-start justify-between mb-2">
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <Link href={`/${owner}/${repo}/milestones/${milestone.id}`} className="text-lg font-semibold flex items-center gap-2 hover:text-primary">
-                <Calendar className="h-5 w-5 text-muted-foreground flex-shrink-0" />
+              <Link href={`/${owner}/${repo}/milestones/${milestone.id}`} className="text-[15px] font-semibold flex items-center gap-2 hover:text-primary">
+                <Calendar className="h-4 w-4 text-muted-foreground flex-shrink-0" />
                 {milestone.title}
               </Link>
               {release && (
@@ -353,74 +354,47 @@ export default function MilestonesPage() {
     );
   };
 
+  const openCreate = () => { resetForm(); setShowCreateDialog(true); };
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="t-h1 flex items-center space-x-2">
-            <Target className="h-6 w-6" />
-            <span>Milestones</span>
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            Track sprint progress rolling up into releases
-          </p>
-        </div>
-        <Button onClick={() => { resetForm(); setShowCreateDialog(true); }}>
-          <Plus className="h-4 w-4 mr-2" />
-          New milestone
-        </Button>
-      </div>
-
-      {/* Tabs + Filters */}
-      <div className="flex items-center justify-between gap-4 flex-wrap">
-        <div className="flex items-center gap-3">
-          {/* State tabs */}
-          <div className="flex items-center border rounded-lg overflow-hidden">
-            <button
-              className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium transition-colors ${
-                stateFilter === 'open' ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
-              }`}
-              onClick={() => setStateFilter('open')}
-            >
-              <AlertCircle className="h-4 w-4" />
-              {openCount} Open
-            </button>
-            <button
-              className={`flex items-center gap-1.5 px-4 py-2 text-sm font-medium transition-colors border-l ${
-                stateFilter === 'closed' ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
-              }`}
-              onClick={() => setStateFilter('closed')}
-            >
-              <CheckCircle className="h-4 w-4" />
-              {closedCount} Closed
-            </button>
+    <RepoPage
+      owner={owner}
+      repo={repo}
+      tab="milestones"
+      icon={Target}
+      title="Milestones"
+      actions={<RepoPrimaryButton onClick={openCreate}>New milestone</RepoPrimaryButton>}
+      toolbar={
+        <>
+          <RepoSearch value={search} onChange={setSearch} placeholder="Search milestones" />
+          <div className="ml-auto flex items-center gap-2">
+            <Select value={releaseFilter} onValueChange={setReleaseFilter}>
+              <SelectTrigger className="h-8 w-[200px] text-[12.5px]" aria-label="Filter by release">
+                <Package className="mr-1 h-3.5 w-3.5 text-muted-foreground" />
+                <SelectValue placeholder="Filter by release" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All releases</SelectItem>
+                <SelectItem value="unassigned">Unassigned</SelectItem>
+                {activeReleases.map((r) => (
+                  <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-
-          {/* Release filter */}
-          <Select value={releaseFilter} onValueChange={setReleaseFilter}>
-            <SelectTrigger className="w-[220px] h-9">
-              <Package className="h-4 w-4 mr-1 text-muted-foreground" />
-              <SelectValue placeholder="Filter by release" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Releases</SelectItem>
-              <SelectItem value="unassigned">Unassigned</SelectItem>
-              {activeReleases.map((r) => (
-                <SelectItem key={r.id} value={r.id}>{r.name}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="relative max-w-xs flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input placeholder="Search milestones..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
-        </div>
-      </div>
+        </>
+      }
+      tabs={
+        <>
+          <RepoTab active={stateFilter === 'open'} onClick={() => setStateFilter('open')} icon={AlertCircle} label="Open" count={openCount} />
+          <RepoTab active={stateFilter === 'closed'} onClick={() => setStateFilter('closed')} icon={CheckCircle} label="Closed" count={closedCount} />
+        </>
+      }
+    >
+      <p className="mb-3 text-[12.5px] text-muted-foreground">Track sprint progress rolling up into releases.</p>
 
       {/* Milestones grouped by release */}
-      <div className="space-y-8">
+      <div className="space-y-6">
         {groupedByRelease.map(({ release, milestones: relMilestones }) => {
           const totalOpen = relMilestones.reduce((s, m) => s + m.openIssues, 0);
           const totalClosed = relMilestones.reduce((s, m) => s + m.closedIssues, 0);
@@ -431,17 +405,17 @@ export default function MilestonesPage() {
           return (
             <div key={release.id}>
               {/* Release header */}
-              <div className="flex items-center justify-between mb-3 pb-2 border-b">
-                <div className="flex items-center gap-3">
-                  <Package className="h-5 w-5 text-muted-foreground" />
+              <div className="mb-2 flex items-center justify-between px-1">
+                <div className="flex items-center gap-2.5">
+                  <Package className="h-4 w-4 text-muted-foreground" />
                   <Link
                     href={`/${owner}/${repo}/releases`}
-                    className="text-lg font-semibold hover:text-primary transition-colors"
+                    className="text-[14px] font-semibold hover:text-primary transition-colors"
                   >
                     {release.name}
                   </Link>
                   {releaseStateBadge(release.state)}
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-[12.5px] text-muted-foreground">
                     {completedMilestones}/{relMilestones.length} milestones complete
                   </span>
                 </div>
@@ -454,7 +428,7 @@ export default function MilestonesPage() {
               </div>
 
               {/* Milestones under this release */}
-              <div className="space-y-3 pl-4 border-l-2 border-muted ml-2">
+              <div className="space-y-2.5">
                 {relMilestones.map(renderMilestoneCard)}
               </div>
             </div>
@@ -464,31 +438,30 @@ export default function MilestonesPage() {
         {/* Unassigned milestones */}
         {unassigned.length > 0 && (
           <div>
-            <div className="flex items-center gap-3 mb-3 pb-2 border-b">
-              <Target className="h-5 w-5 text-muted-foreground" />
-              <span className="text-lg font-semibold text-muted-foreground">Not assigned to a release</span>
+            <div className="mb-2 flex items-center gap-2.5 px-1">
+              <Target className="h-4 w-4 text-muted-foreground" />
+              <span className="text-[14px] font-semibold text-muted-foreground">Not assigned to a release</span>
               <Badge variant="secondary">{unassigned.length}</Badge>
             </div>
-            <div className="space-y-3 pl-4 border-l-2 border-dashed border-muted ml-2">
+            <div className="space-y-2.5">
               {unassigned.map(renderMilestoneCard)}
             </div>
           </div>
         )}
 
         {filtered.length === 0 && (
-          <div className="border rounded-lg py-12 text-center">
-            <Target className="h-10 w-10 text-muted-foreground mx-auto mb-3" />
-            <h3 className="text-lg font-semibold mb-1">No milestones found</h3>
-            <p className="text-muted-foreground text-sm mb-4">
-              {search ? 'No milestones match your search.' : stateFilter === 'open' ? 'No open milestones.' : 'No closed milestones.'}
-            </p>
-            {!search && stateFilter === 'open' && (
-              <Button onClick={() => { resetForm(); setShowCreateDialog(true); }}>
+          <RepoEmpty
+            icon={Target}
+            title="No milestones found"
+            action={!search && stateFilter === 'open' && (
+              <Button onClick={openCreate}>
                 <Plus className="h-4 w-4 mr-2" />
                 Create a milestone
               </Button>
             )}
-          </div>
+          >
+            {search ? 'No milestones match your search.' : stateFilter === 'open' ? 'No open milestones.' : 'No closed milestones.'}
+          </RepoEmpty>
         )}
       </div>
 
@@ -562,6 +535,6 @@ export default function MilestonesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </RepoPage>
   );
 }

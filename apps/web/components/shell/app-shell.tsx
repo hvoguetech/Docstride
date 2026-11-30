@@ -21,6 +21,7 @@ import { AppRail, type RailSection } from './app-rail';
 import { ContextPanel } from './context-panel';
 import { CommandPalette } from './command-palette';
 import { AskPanel } from './ask-panel';
+import { NewProjectDialog } from '@/components/projects/new-project-dialog';
 import { NotificationsPopover } from './notifications-popover';
 import { isRepoRoute } from './app-sections';
 import { OPEN_ASK_EVENT } from '@/lib/ask-events';
@@ -36,8 +37,10 @@ interface Ws { slug: string; name?: string; owner_id?: string }
  * (BuilderLibrary), which serves as the design's Ask side panel — showing the shell panel
  * too would double the chat rail. The rail derives its own active state from the pathname, so no
  * railSection() is needed here anymore. */
-function panelSection(pathname: string): RailSection {
-  if (pathname.startsWith('/inbox') || pathname.startsWith('/reviews')) return 'inbox';
+function panelSection(_pathname: string): RailSection {
+  // No section uses the side panel now. The Inbox used to (All / Unread / Mentions / Review requests /
+  // Agent runs), but those are the Inbox page's own tabs and links now, so the page sits straight
+  // under the top bar like Documents does.
   return null;
 }
 
@@ -180,6 +183,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         seedPrompt={askSeed}
       />
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+      <NewProjectDialog />
     </div>
   );
 }

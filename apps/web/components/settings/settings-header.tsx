@@ -1,10 +1,10 @@
 import { ReactNode } from 'react';
 
-// One header for every settings section, so titles/descriptions line up identically across
-// Preferences · General · Team · Roles · Document Types · Agents · Connections · AI Models ·
-// Governance. Title uses the t-h1 design token; the section icon already lives in the sidebar,
-// so headers stay icon-free. `action` renders an optional control (e.g. a "New" button) on the
-// right, kept vertically aligned with the title.
+// One heading for every settings section, so titles line up identically across Preferences ·
+// General · Team · Roles · Agents · Connections · AI models · Governance · Document lifecycle ·
+// Tracks & phases · Feedback types · Progress tracking: the section's name, one line under it, and
+// a divider before the content — like the other pages' title rows. `action` renders an optional
+// control (e.g. a "New" button) on the right.
 export function SettingsHeader({
   title,
   description,
@@ -15,14 +15,14 @@ export function SettingsHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div>
-        <h1 className="t-h1">{title}</h1>
+    <div className="mb-5 flex items-start justify-between gap-4 border-b border-border pb-4">
+      <div className="min-w-0">
+        <h2 className="text-[18px] font-bold leading-6 tracking-tight">{title}</h2>
         {description ? (
-          <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+          <p className="mt-1 max-w-[720px] text-[12.5px] leading-5 text-muted-foreground">{description}</p>
         ) : null}
       </div>
-      {action ? <div className="shrink-0">{action}</div> : null}
+      {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
     </div>
   );
 }

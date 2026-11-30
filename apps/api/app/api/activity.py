@@ -22,6 +22,7 @@ from ..models.user import User
 from ..models.issue import Issue
 from ..models.issue_event import IssueEvent
 from ..models.agent_trace import AgentRun, AgentTraceEvent
+from ..models.repository import Repository
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -42,7 +43,8 @@ async def activity_feed(
     """Unified activity/decision feed across the caller's repos, newest first.
 
     ``source`` filters to governance-only, agent-only, or both (default). Each item is
-    ``{source, kind, title, detail, actor_name, actor_type, issue_number, run_id, at}``.
+    ``{source, kind, title, detail, actor_name, actor_type, issue_number, run_id, at, repository}``,
+    where ``repository`` is ``{owner, name}`` of the project the item happened in (or null).
     """
     repo_ids = accessible_repo_ids_for_user(db, current_user)
     if not repo_ids:
@@ -50,6 +52,17 @@ async def activity_feed(
 
     since = func.now() - timedelta(days=days)
     items: list[dict] = []
+
+    # Which project each item belongs to, so a client can label and link it ("demo-project · 2h").
+    repo_names = {
+        rid: {"owner": owner, "name": name}
+        for rid, owner, name in (
+            db.query(Repository.id, User.username, Repository.name)
+            .join(User, User.id == Repository.owner_id)
+            .filter(Repository.id.in_(repo_ids))
+            .all()
+        )
+    }
 
     if source in ("all", "governance"):
         rows = (
@@ -76,11 +89,12 @@ async def activity_feed(
                 "issue_number": issue_number,
                 "run_id": None,
                 "at": str(ev.created_at) if ev.created_at else None,
+                "repository": repo_names.get(ev.repository_id),
             })
 
     if source in ("all", "agent"):
         rows = (
-            db.query(AgentTraceEvent, AgentRun.agent_name)
+            db.query(AgentTraceEvent, AgentRun.agent_name, AgentRun.repository_id)
             .join(AgentRun, AgentRun.id == AgentTraceEvent.run_id)
             .filter(
                 AgentRun.repository_id.in_(repo_ids),
@@ -91,7 +105,7 @@ async def activity_feed(
             .limit(limit)
             .all()
         )
-        for ev, agent_name in rows:
+        for ev, agent_name, run_repo_id in rows:
             items.append({
                 "source": "agent",
                 "kind": ev.tool_name or "tool_use",
@@ -102,6 +116,7 @@ async def activity_feed(
                 "issue_number": None,
                 "run_id": str(ev.run_id),
                 "at": str(ev.started_at) if ev.started_at else None,
+                "repository": repo_names.get(run_repo_id),
             })
 
     # Merge newest-first (ISO timestamps sort lexicographically) and cap.

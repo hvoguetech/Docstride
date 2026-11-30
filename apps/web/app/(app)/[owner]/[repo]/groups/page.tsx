@@ -3,14 +3,10 @@
 import { useState } from 'react';
 import { useParams } from 'next/navigation';
 import { useApi } from '@/lib/use-api';
-import { Breadcrumb } from '@/components/navigation/breadcrumb';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
+import { RepoPage, RepoSearch, RepoTab, RepoStats, RepoEmpty } from '@/components/shell/repo-page';
 import { GroupsTreeView, CreateGroupDialog, collectGroupKinds } from './groups-tree-view';
 import {
-  Search,
+  Boxes,
   Target,
   GitBranch,
   Calendar,
@@ -68,13 +64,6 @@ export default function GroupsPage() {
 
   const groups = filterGroups(allGroups);
 
-  const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
-    { title: owner, href: `/${owner}` },
-    { title: repo, href: `/${owner}/${repo}` },
-    { title: 'Groups', isCurrentPage: true },
-  ];
-
   // Compute stats recursively
   function countAll(items: typeof groups): { total: number; issues: number; open: number; closed: number } {
     let total = 0;
@@ -91,156 +80,76 @@ export default function GroupsPage() {
   }
 
   const stats = countAll(groups);
+  const kinds = collectGroupKinds(allGroups);
+  // Groups of each kind (anywhere in the tree), for the tab counts.
+  function countKind(items: any[], kind: string): number {
+    return items.reduce((n, g) => n + (kind === 'all' || g.kind === kind ? 1 : 0) + countKind(g.children || [], kind), 0);
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="container mx-auto px-4 py-4">
-        <Breadcrumb items={breadcrumbs} />
-      </div>
+    <RepoPage
+      owner={owner}
+      repo={repo}
+      tab="groups"
+      icon={Boxes}
+      title="Groups"
+      actions={<CreateGroupDialog owner={owner} repo={repo} groups={groups} inHeader />}
+      toolbar={<RepoSearch value={searchQuery} onChange={setSearchQuery} placeholder="Search groups" />}
+      tabs={
+        <>
+          {['all', ...kinds].map((k) => (
+            <RepoTab
+              key={k}
+              active={kindFilter === k}
+              onClick={() => setKindFilter(k)}
+              label={k === 'all' ? 'All' : k.charAt(0).toUpperCase() + k.slice(1)}
+              count={loading ? null : countKind(allGroups, k)}
+            />
+          ))}
+        </>
+      }
+    >
+      <p className="mb-3 text-[12.5px] text-muted-foreground">
+        Organize issues into a flexible hierarchy by type — services, components, features, and more.
+      </p>
 
-      <div className="container mx-auto px-4 py-6 space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="t-h1 flex items-center space-x-2">
-              <Target className="h-6 w-6" />
-              <span>Groups</span>
-            </h1>
-            <p className="text-muted-foreground mt-1">
-              Organize issues into a flexible hierarchy by type — services, components, features, and more
-            </p>
-          </div>
-          <CreateGroupDialog owner={owner} repo={repo} groups={groups} />
+      {error && (
+        <p role="alert" className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+          Failed to load groups: {error}
+        </p>
+      )}
+
+      {loading ? (
+        <div className="flex items-center justify-center py-12">
+          <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
         </div>
-
-        {/* Loading State */}
-        {loading && (
-          <div className="flex items-center justify-center py-12">
-            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-          </div>
-        )}
-
-        {/* Error State */}
-        {error && (
-          <div className="rounded-md bg-red-50 p-4">
-            <p className="text-sm text-red-700">Failed to load groups from API: {error}</p>
-          </div>
-        )}
-
-        {/* Stats */}
-        {!loading && (
-          <>
-            <div className="grid gap-4 md:grid-cols-4">
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <Layers className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm font-medium">Total Groups</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2">{stats.total}</div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {groups.length} top-level
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <GitBranch className="h-4 w-4 text-muted-foreground" />
-                    <span className="text-sm font-medium">Total Issues</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2">{stats.issues}</div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    across all groups
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <Circle className="h-4 w-4 text-green-500" />
-                    <span className="text-sm font-medium">Open Issues</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2 text-green-600">{stats.open}</div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    need attention
-                  </p>
-                </CardContent>
-              </Card>
-              <Card>
-                <CardContent className="p-6">
-                  <div className="flex items-center space-x-2">
-                    <CheckCircle2 className="h-4 w-4 text-primary" />
-                    <span className="text-sm font-medium">Progress</span>
-                  </div>
-                  <div className="text-2xl font-bold mt-2 text-primary">
-                    {stats.issues > 0 ? Math.round((stats.closed / stats.issues) * 100) : 0}%
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    {stats.closed} of {stats.issues} closed
-                  </p>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Search and Filters */}
-            <div className="flex items-center space-x-4">
-              <div className="relative flex-1 max-w-sm">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground h-4 w-4" />
-                <Input placeholder="Search groups..." className="pl-9" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
-              </div>
-              <div className="flex items-center space-x-2">
-                {[
-                  { key: 'all', label: 'All' },
-                  ...collectGroupKinds(allGroups).map((k) => ({ key: k, label: k })),
-                ].map((f) => (
-                  <Badge
-                    key={f.key}
-                    variant={kindFilter === f.key ? 'secondary' : 'outline'}
-                    className="cursor-pointer hover:bg-secondary/80 px-3 py-1 capitalize"
-                    onClick={() => setKindFilter(f.key)}
-                  >
-                    {f.label}
-                  </Badge>
-                ))}
-              </div>
-            </div>
-
-            {/* Groups Tree */}
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle className="text-lg">Group Hierarchy</CardTitle>
-                    <CardDescription>
-                      Expand groups to explore nested structure. Drag to reorder.
-                    </CardDescription>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <GroupsTreeView groups={groups} owner={owner} repo={repo} />
-              </CardContent>
-            </Card>
-
-            {/* Empty State */}
-            {groups.length === 0 && (
-              <Card className="text-center py-12">
-                <CardContent className="space-y-4">
-                  <Target className="h-12 w-12 text-muted-foreground mx-auto" />
-                  <div>
-                    <h3 className="text-lg font-semibold">No groups yet</h3>
-                    <p className="text-muted-foreground">
-                      Create your first group to start organizing issues by type — services, components, and more
-                    </p>
-                  </div>
-                  <CreateGroupDialog owner={owner} repo={repo} groups={groups} />
-                </CardContent>
-              </Card>
-            )}
-          </>
-        )}
-      </div>
-    </div>
+      ) : allGroups.length === 0 ? (
+        <RepoEmpty icon={Boxes} title="No groups yet" action={<CreateGroupDialog owner={owner} repo={repo} groups={groups} />}>
+          Create your first group to start organizing issues by type — services, components, and more.
+        </RepoEmpty>
+      ) : (
+        <>
+          <RepoStats
+            items={[
+              { label: 'Groups', value: stats.total, hint: `${groups.length} top-level`, icon: Layers },
+              { label: 'Issues', value: stats.issues, hint: 'across all groups', icon: GitBranch },
+              { label: 'Open', value: stats.open, hint: 'need attention', icon: Circle, tone: 'text-green-600 dark:text-green-400' },
+              {
+                label: 'Progress',
+                value: `${stats.issues > 0 ? Math.round((stats.closed / stats.issues) * 100) : 0}%`,
+                hint: `${stats.closed} of ${stats.issues} closed`,
+                icon: CheckCircle2,
+                tone: 'text-primary',
+              },
+            ]}
+          />
+          {groups.length === 0 ? (
+            <RepoEmpty icon={Target} title="No groups found">Try another search or type.</RepoEmpty>
+          ) : (
+            <GroupsTreeView groups={groups} owner={owner} repo={repo} />
+          )}
+        </>
+      )}
+    </RepoPage>
   );
 }

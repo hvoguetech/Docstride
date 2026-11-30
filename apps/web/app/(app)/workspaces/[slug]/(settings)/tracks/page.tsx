@@ -18,6 +18,7 @@ import { useParams } from 'next/navigation';
 import { toast } from 'sonner';
 import { AlertTriangle, ArrowRight, CornerDownRight, GitFork, Pencil, Plus, Star, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { SettingsHeader } from '@/components/settings/settings-header';
 import { Input } from '@/components/ui/input';
 import { apiFetch, useApi } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
@@ -143,19 +144,15 @@ export default function TracksPage() {
   return (
     <div className="space-y-10">
       <section className="space-y-3">
-        <div className="flex items-start gap-4">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-[15px] font-semibold">Tracks &amp; phases</h2>
-            <p className="text-[13px] text-foreground/70">
-              A track decides the phases an issue goes through. A track can extend another and change only what
-              differs. Each project follows a default track; on an issue, a person can pick another track or customize
-              its phases.
-            </p>
-          </div>
-          <Button size="sm" variant="outline" className="h-8 gap-1" onClick={() => setCreating(true)}>
-            <Plus aria-hidden className="h-3.5 w-3.5" /> New track
-          </Button>
-        </div>
+        <SettingsHeader
+          title="Tracks & phases"
+          description="A track decides the phases an issue goes through. A track can extend another and change only what differs. Each project follows a default track; on an issue, a person can pick another track or customize its phases."
+          action={
+            <Button size="sm" variant="outline" className="h-8 gap-1" onClick={() => setCreating(true)}>
+              <Plus aria-hidden className="h-3.5 w-3.5" /> New track
+            </Button>
+          }
+        />
 
         {creating && (
           <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); createTrack(); }}>
