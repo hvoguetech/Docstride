@@ -1,6 +1,8 @@
-# Atlas
+# Docstride
 
 A comprehensive project management system inspired by GitHub's Issues and Projects, built with modern web technologies.
+
+![Docstride dashboard](docs/screenshots/dashboard.png)
 
 ## Features
 
@@ -10,6 +12,18 @@ A comprehensive project management system inspired by GitHub's Issues and Projec
 - **Releases**: Track and plan releases with progress indicators
 - **Document Management**: Rich text documents with revision history
 - **File Management**: Upload and version files with folder organization
+
+## Screenshots
+
+Captured from a local run with the demo seed data (`SEED_DEMO_DATA=true`, signed in as `alice@example.com`).
+
+| | |
+|---|---|
+| **Issues**: filter by label, assignee, milestone and release<br>![Issues](docs/screenshots/issues.png) | **Issue details**: phases, who's accountable, properties and links<br>![Issue details](docs/screenshots/issue-detail.png) |
+| **Board**: Kanban columns with issue and note cards<br>![Board](docs/screenshots/board.png) | **Groups**: epics, themes and features in one hierarchy<br>![Groups](docs/screenshots/groups.png) |
+| **Releases**: progress, milestones and target dates<br>![Releases](docs/screenshots/releases.png) | **Milestones**: sprint progress rolling up into releases<br>![Milestones](docs/screenshots/milestones.png) |
+| **Projects**: every project in the workspace<br>![Projects](docs/screenshots/projects.png) | **Team settings**: members, roles, agents and invitations<br>![Team settings](docs/screenshots/settings-team.png) |
+| **Preferences**: theme, accent, density and defaults<br>![Preferences](docs/screenshots/settings-preferences.png) | |
 
 ## Tech Stack
 
