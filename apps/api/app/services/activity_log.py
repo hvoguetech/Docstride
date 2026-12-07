@@ -64,6 +64,10 @@ def record_event(
     )
     db.add(event)
     db.flush()
+    if issue is not None:
+        # Subscribers: the creator and assignees are subscribed; the others hear about the change.
+        from . import issue_subscribers
+        issue_subscribers.on_event(db, event_type, issue, actor_id, actor, payload)
     return event
 
 

@@ -295,7 +295,7 @@ export function NewIssueSheet({
               </div>
 
               <div className="mt-3 overflow-hidden rounded-xl border border-border">
-                <RichTextEditor value={body} onChange={setBody} minHeight="min-h-[150px]" />
+                <RichTextEditor value={body} onChange={setBody} mentions={{ owner, repo }} blocks={{}} minHeight="min-h-[150px]" />
                 <div className="border-t border-border px-3 py-2">
                   <AttachmentUploader owner={owner} repo={repo} value={attachments} onChange={setAttachments} />
                 </div>

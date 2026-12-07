@@ -66,7 +66,8 @@ def _release(db, issue, *, event: str, note: str) -> None:
     issue.locked_at = None
     issue.lock_reason = None
     if issue.status == "in_progress":        # back to claimable; a 'blocked' issue stays blocked
-        issue.status = "open"
+        from ..services.issue_status import set_status
+        set_status(db, issue, "open", note=note[:200] if note else "Claim released", record=False)
     try:
         record_event(db, event, issue=issue, actor="platform", actor_id=None,
                      old_value=str(holder) if holder else None, comment=note)

@@ -190,6 +190,9 @@ from .api.checks import router as checks_router
 from .api.builds import router as builds_router
 from .api.feedback import router as feedback_router
 from .api.feedback_types import router as feedback_types_router
+from .api.repo_statuses import router as repo_statuses_router
+from .api.issue_subscribers import router as issue_subscribers_router
+from .api.issue_reactions import router as issue_reactions_router
 from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
 _rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
@@ -266,6 +269,9 @@ app.include_router(agent_changes_router, prefix=f"{settings.API_V1_STR}/workspac
 app.include_router(issue_next_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["issue-next"])
 app.include_router(issue_phases_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["tracks"])
 app.include_router(repo_track_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}", tags=["tracks"])
+app.include_router(repo_statuses_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/statuses", tags=["statuses"])
+app.include_router(issue_subscribers_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/subscribers", tags=["issues"])
+app.include_router(issue_reactions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/reactions", tags=["issues"])
 app.include_router(ws_tracks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tracks", tags=["tracks"])
 app.include_router(checks_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["checks"])
 app.include_router(builds_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["builds"])

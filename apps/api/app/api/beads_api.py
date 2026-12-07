@@ -188,7 +188,9 @@ def _gate_and_close_bead(
     if pg_issue is not None:
         if not already_closed:
             pg_issue.state = IssueState.CLOSED
-            pg_issue.status = "closed"
+            from ..services.issue_status import set_status, source_of
+            set_status(db, pg_issue, "closed", actor=user, source=source_of(user, chosen=True),
+                       note="Closed", record=False, force=True)
             pg_issue.closed_at = datetime.now(timezone.utc)
         # A closed issue must NEVER remain locked/claimed. Release the claim lock on every close
         # (idempotent — also heals a stuck lock, the atlas #145 "closed + still locked" residue).
@@ -660,7 +662,8 @@ async def report_blocker(
     # Mark the resolved issue blocked (Postgres board status).
     if issue is not None:
         issue = await lock_issue(db, issue)   # one change at a time on this issue
-        issue.status = "blocked"
+        from ..services.issue_status import set_status
+        set_status(db, issue, "blocked", actor=current_user, note="Blocker reported", record=False)
 
     # Full rework reversal when this maps to a spec-linked issue in flight.
     rerouted = []
@@ -944,7 +947,9 @@ async def update_bead(
         if status == "open" and pg_issue.state == IssueState.CLOSED:
             pg_issue.state = IssueState.OPEN
             pg_issue.closed_at = None
-        pg_issue.status = status
+        from ..services.issue_status import set_status, source_of
+        set_status(db, pg_issue, status, actor=current_user, source=source_of(current_user, chosen=True),
+                   record=False, force=True)
         applied["status"] = status
     if priority is not None:
         pg_issue.priority = _int_priority_to_enum(priority, pg_issue.priority)

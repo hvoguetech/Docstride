@@ -45,10 +45,10 @@ function CheckChip({ status }: { status: CheckView['status'] | null }) {
   );
 }
 
-export function DonePanel({ done, stage }: { done: NextView['done']; stage: string }) {
+export function DonePanel({ done, stage, defaultOpen }: { done: NextView['done']; stage: string; defaultOpen?: boolean }) {
   const okCount = done.items.filter((i) => i.ok).length;
   // Expanded when it matters (the hand-off is being reviewed); a one-line summary otherwise.
-  const [open, setOpen] = useState(stage === 'handoff');
+  const [open, setOpen] = useState(defaultOpen ?? stage === 'handoff');
   const byCheck = done.acceptance_criteria.some((ac) => ac.check);
   const [showAcs, setShowAcs] = useState(byCheck);
   return (

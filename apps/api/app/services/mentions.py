@@ -145,6 +145,9 @@ def sync_mentions(
         db.add(m)
         new_mentions.append(m)
     db.flush()
+    # People @mentioned in an issue's description or comment are subscribed to the issue.
+    from . import issue_subscribers
+    issue_subscribers.on_mentions(db, source_type, source_id, [m.mentioned_user_id for m in new_mentions])
     return [m.id for m in new_mentions]
 
 

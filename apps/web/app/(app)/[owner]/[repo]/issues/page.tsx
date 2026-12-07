@@ -17,6 +17,9 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { NewIssueSheet } from './new-issue-sheet';
+import { EditStatusesSheet } from './edit-statuses-sheet';
+import { StatusSourceIcon } from '@/components/issues/status-source';
+import { columnOf, groupBoard, useRepoStatuses, STATUS_DOT } from '@/lib/repo-statuses';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -58,8 +61,15 @@ import {
   XOctagon,
   CheckCircle2,
   MessageCircle,
+  Eye,
+  EyeOff,
+  Settings2,
 } from 'lucide-react';
 import Link from 'next/link';
+import {
+  DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
+  type DragEndEvent, type DragStartEvent,
+} from '@dnd-kit/core';
 
 type Priority = 'critical' | 'high' | 'normal' | 'low';
 
@@ -71,6 +81,11 @@ interface Issue {
   type: string;
   state: 'open' | 'closed';
   status: string | null;
+  // Who last set the status (person / agent / auto), by whom, when and why — the card's person / robot icon.
+  statusSource: string | null;
+  statusSetBy: string | null;
+  statusSetAt: string | null;
+  statusNote: string | null;
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
   assignees: { username: string; avatarUrl: string | null }[];
@@ -100,6 +115,10 @@ function mapIssue(iss: any): Issue {
     type: iss.type || 'task',
     state: iss.state as 'open' | 'closed',
     status: iss.status ?? null,
+    statusSource: iss.status_source ?? null,
+    statusSetBy: iss.status_set_by ?? null,
+    statusSetAt: iss.status_set_at ?? null,
+    statusNote: iss.status_note ?? null,
     priority: iss.priority || 'normal',
     labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
     assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
@@ -132,11 +151,12 @@ function relativeTime(dateStr: string): string {
   const diffMonth = Math.floor(diffDay / 30);
 
   if (diffSec < 60) return 'just now';
-  if (diffMin < 60) return `${diffMin} minute${diffMin !== 1 ? 's' : ''} ago`;
-  if (diffHr < 24) return `${diffHr} hour${diffHr !== 1 ? 's' : ''} ago`;
+  // Short units: 1 min / 7 mins, 1 hr / 3 hrs, 1 day / 4 days, 1 wk / 2 wks, 1 mo / 5 mos.
+  if (diffMin < 60) return `${diffMin} min${diffMin !== 1 ? 's' : ''} ago`;
+  if (diffHr < 24) return `${diffHr} hr${diffHr !== 1 ? 's' : ''} ago`;
   if (diffDay < 7) return `${diffDay} day${diffDay !== 1 ? 's' : ''} ago`;
-  if (diffWeek < 5) return `${diffWeek} week${diffWeek !== 1 ? 's' : ''} ago`;
-  if (diffMonth < 12) return `${diffMonth} month${diffMonth !== 1 ? 's' : ''} ago`;
+  if (diffWeek < 5) return `${diffWeek} wk${diffWeek !== 1 ? 's' : ''} ago`;
+  if (diffMonth < 12) return `${diffMonth} mo${diffMonth !== 1 ? 's' : ''} ago`;
   return formatDate(date);
 }
 
@@ -223,22 +243,52 @@ type IssuesView = 'table' | 'cards' | 'board';
 const VIEW_KEY = 'settings.issuesView';
 const VIEWS = [['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by status']] as const;
 
-// Board columns = the issue's status (state open/closed is the canonical axis; status adds the
-// in-progress / waiting / blocked / dev-done steps). Read-only: the status changes on the issue page.
-const BOARD_COLUMNS = [
-  { key: 'open', label: 'To do', Icon: Circle, tone: 'text-muted-foreground' },
-  { key: 'in_progress', label: 'In progress', Icon: Loader2, tone: 'text-blue-600 dark:text-blue-400' },
-  { key: 'waiting', label: 'Waiting', Icon: MessageCircle, tone: 'text-amber-600 dark:text-amber-400' },
-  { key: 'blocked', label: 'Blocked', Icon: XOctagon, tone: 'text-red-600 dark:text-red-400' },
-  { key: 'dev_done', label: 'Dev done', Icon: CheckCircle2, tone: 'text-violet-600 dark:text-violet-400' },
-  { key: 'closed', label: 'Closed', Icon: CheckCircle, tone: 'text-purple-600 dark:text-purple-400' },
-] as const;
-const boardColumnOf = (i: Issue): string =>
-  i.state === 'closed'
-    ? 'closed'
-    : i.status && i.status !== 'closed' && BOARD_COLUMNS.some((c) => c.key === i.status)
-      ? i.status
-      : 'open';
+// Board columns = the repository's statuses (state open/closed is the canonical axis; status adds the
+// steps in between). Drag a card to another column to change its status; Closed goes through the close checks.
+/** A board column that accepts dropped cards (hidden columns don't). */
+function BoardColumn({ id, disabled, className, label, children }: {
+  id: string; disabled?: boolean; className?: string; label: string; children: React.ReactNode;
+}) {
+  const { setNodeRef, isOver } = useDroppable({ id: `col:${id}`, disabled });
+  return (
+    <section
+      ref={setNodeRef}
+      aria-label={label}
+      className={cn(className, 'transition-colors', isOver && 'bg-primary/[0.07] ring-2 ring-inset ring-primary/40')}
+    >
+      {children}
+    </section>
+  );
+}
+
+/** A card that can be dragged to another column. A short move (under 6px) is still a click. */
+function BoardCardDrag({ number, label, children }: { number: number; label: string; children: React.ReactNode }) {
+  const { setNodeRef, attributes, listeners, isDragging } = useDraggable({ id: `issue:${number}` });
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      aria-roledescription="draggable issue"
+      aria-label={label}
+      // The title is a link: stop the browser's own link drag so the card drag takes over.
+      onDragStartCapture={(e) => e.preventDefault()}
+      className={cn('shrink-0 touch-none rounded-[10px] outline-none focus-visible:ring-2 focus-visible:ring-ring', isDragging && 'opacity-40')}
+    >
+      {children}
+    </div>
+  );
+}
+
+// Predefined statuses keep their icons on the board; custom ones show a dot in their colour.
+const STATUS_ICON: Record<string, { Icon: typeof Circle; tone: string }> = {
+  open: { Icon: Circle, tone: 'text-muted-foreground' },
+  in_progress: { Icon: Loader2, tone: 'text-blue-600 dark:text-blue-400' },
+  waiting: { Icon: MessageCircle, tone: 'text-amber-600 dark:text-amber-400' },
+  blocked: { Icon: XOctagon, tone: 'text-red-600 dark:text-red-400' },
+  dev_done: { Icon: CheckCircle2, tone: 'text-violet-600 dark:text-violet-400' },
+  closed: { Icon: CheckCircle, tone: 'text-purple-600 dark:text-purple-400' },
+};
 
 type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented';
 
@@ -311,6 +361,10 @@ export default function IssuesPage() {
   const [reloadKey, setReloadKey] = useState(0);
   // The side sheet is the only way to create an issue (the old /issues/new page is gone).
   const openNewIssue = () => setNewIssueOpen(true);
+  // The repository's statuses: the board's columns, in order (hidden ones get no column).
+  const repoStatuses = useRepoStatuses(owner, repo);
+  const [showHiddenStatuses, setShowHiddenStatuses] = useState(false);
+  const [editStatusesOpen, setEditStatusesOpen] = useState(false);
   const me = currentUser?.username ?? null;
   const [view, setView] = useState<IssuesView>('table');
   useEffect(() => {
@@ -453,6 +507,68 @@ export default function IssuesPage() {
     () => new Map(allReleases.map((r) => [r.id, r.name])),
     [releasesResp],
   );
+
+  // Board drag and drop: drop a card on another column to change its status. The card moves at once and goes
+  // back if the change is refused (Closed's close checks, a claim by someone else, a hidden status).
+  const boardSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor),
+  );
+  const [dragging, setDragging] = useState<{ issue: Issue; width: number } | null>(null);
+  const patchLocalIssue = (n: number, patch: Partial<Issue>) => {
+    const upd = (cur: Issue[] | null) => (cur ? cur.map((i) => (i.number === n ? { ...i, ...patch } : i)) : cur);
+    setApiIssues(upd);
+    setReadyIssues(upd);
+  };
+  const moveIssueToStatus = async (issue: Issue, key: string) => {
+    const keys = repoStatuses.statuses.map((s) => s.key);
+    const from = columnOf(issue, keys);
+    const target = repoStatuses.statuses.find((s) => s.key === key);
+    if (!target || from === key) return;
+    if (target.hidden) { toast.error(`${target.label} is hidden in this repository`); return; }
+    const before = {
+      state: issue.state, status: issue.status, statusSource: issue.statusSource, statusSetBy: issue.statusSetBy,
+      statusSetAt: issue.statusSetAt, statusNote: issue.statusNote,
+    };
+    patchLocalIssue(issue.number, {
+      status: key, state: key === 'closed' ? 'closed' : 'open',
+      statusSource: 'person', statusSetBy: me, statusSetAt: new Date().toISOString(), statusNote: null,
+    });
+    try {
+      const res = await apiFetch<any>(`/repos/${owner}/${repo}/issues/${issue.number}`, {
+        method: 'PATCH', body: JSON.stringify({ status: key }),
+      });
+      if (res) {
+        patchLocalIssue(issue.number, {
+          status: res.status ?? key, state: res.state, isLocked: !!res.is_locked,
+          statusSource: res.status_source ?? null, statusSetBy: res.status_set_by ?? null,
+          statusSetAt: res.status_set_at ?? null, statusNote: res.status_note ?? null,
+        });
+      }
+      void repoStatuses.reload();
+      toast.success(`#${issue.number} moved to ${target.label}`);
+    } catch (e: any) {
+      patchLocalIssue(issue.number, before);
+      const msg = typeof e?.message === 'string' && e.message !== '[object Object]' ? e.message : '';
+      toast.error(
+        key === 'closed' && e?.status === 409 && !/stale/i.test(msg)
+          ? `#${issue.number} can't be closed yet: its close checks aren't met. Open the issue to see what's missing.`
+          : msg || `Could not move #${issue.number}`,
+      );
+    }
+  };
+  const onBoardDragStart = ({ active }: DragStartEvent) => {
+    const n = Number(String(active.id).replace('issue:', ''));
+    const issue = filteredAndSorted.find((i) => i.number === n);
+    if (issue) setDragging({ issue, width: active.rect.current.initial?.width ?? 220 });
+  };
+  const onBoardDragEnd = ({ active, over }: DragEndEvent) => {
+    setDragging(null);
+    if (!over) return;
+    const n = Number(String(active.id).replace('issue:', ''));
+    const issue = filteredAndSorted.find((i) => i.number === n);
+    if (issue) void moveIssueToStatus(issue, String(over.id).replace('col:', ''));
+  };
 
   // Promote/demote a single issue: set its release (or null = send to backlog). Reuses the
   // same PATCH the issue page uses; updates the local list so the row + backlog filter react.
@@ -611,20 +727,11 @@ export default function IssuesPage() {
   const hasTree = treeMode && view === 'table' && paginatedRoots.some((r) => childrenByParent.has(r.number));
 
   // Board columns, each with its issues. Closed shows under the Closed / All tabs.
-  const boardColumns = useMemo(() => {
-    const by = new Map<string, Issue[]>();
-    for (const i of filteredAndSorted) {
-      const k = boardColumnOf(i);
-      const arr = by.get(k);
-      if (arr) arr.push(i);
-      else by.set(k, [i]);
-    }
+  const { columns: boardColumns, hiddenCount: hiddenStatusCount } = useMemo(() => {
     const showClosed = !readyMode && !devDoneMode && stateFilter !== 'open';
     const showOpen = readyMode || devDoneMode || stateFilter !== 'closed';
-    return BOARD_COLUMNS
-      .filter((c) => (c.key === 'closed' ? showClosed : showOpen))
-      .map((c) => ({ ...c, items: by.get(c.key) ?? [] }));
-  }, [filteredAndSorted, readyMode, devDoneMode, stateFilter]);
+    return groupBoard(filteredAndSorted, repoStatuses.statuses, { showOpen, showClosed, showHidden: showHiddenStatuses });
+  }, [filteredAndSorted, readyMode, devDoneMode, stateFilter, repoStatuses.statuses, showHiddenStatuses]);
 
   // Reset page when filters change
   const handleFilterChange = (setter: (val: any) => void, val: any) => {
@@ -950,6 +1057,7 @@ export default function IssuesPage() {
           <IssueTypeBadge type={issue.type} hideTask />
           <span>#{issue.number}</span>
           {issue.isLocked && <Lock role="img" aria-label="Claimed" className="h-3 w-3 text-amber-700 dark:text-amber-300" />}
+          <StatusSourceIcon source={issue.statusSource} by={issue.statusSetBy} at={issue.statusSetAt} note={issue.statusNote} />
           <span className="ml-auto" title={`Priority: ${PRIORITY_LABEL[issue.priority] ?? issue.priority}`}>
             <PriorityIcon priority={issue.priority} />
             <span className="sr-only">Priority: {PRIORITY_LABEL[issue.priority] ?? issue.priority}</span>
@@ -1223,7 +1331,8 @@ export default function IssuesPage() {
       </div>
 
       {/* Open / Closed / All · Ready to work / Dev Done */}
-      <div role="group" aria-label="Show issues" className="flex h-[42px] shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-border px-3">
+      <div className="flex h-[42px] shrink-0 items-stretch gap-3 border-b border-border px-3">
+      <div role="group" aria-label="Show issues" className="flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto">
         {stateTab('open', tabIcon(AlertCircle, 'open'), 'Open', loaded ? openCount : null, () => selectState('open'))}
         {stateTab('closed', tabIcon(CheckCircle, 'closed'), 'Closed', loaded ? closedCount : null, () => selectState('closed'))}
         {stateTab('all', tabIcon(CircleDot, 'all'), 'All', loaded ? issues.length : null, () => selectState('all'))}
@@ -1244,6 +1353,16 @@ export default function IssuesPage() {
           selectDevDone,
           'Dev Done: agent-finished work awaiting human review and close.',
         )}
+      </div>
+      {/* Owners and admins change this repository's statuses (the board's columns) from here. */}
+      {repoStatuses.canManage && (
+        <div className="flex shrink-0 items-center">
+          <Button type="button" variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-[12.5px]"
+            onClick={() => setEditStatusesOpen(true)} aria-haspopup="dialog">
+            <Settings2 aria-hidden className="h-3.5 w-3.5" /> Edit statuses
+          </Button>
+        </div>
+      )}
       </div>
 
       <div className="flex min-h-0 flex-1">
@@ -1322,32 +1441,76 @@ export default function IssuesPage() {
               {pageItems.map(renderCard)}
             </div>
           ) : (
-            // Board — one column per status (read-only); each column scrolls on its own.
+            // Board — one column per visible status of this repository, in its order; each column scrolls on its own.
+            <div className="flex min-h-0 flex-1 flex-col">
+            {(hiddenStatusCount > 0 || showHiddenStatuses) && (
+              <div className="mb-2 flex min-h-7 items-center gap-3 text-[12.5px]">
+                {(hiddenStatusCount > 0 || showHiddenStatuses) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHiddenStatuses((v) => !v)}
+                    aria-pressed={showHiddenStatuses}
+                    className="inline-flex items-center gap-1.5 text-muted-foreground hover:text-foreground"
+                  >
+                    {showHiddenStatuses ? <EyeOff aria-hidden className="h-3.5 w-3.5" /> : <Eye aria-hidden className="h-3.5 w-3.5" />}
+                    {showHiddenStatuses
+                      ? 'Hide hidden statuses'
+                      : `${hiddenStatusCount} issue${hiddenStatusCount === 1 ? '' : 's'} in hidden statuses`}
+                  </button>
+                )}
+              </div>
+            )}
+            <DndContext sensors={boardSensors} onDragStart={onBoardDragStart} onDragEnd={onBoardDragEnd}
+              onDragCancel={() => setDragging(null)}
+              accessibility={{ screenReaderInstructions: { draggable: 'To move this issue to another status, press space, use the arrow keys to reach the column, then press space again. Press escape to cancel.' } }}>
             <div className="grid min-h-0 flex-1 auto-cols-[minmax(184px,1fr)] grid-flow-col gap-3 overflow-x-auto pb-1">
-              {boardColumns.map((c) => (
-                <section
+              {boardColumns.map((c) => {
+                const ic = c.predefined ? STATUS_ICON[c.key] : undefined;
+                return (
+                <BoardColumn
                   key={c.key}
-                  aria-label={`${c.label}: ${c.items.length} issue${c.items.length === 1 ? '' : 's'}`}
-                  className="flex min-h-0 flex-col rounded-xl bg-foreground/[0.035] p-2"
+                  id={c.key}
+                  disabled={c.hidden}
+                  label={`${c.label}${c.hidden ? ' (hidden)' : ''}: ${c.items.length} issue${c.items.length === 1 ? '' : 's'}`}
+                  className={cn('flex min-h-0 flex-col rounded-xl bg-foreground/[0.035] p-2', c.hidden && 'opacity-70')}
                 >
                   <h2 className="flex items-center gap-1.5 px-1 pb-2 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    <c.Icon aria-hidden className={cn('h-3.5 w-3.5', c.tone)} />
-                    {c.label}
+                    {ic ? (
+                      <ic.Icon aria-hidden className={cn('h-3.5 w-3.5 shrink-0', ic.tone)} />
+                    ) : (
+                      <span aria-hidden className={cn('mx-[3px] h-2 w-2 shrink-0 rounded-full', STATUS_DOT[c.color] ?? STATUS_DOT.grey)} />
+                    )}
+                    <span className="truncate">{c.label}</span>
+                    {c.hidden && <EyeOff aria-label="Hidden" className="h-3 w-3 shrink-0" />}
                     <span className="ml-auto text-[11px] font-medium normal-case tracking-normal tabular-nums">{c.items.length}</span>
                   </h2>
                   {/* relative: keeps the cards' screen-reader text inside this scroll area (it is
                       absolutely positioned and would otherwise stretch the window). */}
                   <div className="relative flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
                     {c.items.length ? (
-                      c.items.map(renderBoardCard)
+                      c.items.map((i) => (
+                        <BoardCardDrag key={i.id} number={i.number} label={`#${i.number} ${i.title}, in ${c.label}`}>
+                          {renderBoardCard(i)}
+                        </BoardCardDrag>
+                      ))
                     ) : (
                       <div className="grid h-16 shrink-0 place-items-center rounded-[10px] border border-dashed border-border text-[12px] text-muted-foreground">
                         No issues
                       </div>
                     )}
                   </div>
-                </section>
-              ))}
+                </BoardColumn>
+                );
+              })}
+            </div>
+            <DragOverlay dropAnimation={null}>
+              {dragging && (
+                <div style={{ width: dragging.width }} className="rotate-[1.5deg] cursor-grabbing rounded-[10px] shadow-xl ring-1 ring-primary/30">
+                  {renderBoardCard(dragging.issue)}
+                </div>
+              )}
+            </DragOverlay>
+            </DndContext>
             </div>
           )}
 
@@ -1407,6 +1570,19 @@ export default function IssuesPage() {
         onOpenChange={setNewIssueOpen}
         onCreated={() => setReloadKey((k) => k + 1)}
       />
+      {repoStatuses.canManage && (
+        <EditStatusesSheet
+          owner={owner}
+          repo={repo}
+          open={editStatusesOpen}
+          onOpenChange={setEditStatusesOpen}
+          statuses={repoStatuses.statuses}
+          onChanged={(payload, issuesMoved) => {
+            repoStatuses.setData(payload);
+            if (issuesMoved) setReloadKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

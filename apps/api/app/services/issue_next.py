@@ -687,7 +687,8 @@ def send_back(db: Session, repository, issue: Issue, user, reason: str, *, item=
     if not reason:
         raise HTTPException(status_code=422, detail="Say what needs to change")
     old = issue.status
-    issue.status = "in_progress"
+    from .issue_status import set_status
+    set_status(db, issue, "in_progress", actor=user, note=f"Sent back: {reason}"[:200], record=False, force=True)
     activity_log.record_event(db, "status_changed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=old, new_value="in_progress", comment=f"Sent back: {reason}")
     # Rounds (step 2): this round closes as sent back; the next opens with the reason as its goal and its
@@ -718,7 +719,8 @@ def unblock(db: Session, issue: Issue, user) -> None:
     require_human(user, "Only a person can unblock")
     if issue.status != "blocked":
         raise HTTPException(status_code=409, detail="Someone already unblocked this issue.")
-    issue.status = "open"
+    from .issue_status import set_status
+    set_status(db, issue, "open", actor=user, note="Unblocked", record=False, force=True)
     activity_log.record_event(db, "status_changed", issue=issue, actor=user.username, actor_id=user.id,
                               old_value="blocked", new_value="open", comment="Unblocked")
     db.commit()

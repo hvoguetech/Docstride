@@ -14,6 +14,9 @@ from .round import IssueRound, Handoff
 from .check import Check
 from .feedback import FeedbackItem
 from .feedback_type import FeedbackType
+from .repository_status import RepositoryStatus
+from .issue_subscriber import IssueSubscriber
+from .issue_reaction import IssueReaction
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -165,6 +168,9 @@ __all__ = [
     "Workspace",
     "Repository",
     "RepositoryMember",
+    "RepositoryStatus",
+    "IssueSubscriber",
+    "IssueReaction",
     "ConnectedRepo",
     "SCAN_STATUSES",
     "INDEX_STATUSES",

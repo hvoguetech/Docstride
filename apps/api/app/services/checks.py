@@ -155,7 +155,9 @@ def record(db: Session, issue, repository, actor, *, kind: str, status: str, sum
         outcome = rounds.on_check_failed(db, issue, repository, actor, c, goal)
         if outcome:
             issue.is_locked, issue.locked_by_id, issue.locked_at, issue.lock_reason = False, None, None, None
-            issue.status = "waiting" if outcome.get("check_in") else "in_progress"
+            from .issue_status import set_status
+            set_status(db, issue, "waiting" if outcome.get("check_in") else "in_progress", actor=actor,
+                       note=goal[:200])
     return c, outcome
 
 

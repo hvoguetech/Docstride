@@ -39,6 +39,8 @@ class WorkspaceResponse(BaseModel):
     business_profile: Optional[dict] = None   # {website, summary} — workspace company context (#656)
     created_at: datetime
     updated_at: datetime
+    # In the list only: whether you may put projects in it (owner / admin / agent).
+    can_add_projects: Optional[bool] = None
 
     class Config:
         from_attributes = True
