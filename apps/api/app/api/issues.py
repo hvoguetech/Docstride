@@ -18,6 +18,7 @@ from ..services import attachments
 from ..services import repo_statuses
 from ..services import issue_status
 from ..services import issue_subscribers
+from ..services import issue_assignee
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
@@ -308,9 +309,10 @@ async def create_issue(
         ).all()
         issue.labels = labels
 
-    # Add assignees
+    # Add assignees (one person at most; an agent may be routed alongside)
     if assignee_ids:
         assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        issue_assignee.check(assignees)
         issue.assignees = assignees
 
     # Add groups
@@ -1123,7 +1125,10 @@ async def update_issue(
     assignees_to_notify = []
     if assignee_ids is not None:
         assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        before = list(issue.assignees or [])
+        issue_assignee.check(assignees, before)   # one person at most
         issue.assignees = assignees
+        issue_assignee.keep_subscribed(db, issue, before, assignees)
         assignees_to_notify = assignees
 
     # Update groups if provided

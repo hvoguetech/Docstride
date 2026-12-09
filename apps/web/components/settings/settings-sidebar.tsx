@@ -41,7 +41,6 @@ export function SettingsSidebar({ slug: slugProp }: { slug?: string }) {
   ];
   const workspace: Item[] = [
     { label: 'General', href: `${settingsHref}/general`, Icon: Building2 },
-    { label: 'Team', href: ws('team'), Icon: Users },
     { label: 'Roles', href: ws('roles'), Icon: ShieldCheck },
     { label: 'Agents & skills', href: ws('agents'), Icon: Bot },
     { label: 'Connections', href: ws('connections'), Icon: Plug },

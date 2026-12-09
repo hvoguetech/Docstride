@@ -66,10 +66,13 @@ def set_status(db: Session, issue, new: str, *, actor=None, source: Optional[str
         return False
     if source != PERSON and not force and new != "closed" and db is not None and protected(db, issue):
         return False
+    now = datetime.now(timezone.utc)
     issue.status = new
     issue.status_source = source
     issue.status_set_by_id = getattr(actor, "id", None)
-    issue.status_set_at = datetime.now(timezone.utc)
+    issue.status_set_at = now
+    if db is not None:
+        record_period(db, issue, old, new, now=now, source=source, set_by_id=getattr(actor, "id", None))
     issue.status_note = (note or "")[:200] or None
     if record and db is not None:
         from . import activity_log
@@ -81,3 +84,49 @@ def set_status(db: Session, issue, new: str, *, actor=None, source: Optional[str
             old_value=old, new_value=new, comment=note,
         )
     return True
+
+
+def record_period(db: Session, issue, old: Optional[str], new: str, *, now: datetime,
+                  source: Optional[str] = None, set_by_id=None) -> None:
+    """Time in status: end the issue's current stay and start one in ``new``. An issue with no stays yet
+    (made before tracking, or brand new) first gets its stay in ``old`` from when it was opened."""
+    if issue.id is None:      # not saved yet: its first stay is added on its next change
+        return
+    from ..models.issue_status_period import IssueStatusPeriod
+    try:
+        with db.begin_nested():
+            open_stays = (db.query(IssueStatusPeriod)
+                          .filter(IssueStatusPeriod.issue_id == issue.id, IssueStatusPeriod.left_at.is_(None)).all())
+            if open_stays:
+                for p in open_stays:
+                    p.left_at = now
+            elif old and not db.query(IssueStatusPeriod.id).filter(IssueStatusPeriod.issue_id == issue.id).first():
+                db.add(IssueStatusPeriod(issue_id=issue.id, status=old[:20], entered_at=issue.created_at or now,
+                                         left_at=now))
+            db.add(IssueStatusPeriod(issue_id=issue.id, status=(new or "open")[:20], entered_at=now,
+                                     source=source, set_by_id=set_by_id))
+            db.flush()
+    except Exception:   # never let the timing record block the status change itself
+        pass
+
+
+def time_in_status(db: Session, issue) -> list:
+    """Total time per status, in the order the issue first entered each: ``[{status, seconds, current}]``.
+    The current stay counts up to now."""
+    from ..models.issue_status_period import IssueStatusPeriod
+    now = datetime.now(timezone.utc)
+    rows = (db.query(IssueStatusPeriod).filter(IssueStatusPeriod.issue_id == issue.id)
+            .order_by(IssueStatusPeriod.entered_at).all())
+    current = issue.status or ("closed" if getattr(issue.state, "value", issue.state) == "closed" else "open")
+    if not rows:   # nothing recorded: the current status since it was set (or since the issue was opened)
+        since = issue.status_set_at or issue.created_at or now
+        return [{"status": current, "seconds": max(0, int((now - since).total_seconds())), "current": True}]
+    out: dict = {}
+    for r in rows:
+        end = r.left_at or now
+        e = out.setdefault(r.status, {"status": r.status, "seconds": 0, "current": False})
+        e["seconds"] += max(0, int((end - r.entered_at).total_seconds()))
+        if r.left_at is None:
+            e["current"] = True
+    return list(out.values())
+

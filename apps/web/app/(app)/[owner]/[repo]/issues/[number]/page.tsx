@@ -39,7 +39,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { SideAction, SideHeading, SideSection } from './side-section';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
-import { columnOf, useRepoStatuses, STATUS_DOT } from '@/lib/repo-statuses';
+import { columnOf, useRepoStatuses } from '@/lib/repo-statuses';
+import { StatusGlyph } from '@/components/issues/status-glyph';
 import type { StatusSource } from '@/components/issues/status-source';
 
 const statusInfoOf = (d: any): StatusSource => ({
@@ -112,6 +113,7 @@ interface UserData {
   id?: string;
   username: string;
   avatarUrl: string | null;
+  userType?: string | null;   // "agent" for an agent routed to the issue
 }
 
 interface TimelineEvent {
@@ -323,7 +325,7 @@ export default function IssuePage() {
           statusInfo: statusInfoOf(data),
           priority: data.priority as Priority,
           labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
-          assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url })),
+          assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url, userType: a.user_type ?? null })),
           author: data.author
             ? { id: data.author.id, username: data.author.username, avatarUrl: data.author.avatar_url ?? null }
             : { username: 'unknown', avatarUrl: null },
@@ -518,7 +520,7 @@ export default function IssuePage() {
   // Merges with the seeding above; falls back to it if the request fails.
   useEffect(() => {
     let cancelled = false;
-    apiFetch<{ id: string; username: string; avatar_url: string | null }[]>(
+    apiFetch<{ id: string; username: string; avatar_url: string | null; user_type?: string | null }[]>(
       `/repos/${owner}/${repo}/members`
     )
       .then((members) => {
@@ -527,7 +529,7 @@ export default function IssuePage() {
           const byId = new Map<string, UserData>();
           for (const u of prev) if (u.id) byId.set(u.id, u);
           for (const m of members) {
-            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url });
+            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url, userType: m.user_type ?? null });
           }
           return Array.from(byId.values());
         });
@@ -1087,12 +1089,14 @@ export default function IssuePage() {
     );
   };
 
-  // Toggle assignee — persists the full desired id list via PATCH {assignee_ids}
+  // One person per issue: picking someone replaces the current person (who stays subscribed); picking the
+  // current person unassigns them. An agent routed to the issue stays. Persists via PATCH {assignee_ids}.
   const toggleAssignee = async (user: UserData) => {
     const prev = assignees;
+    const agents = prev.filter((a) => a.userType === 'agent');
     const next = prev.some((a) => a.username === user.username)
       ? prev.filter((a) => a.username !== user.username)
-      : [...prev, user];
+      : [...agents, user];
     const assigneeIds = next.map((a) => a.id).filter((id): id is string => !!id);
     await patchIssue(
       { assignee_ids: assigneeIds },
@@ -1289,7 +1293,7 @@ export default function IssuePage() {
         // Older history entries stored the status's name rather than its key.
         const st = repoStatuses.statuses.find((x) => x.key === ev.statusTo)
           ?? repoStatuses.statuses.find((x) => x.label.toLowerCase() === (ev.statusTo || '').toLowerCase());
-        return <span className={cn('h-2.5 w-2.5 rounded-full', STATUS_DOT[st?.color ?? 'grey'] ?? STATUS_DOT.grey)} />;
+        return <StatusGlyph statusKey={st?.key ?? ev.statusTo ?? 'open'} color={st?.color} predefined={!st || st.predefined} className="h-3.5 w-3.5" />;
       }
       case 'closed': return <ActCheck className="h-4 w-4 text-violet-600 dark:text-violet-400" />;
       case 'reopened': return <ActOpen className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
@@ -1740,7 +1744,7 @@ export default function IssuePage() {
                     <DropdownMenuTrigger className={propValue}>
                       {srName('Status')}
                       <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
-                        <span aria-hidden className={cn('h-2.5 w-2.5 shrink-0 rounded-full', STATUS_DOT[currentStatus?.color ?? 'grey'] ?? STATUS_DOT.grey)} />
+                        <StatusGlyph statusKey={currentStatus?.key ?? (issueState === 'closed' ? 'closed' : 'open')} color={currentStatus?.color} predefined={currentStatus?.predefined ?? true} />
                         <span className="truncate">{currentStatus?.label ?? (issueState === 'closed' ? 'Closed' : 'To do')}</span>
                         {currentStatus?.hidden && <span className="text-[11.5px] font-normal text-muted-foreground">(hidden)</span>}
                       </span>
@@ -1756,7 +1760,7 @@ export default function IssuePage() {
                           disabled={checkingGates || (s.hidden && s.key === currentStatusKey)}
                           onClick={() => handleSetStatus(s.key)}
                         >
-                          <span aria-hidden className={cn('mr-2 h-2.5 w-2.5 shrink-0 rounded-full', STATUS_DOT[s.color] ?? STATUS_DOT.grey)} />
+                          <StatusGlyph statusKey={s.key} color={s.color} predefined={s.predefined} className="mr-2 h-4 w-4" />
                           <span className="flex-1">{s.label}</span>
                           {s.key === currentStatusKey && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
                         </DropdownMenuItem>
@@ -1764,10 +1768,10 @@ export default function IssuePage() {
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ))}
-                {propRow('Assignees', (
+                {propRow('Assignee', (
                   <DropdownMenu>
                     <DropdownMenuTrigger className={propValue}>
-                      {srName('Assignees')}
+                      {srName('Assignee')}
                       {assignees.length > 0 ? assignees.map((a) => (
                         <span key={a.username} className="inline-flex items-center gap-1.5">
                           <span
@@ -1791,7 +1795,7 @@ export default function IssuePage() {
                                               No assignable users
                                             </DropdownMenuItem>
                                           )}
-                                          {availableAssignees.map((a) => (
+                                          {availableAssignees.filter((a) => a.userType !== 'agent').map((a) => (
                                             <DropdownMenuItem
                                               key={a.username}
                                               className="cursor-pointer"
@@ -1810,6 +1814,9 @@ export default function IssuePage() {
                                               </div>
                                             </DropdownMenuItem>
                                           ))}
+                                          <div className="mt-1 max-w-[220px] border-t border-border px-2 pb-1 pt-2 text-[11.5px] leading-snug text-muted-foreground">
+                                            One person per issue. Add anyone else as a subscriber.
+                                          </div>
                                         </DropdownMenuContent>
                   </DropdownMenu>
                 ))}

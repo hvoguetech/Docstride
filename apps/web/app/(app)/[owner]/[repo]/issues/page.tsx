@@ -18,8 +18,10 @@ import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { NewIssueSheet } from './new-issue-sheet';
 import { EditStatusesSheet } from './edit-statuses-sheet';
+import { StatusTimeCard } from './status-time-card';
+import { PriorityBars, StatusGlyph } from '@/components/issues/status-glyph';
 import { StatusSourceIcon } from '@/components/issues/status-source';
-import { columnOf, groupBoard, useRepoStatuses, STATUS_DOT } from '@/lib/repo-statuses';
+import { columnOf, groupBoard, useRepoStatuses } from '@/lib/repo-statuses';
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -64,6 +66,7 @@ import {
   Eye,
   EyeOff,
   Settings2,
+  Target,
 } from 'lucide-react';
 import Link from 'next/link';
 import {
@@ -185,6 +188,30 @@ function PriorityLabel({ priority }: { priority: Priority }) {
   );
 }
 
+/** "Nov 25" (with the year when it isn't this year). */
+const shortDate = (iso: string) => {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString('en-US', sameYear ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: '2-digit' });
+};
+
+/** The rounded pills on the right of a table row (sub-issues, labels, milestone). */
+const rowPill = 'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-border bg-card px-2 text-[12px] text-foreground/90';
+const labelColor = (c?: string | null) => (c ? (c.startsWith('#') ? c : `#${c}`) : 'hsl(var(--muted-foreground))');
+
+/** A small ring that fills as sub-issues get done. */
+function ProgressRing({ done, total }: { done: number; total: number }) {
+  const r = 5.5, c = 2 * Math.PI * r, f = total ? done / total : 0;
+  return (
+    <svg aria-hidden width="14" height="14" viewBox="0 0 14 14" className="shrink-0 -rotate-90">
+      <circle cx="7" cy="7" r={r} fill="none" stroke="currentColor" strokeWidth="1.6" className="text-primary/30" />
+      <circle cx="7" cy="7" r={r} fill="none" stroke="currentColor" strokeWidth="1.6" strokeDasharray={c} strokeDashoffset={c * (1 - f)}
+        strokeLinecap="round" className="text-primary" />
+    </svg>
+  );
+}
+
 /** A label as a pill in its own colour (.issue-label darkens the text so it stays readable). */
 function LabelPill({ label, onClick }: {
   label: { name: string; color: string; description?: string };
@@ -280,15 +307,6 @@ function BoardCardDrag({ number, label, children }: { number: number; label: str
   );
 }
 
-// Predefined statuses keep their icons on the board; custom ones show a dot in their colour.
-const STATUS_ICON: Record<string, { Icon: typeof Circle; tone: string }> = {
-  open: { Icon: Circle, tone: 'text-muted-foreground' },
-  in_progress: { Icon: Loader2, tone: 'text-blue-600 dark:text-blue-400' },
-  waiting: { Icon: MessageCircle, tone: 'text-amber-600 dark:text-amber-400' },
-  blocked: { Icon: XOctagon, tone: 'text-red-600 dark:text-red-400' },
-  dev_done: { Icon: CheckCircle2, tone: 'text-violet-600 dark:text-violet-400' },
-  closed: { Icon: CheckCircle, tone: 'text-purple-600 dark:text-purple-400' },
-};
 
 type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented';
 
@@ -748,6 +766,12 @@ export default function IssuesPage() {
     router.push(href);
   };
 
+  // A status's icon: the predefined ones have their own; custom ones a dot in their colour.
+  const statusIcon = (key: string, className = 'h-4 w-4') => {
+    const st = repoStatuses.statuses.find((x) => x.key === key);
+    return <StatusGlyph statusKey={key} color={st?.color} predefined={!st || st.predefined} className={className} />;
+  };
+
   const stateIcon = (issue: Issue, size = 'h-4 w-4') =>
     issue.state === 'open' ? (
       <AlertCircle role="img" aria-label="Open" className={cn(size, 'shrink-0 text-green-600')} />
@@ -878,44 +902,71 @@ export default function IssuesPage() {
         ) : (
           <span className="h-5 w-5 shrink-0" aria-hidden />
         ))}
-        {stateIcon(issue, 'h-[18px] w-[18px]')}
+        {/* The issue number, in front (as in Linear). */}
+        <span className="w-[38px] shrink-0 text-[12.5px] tabular-nums text-muted-foreground">#{issue.number}</span>
+        <PriorityBars priority={issue.priority} />
+        {/* The status icon: hover for time in each status; click (or S on the card) to change it. */}
+        <span onClick={(e) => e.stopPropagation()} className="contents">
+          <StatusTimeCard
+            owner={owner} repo={repo} number={issue.number}
+            statusKey={columnOf(issue, repoStatuses.statuses.map((st) => st.key))}
+            statuses={repoStatuses.statuses}
+            renderIcon={statusIcon}
+            onChange={(key) => void moveIssueToStatus(issue, key)}
+          />
+        </span>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <IssueTypeBadge type={issue.type} hideTask />
-            <Link
-              href={href}
-              className="min-w-0 rounded-sm text-[14px] font-semibold leading-snug text-foreground outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {issue.title}
-            </Link>
-            {issueBadges(issue, childCount)}
-            {issue.labels.map(labelPill)}
-          </div>
-          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
-            <span>#{issue.number}</span>
-            <span aria-hidden>·</span>
-            <span className="truncate">by {issue.author.username}</span>
-            {issue.milestone && (
-              <>
-                <span aria-hidden>·</span>
-                <span className="truncate">{issue.milestone.title}</span>
-              </>
-            )}
-            <span aria-hidden className="lg:hidden">·</span>
-            <span className="shrink-0 lg:hidden">{relativeTime(issue.createdAt)}</span>
-          </div>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Link
+            href={href}
+            title={issue.title}
+            className="min-w-0 truncate rounded-sm text-[14px] font-semibold leading-snug text-foreground outline-none hover:text-primary hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {issue.title}
+          </Link>
+          {issueBadges(issue)}
         </div>
 
+        {/* Sub-issue progress, labels and milestone as pills on the right (as in Linear). */}
+        <span className="hidden shrink-0 items-center gap-1.5 md:flex">
+          {childCount > 0 && (() => {
+            const kids = childrenByParent.get(issue.number) ?? [];
+            const done = kids.filter((k) => k.state === 'closed').length;
+            return (
+              <span className={rowPill} title={`${done} of ${kids.length} sub-issues done`}>
+                <ProgressRing done={done} total={kids.length} />
+                <span className="tabular-nums">{done}/{kids.length}</span>
+              </span>
+            );
+          })()}
+          {issue.labels.slice(0, 2).map((l) => (
+            <button key={l.name} type="button" title={l.description || `Filter by ${l.name}`}
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleFilterChange(setLabelFilter, l.name); }}
+              className={cn(rowPill, 'max-w-[130px] hover:bg-muted')}>
+              <span aria-hidden className="h-2 w-2 shrink-0 rounded-full" style={{ background: labelColor(l.color) }} />
+              <span className="truncate">{l.name}</span>
+            </button>
+          ))}
+          {issue.labels.length > 2 && (
+            <span className={rowPill} title={issue.labels.slice(2).map((l) => l.name).join(', ')}>+{issue.labels.length - 2}</span>
+          )}
+          {issue.milestone && (
+            <span className={cn(rowPill, 'max-w-[120px]')} title={issue.milestone.title}>
+              <Target aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{issue.milestone.title.split(' - ')[0]}</span>
+            </span>
+          )}
+        </span>
+
         {readyMode && <span className="flex w-[68px] shrink-0 justify-end">{claimButton(issue)}</span>}
-        <span className="hidden w-[112px] shrink-0 md:block">{renderRelease(issue)}</span>
-        <span className="hidden w-[92px] shrink-0 md:block"><PriorityLabel priority={issue.priority} /></span>
-        <span className="w-[76px] shrink-0"><AssigneeStack people={issue.assignees} me={me} /></span>
+        {/* Issue type (Bug, Epic, …; plain tasks show nothing), just before the assignee. */}
+        <span className="hidden shrink-0 md:flex"><IssueTypeBadge type={issue.type} hideTask /></span>
+        <span className="flex min-w-[24px] shrink-0 justify-end"><AssigneeStack people={issue.assignees} me={me} /></span>
         <span
-          className="hidden w-[92px] shrink-0 text-right text-[12.5px] text-muted-foreground lg:block"
-          title={formatDateTime(issue.createdAt)}
+          className="w-[52px] shrink-0 text-right text-[12.5px] tabular-nums text-muted-foreground"
+          title={`Opened ${formatDateTime(issue.createdAt)}`}
         >
-          {relativeTime(issue.createdAt)}
+          {shortDate(issue.createdAt)}
         </span>
       </div>
     );
@@ -1424,13 +1475,10 @@ export default function IssuesPage() {
             <div>
               <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
                 {hasTree && <span aria-hidden className="w-5 shrink-0" />}
-                <span aria-hidden className="w-[18px] shrink-0" />
+                <span aria-hidden className="w-[38px] shrink-0" />
+                <span aria-hidden className="w-4 shrink-0" />
+                <span aria-hidden className="w-[22px] shrink-0" />
                 <span className="flex-1">Issue</span>
-                {readyMode && <span aria-hidden className="w-[68px] shrink-0" />}
-                <span className="hidden w-[112px] shrink-0 md:block">Release</span>
-                <span className="hidden w-[92px] shrink-0 md:block">Priority</span>
-                <span className="w-[76px] shrink-0">Assignees</span>
-                <span className="hidden w-[92px] shrink-0 text-right lg:block">Opened</span>
               </div>
               <div className="overflow-hidden rounded-xl border border-border">
                 {paginatedRoots.map((root) => renderNode(root, 0))}
@@ -1465,7 +1513,6 @@ export default function IssuesPage() {
               accessibility={{ screenReaderInstructions: { draggable: 'To move this issue to another status, press space, use the arrow keys to reach the column, then press space again. Press escape to cancel.' } }}>
             <div className="grid min-h-0 flex-1 auto-cols-[minmax(184px,1fr)] grid-flow-col gap-3 overflow-x-auto pb-1">
               {boardColumns.map((c) => {
-                const ic = c.predefined ? STATUS_ICON[c.key] : undefined;
                 return (
                 <BoardColumn
                   key={c.key}
@@ -1475,11 +1522,7 @@ export default function IssuesPage() {
                   className={cn('flex min-h-0 flex-col rounded-xl bg-foreground/[0.035] p-2', c.hidden && 'opacity-70')}
                 >
                   <h2 className="flex items-center gap-1.5 px-1 pb-2 pt-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    {ic ? (
-                      <ic.Icon aria-hidden className={cn('h-3.5 w-3.5 shrink-0', ic.tone)} />
-                    ) : (
-                      <span aria-hidden className={cn('mx-[3px] h-2 w-2 shrink-0 rounded-full', STATUS_DOT[c.color] ?? STATUS_DOT.grey)} />
-                    )}
+                    <StatusGlyph statusKey={c.key} color={c.color} predefined={c.predefined} className="h-3.5 w-3.5" />
                     <span className="truncate">{c.label}</span>
                     {c.hidden && <EyeOff aria-label="Hidden" className="h-3 w-3 shrink-0" />}
                     <span className="ml-auto text-[11px] font-medium normal-case tracking-normal tabular-nums">{c.items.length}</span>

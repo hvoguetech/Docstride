@@ -156,6 +156,7 @@ class AssigneeResponse(BaseModel):
     username: str
     email: str
     avatar_url: Optional[str] = None
+    user_type: Optional[str] = None   # "agent" for an agent routed to the issue
 
     class Config:
         from_attributes = True
