@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import { Bell, UserPlus, FilePlus, FileText, Lock, Rocket, X } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { Bell, BellRing, UserPlus, FilePlus, FileText, Lock, Rocket, X } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 
@@ -19,11 +20,15 @@ const EVENT_ICONS: Record<string, React.ReactNode> = {
   review_requested: <FileText className="h-4 w-4 text-purple-500 flex-shrink-0" />,
   document_locked: <Lock className="h-4 w-4 text-orange-500 flex-shrink-0" />,
   release_shipped: <Rocket className="h-4 w-4 text-indigo-500 flex-shrink-0" />,
+  // Issue subscribers (an update on an issue you're subscribed to; someone subscribed you).
+  issue_update: <BellRing className="h-4 w-4 text-sky-500 flex-shrink-0" />,
+  issue_subscribed: <BellRing className="h-4 w-4 text-sky-500 flex-shrink-0" />,
 };
 
 export function NotificationBell() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [open, setOpen] = useState(false);
+  const router = useRouter();
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -141,7 +146,11 @@ export function NotificationBell() {
                   className={`flex items-start gap-3 px-4 py-3 border-b last:border-b-0 cursor-pointer hover:bg-muted/50 transition-colors ${
                     !n.read ? 'bg-primary/10 dark:bg-primary/15' : ''
                   }`}
-                  onClick={() => handleMarkRead(idx)}
+                  onClick={() => {
+                    handleMarkRead(idx);
+                    // Notifications about an issue open it.
+                    if (typeof n.data?.link === 'string') { setOpen(false); router.push(n.data.link); }
+                  }}
                 >
                   <div className="mt-0.5">
                     {EVENT_ICONS[n.type] || <Bell className="h-4 w-4 text-muted-foreground flex-shrink-0" />}

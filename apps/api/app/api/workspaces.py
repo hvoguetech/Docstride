@@ -51,8 +51,15 @@ async def list_workspaces(
     total = query.count()
     workspaces = query.order_by(Workspace.created_at.desc()).offset(skip).limit(limit).all()
 
+    from ..core.access import can_place_projects
+
+    def _row(ws):
+        r = WorkspaceResponse.from_orm(ws)
+        r.can_add_projects = can_place_projects(db, ws, current_user)
+        return r
+
     return WorkspaceListResponse(
-        workspaces=[WorkspaceResponse.from_orm(ws) for ws in workspaces],
+        workspaces=[_row(ws) for ws in workspaces],
         total=total,
         skip=skip,
         limit=limit,

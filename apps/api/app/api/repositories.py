@@ -319,7 +319,22 @@ async def list_repository_members(
             detail="Repository not found"
         )
     ensure_repo_access(repository, current_user, db)
+    users = member_users(db, repository)
 
+    return [
+        {
+            "id": str(u.id),
+            "username": u.username,
+            "avatar_url": getattr(u, "avatar_url", None),
+            "user_type": getattr(u, "user_type", "human"),
+        }
+        for u in users
+    ]
+
+
+def member_users(db: Session, repository) -> list:
+    """The people (and agents) who can be assigned or subscribed in this repo: the repo owner, the repo's
+    workspace owner and RBAC members, and repo-confined members. Deduped, sorted by username."""
     user_ids = {repository.owner_id}
     usernames: set[str] = set()
 
@@ -342,16 +357,8 @@ async def list_repository_members(
     if usernames:
         conds.append(User.username.in_(usernames))
     users = db.query(User).filter(or_(*conds)).all()
-
     by_id = {u.id: u for u in users}
-    return [
-        {
-            "id": str(u.id),
-            "username": u.username,
-            "avatar_url": getattr(u, "avatar_url", None),
-        }
-        for u in sorted(by_id.values(), key=lambda u: (u.username or "").lower())
-    ]
+    return sorted(by_id.values(), key=lambda u: (u.username or "").lower())
 
 
 @router.patch("/{owner}/{repo}", response_model=RepositoryResponse)

@@ -306,6 +306,17 @@
 .doc-callout::before { content: attr(data-callout); display: block; text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; font-weight: 700; margin-bottom: 0.25rem; color: hsl(var(--muted-foreground)); }
 .doc-callout > :first-child { margin-top: 0; }
 .doc-callout > :last-child { margin-bottom: 0; }
+/* Collapsible section: <details> on the read surface; div.doc-details (always open) in the editor, its first
+   line styled as the summary. */
+.doc-details { border: 1px solid hsl(var(--border)); border-radius: 10px; padding: 0.5rem 0.85rem; margin: 0.8rem 0; }
+details.doc-details > summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 0.4rem; margin: 0 !important; }
+details.doc-details > summary::-webkit-details-marker { display: none; }
+details.doc-details > summary::before { content: '▸'; font-size: 0.8em; color: hsl(var(--muted-foreground)); transition: transform .15s; }
+details.doc-details[open] > summary::before { transform: rotate(90deg); }
+details.doc-details[open] > summary { margin-bottom: 0.4rem !important; }
+div.doc-details > :first-child { font-weight: 600; margin-top: 0; }
+div.doc-details > :first-child::before { content: '▾ '; font-size: 0.8em; color: hsl(var(--muted-foreground)); }
+div.doc-details > :last-child { margin-bottom: 0; }
 .doc-callout[data-callout="info"] { border-left-color: hsl(var(--primary)); background: hsl(var(--primary) / 0.06); }
 .doc-callout[data-callout="info"]::before { color: hsl(var(--primary)); }
 .doc-callout[data-callout="tip"], .doc-callout[data-callout="success"] { border-left-color: hsl(var(--success)); background: hsl(var(--success) / 0.08); }

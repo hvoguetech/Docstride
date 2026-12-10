@@ -17,6 +17,22 @@ md.core.ruler.after('inline', 'document-callouts', (state) => {
     const inline = tokens[i + 2];
     const match = inline?.content.match(/^\[!(\w+)\][ \t]*(?:\n)?/);
     if (!match) continue;
+    if (match[1].toLowerCase() === 'details') {
+      // Collapsible section: > [!DETAILS] / > Title / > / > body…  →  <details><summary>Title</summary>body</details>
+      tokens[i].tag = 'details';
+      tokens[i].attrSet('class', 'doc-details');
+      let depth = 1;
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (tokens[j].type === 'blockquote_open') depth++;
+        if (tokens[j].type === 'blockquote_close' && --depth === 0) { tokens[j].tag = 'details'; break; }
+      }
+      tokens[i + 1].tag = 'summary';
+      tokens[i + 3].tag = 'summary';
+      inline.content = inline.content.slice(match[0].length) || 'Details';
+      inline.children = [];
+      state.md.inline.parse(inline.content, state.md, state.env, inline.children);
+      continue;
+    }
     tokens[i].tag = 'div';
     tokens[i].attrSet('class', 'doc-callout');
     tokens[i].attrSet('data-callout', calloutTypes[match[1].toLowerCase()] ?? 'note');
@@ -44,7 +60,7 @@ const classes: Record<string, string> = {
 for (const [rule, className] of Object.entries(classes)) {
   md.renderer.rules[rule] = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
-    if (token.tag !== 'div') token.attrJoin('class', className);
+    if (token.tag !== 'div' && token.tag !== 'details' && token.tag !== 'summary') token.attrJoin('class', className);
     const rendered = self.renderToken(tokens, idx, options);
     return rule === 'table_open' ? `<div class="my-4 overflow-x-auto">${rendered}` : rendered;
   };
@@ -73,11 +89,15 @@ md.renderer.rules.strong_open = (tokens, idx, options, env, self) => {
   if (/^(G|NG|FR|NFR|AC)-\d+$/.test(ref ?? '')) tokens[idx].attrSet('id', ref.toLowerCase());
   return self.renderToken(tokens, idx, options);
 };
-md.renderer.rules.text = (tokens, idx) => {
+// @handle: mirrors the backend parser (services/mentions.py) — not after a word character or '@'.
+const MENTION_RE = /(^|[^\w@])@([A-Za-z0-9][A-Za-z0-9._-]{0,38})/g;
+md.renderer.rules.text = (tokens, idx, _options, env) => {
   let text = md.utils.escapeHtml(tokens[idx].content);
+  if (env?.mentions) text = text.replace(MENTION_RE, '$1<span class="font-medium text-primary">@$2</span>');
   if (tokens[idx + 1]?.type === 'strong_open' && /^(G|NG|FR|NFR|AC)-\d+$/.test(tokens[idx + 2]?.content ?? '')) text = text.replace(/\s+$/, '\n');
   return text;
 };
-export function renderMarkdown(text: string): string {
-  return md.render(text || '');
+/** ``mentions``: highlight @username handles (issue comments and descriptions). */
+export function renderMarkdown(text: string, opts?: { mentions?: boolean }): string {
+  return md.render(text || '', { mentions: !!opts?.mentions });
 }

@@ -477,14 +477,15 @@ def hand_off(db: Session, issue, repository, actor, plan: HandOffPlan, *, about=
     return new
 
 
-def apply_status(issue, h: Handoff) -> Optional[str]:
+def apply_status(issue, h: Handoff, db: Optional[Session] = None, actor=None) -> Optional[str]:
     """Board status + claim-lock for an open hand-off; returns the old status when it changed."""
+    from .issue_status import set_status
     old = issue.status
     if h.status == "pending":
         issue.is_locked, issue.locked_by_id, issue.locked_at, issue.lock_reason = False, None, None, None
     new = "dev_done" if (h.to_kind == "person" and h.status == "pending") else "in_progress"
-    issue.status = new
-    return old if old != new else None
+    set_status(db, issue, new, actor=actor, note=f"Handed off: {h.phase_key.replace('_', ' ')}" if h.phase_key else "Handed off")
+    return old if issue.status != old else None
 
 
 def _first_phase_doer(rnd: Optional[IssueRound]):
@@ -584,7 +585,8 @@ def on_spec_change(db: Session, issue, repository, actor, goal: str) -> IssueRou
     new = _next_round(db, issue, repository, actor, outcome="superseded", trigger="spec_change", goal=goal,
                       result={"spec_change": True})
     issue.is_locked, issue.locked_by_id, issue.locked_at, issue.lock_reason = False, None, None, None
-    issue.status = "in_progress"
+    from .issue_status import set_status
+    set_status(db, issue, "in_progress", actor=actor, note="New round: a linked spec changed")
     return new
 
 

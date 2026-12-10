@@ -767,7 +767,8 @@ async def _claim_core(owner: str, repo: str, issue_number: int, data: ClaimIssue
     # issue back into the queue). Guarded to avoid a redundant write on self re-claim.
     claim_old_status = issue.status
     if issue.status != "in_progress":
-        issue.status = "in_progress"
+        from ..services.issue_status import set_status as _set_status
+        _set_status(db, issue, "in_progress", actor=current_user, note=f"Picked up by {current_user.username}")
 
     # Auto-lock the issue to this agent for the duration of the work.
     issue.is_locked = True
@@ -947,7 +948,8 @@ async def report_blocker(
             issue.locked_by_id = None
             issue.locked_at = None
             issue.lock_reason = None
-    issue.status = "blocked"
+    from ..services.issue_status import set_status as _set_status
+    _set_status(db, issue, "blocked", actor=current_user, note=f"Blocked: {data.reason}"[:200], record=False)
     if not issue.is_locked:
         from ..services import rounds as _rounds
         _rounds.on_release(db, issue)
@@ -1031,7 +1033,8 @@ async def _hand_to_person(repository, issue, db: Session, current_user: User, _p
 
     prev_status = issue.status
     _new = _rounds.hand_off(db, issue, repository, current_user, _plan, about=about, note=note)
-    issue.status = "dev_done"
+    from ..services.issue_status import set_status as _set_status
+    _set_status(db, issue, "dev_done", actor=current_user, note="Handed off for review", record=False)
 
     # Release the claim-lock: the work is out of the agent's hands, awaiting human review.
     issue.is_locked = False
@@ -1116,7 +1119,7 @@ async def hand_off(
     if plan.to_person():
         return await _hand_to_person(repository, issue, db, current_user, plan, about=about, note=data.note)
     new = _rounds.hand_off(db, issue, repository, current_user, plan, about=about, note=data.note)
-    old = _rounds.apply_status(issue, new)
+    old = _rounds.apply_status(issue, new, db, current_user)
     db.commit()
     await _rounds.flush_events(db, repository, current_user)
     if old:
@@ -1664,7 +1667,8 @@ async def release_claim(
     from ..services import rounds as _rounds
     _rounds.on_release(db, issue)
     if issue.status == "in_progress" and _rounds.current_round(db, issue) is None:
-        issue.status = "open"
+        from ..services.issue_status import set_status as _set_status
+        _set_status(db, issue, "open", actor=current_user, note="Claim released", record=False)
     activity_log.record_event(db, "claim_released", issue=issue, actor=current_user.username,
                               actor_id=current_user.id, old_value=holder,
                               comment=(data.reason or "Claim released"))
