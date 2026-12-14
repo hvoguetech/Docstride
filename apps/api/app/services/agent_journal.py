@@ -560,7 +560,9 @@ def ask_questions(db: Session, repository, issue: Issue, user, *, questions: lis
             db.add(c)
             created.append(c)
         db.flush()
-        issue.status = "waiting"
+        from .issue_status import set_status
+        set_status(db, issue, "waiting", actor=user,
+                   note=f"Waiting on {recipient.username if recipient else 'a person'}: {texts[0][:120]}")
         try:
             from .run_lifecycle import pause_runs_for_issue
             pause_runs_for_issue(db, issue.id, reason=f"Waiting on {recipient.username if recipient else 'a person'}: {texts[0][:200]}")
@@ -644,7 +646,8 @@ def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice
     q.meta = meta
     old_status = issue.status
     if direction == "to_person" and issue.status == "waiting" and _open_question(db, issue) is None:
-        issue.status = "in_progress"
+        from .issue_status import set_status
+        set_status(db, issue, "in_progress", actor=user, note="Question answered", record=False)
     activity_log.record_event(db, "question_answered", issue=issue, actor=user.username, actor_id=user.id,
                               old_value=old_status, new_value=issue.status, comment=body[:500])
     queue_event(db, "answer", issue, user, {"direction": direction, "question": q.body, "answer": body,

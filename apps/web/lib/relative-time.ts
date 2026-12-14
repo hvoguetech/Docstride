@@ -9,10 +9,11 @@ export function relativeTime(iso: string | null | undefined): { rel: string; abs
   const abs = d.toLocaleString();
   const secs = Math.floor((Date.now() - d.getTime()) / 1000);
   let rel: string;
+  const unit = (n: number, one: string) => `${n} ${one}${n !== 1 ? 's' : ''} ago`;
   if (secs < 45) rel = 'just now';
-  else if (secs < 3600) rel = `${Math.floor(secs / 60)}m ago`;
-  else if (secs < 86400) rel = `${Math.floor(secs / 3600)}h ago`;
-  else if (secs < 2592000) rel = `${Math.floor(secs / 86400)}d ago`;
+  else if (secs < 3600) rel = unit(Math.max(1, Math.floor(secs / 60)), 'min');
+  else if (secs < 86400) rel = unit(Math.floor(secs / 3600), 'hr');
+  else if (secs < 2592000) rel = unit(Math.floor(secs / 86400), 'day');
   else rel = d.toLocaleDateString();
   return { rel, abs };
 }

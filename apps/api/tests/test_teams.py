@@ -77,3 +77,24 @@ def test_team_scoped_to_workspace(client, db, support_ws):
     """A team id from one workspace 404s under another slug (or a bogus id)."""
     r = client.get(f"{_teams_url(support_ws)}/00000000-0000-0000-0000-000000000000")
     assert r.status_code == 404, r.text
+
+
+def test_team_icon_and_colour(client, db, support_ws):
+    r = client.post(_teams_url(support_ws), json={"name": "Platform", "icon": "rocket", "color": "Orange"})
+    assert r.status_code == 201, r.text
+    team = r.json()
+    assert team["icon"] == "rocket" and team["color"] == "orange"
+    tid = team["id"]
+    # Change the icon only; the colour stays.
+    r = client.patch(f"{_teams_url(support_ws)}/{tid}", json={"icon": "cloud"})
+    assert r.json()["icon"] == "cloud" and r.json()["color"] == "orange"
+    # Explicit null clears; other fields untouched.
+    r = client.patch(f"{_teams_url(support_ws)}/{tid}", json={"icon": None, "color": None})
+    assert r.json()["icon"] is None and r.json()["color"] is None and r.json()["name"] == "Platform"
+
+
+def test_team_icon_rejects_bad_values(client, db, support_ws):
+    r = client.post(_teams_url(support_ws), json={"name": "Bad", "icon": "<script>"})
+    assert r.status_code == 400
+    r = client.post(_teams_url(support_ws), json={"name": "Bad2", "color": "x" * 40})
+    assert r.status_code == 400

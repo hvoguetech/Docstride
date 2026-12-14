@@ -11,7 +11,7 @@ import { useRouter } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ChevronRight, FolderOpen, Github, Globe, Loader2, Lock, Search, X } from 'lucide-react';
+import { Building2, ChevronRight, FolderOpen, Github, Globe, Loader2, Lock, Search, User, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
@@ -51,6 +51,11 @@ export function NewProjectDialog() {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // Where the project lives: in a workspace you can add projects to (everyone in it can open it — the
+  // default), or personal (only you). Without a workspace, projects were silently personal.
+  const [placeWs, setPlaceWs] = useState<{ id: string; name: string } | null>(null);
+  const [place, setPlace] = useState<'workspace' | 'personal'>('workspace');
+
   // Import from GitHub (via the workspace's GitHub App) — hidden when there is nothing to import.
   const [wsId, setWsId] = useState<string | null>(null);
   const [ghRepos, setGhRepos] = useState<GhRepo[]>([]);
@@ -60,7 +65,7 @@ export function NewProjectDialog() {
   const [selected, setSelected] = useState<GhRepo | null>(null);
 
   const reset = () => {
-    setName(''); setDescription(''); setVisibility('private'); setError('');
+    setName(''); setDescription(''); setVisibility('private'); setError(''); setPlace('workspace');
     setSelected(null); setGhSearch('');
   };
 
@@ -77,8 +82,10 @@ export function NewProjectDialog() {
     setGhLoading(true);
     (async () => {
       try {
-        const res = await apiFetch<{ workspaces: { id: string; slug: string; owner_id: string }[] }>('/workspaces');
+        const res = await apiFetch<{ workspaces: { id: string; slug: string; name: string; owner_id: string; can_add_projects?: boolean }[] }>('/workspaces');
         const arr = Array.isArray(res?.workspaces) ? res.workspaces : [];
+        const placeable = arr.find((w) => w.can_add_projects && w.owner_id === user.id) || arr.find((w) => w.can_add_projects);
+        if (!cancelled && placeable) setPlaceWs({ id: placeable.id, name: placeable.name });
         const ws = arr.find((w) => w.owner_id === user.id) || arr[0];
         if (!ws || cancelled) return;
         setWsId(ws.id);
@@ -114,8 +121,9 @@ export function NewProjectDialog() {
         body.github_owner = selected.owner;
         body.github_repo = selected.name;
         if (selected.html_url) body.github_url = selected.html_url;
-        if (wsId) body.workspace_id = wsId;
+        if (wsId) body.workspace_id = wsId;   // an import lives in the workspace whose GitHub App it came from
       }
+      if (!selected && place === 'workspace' && placeWs) body.workspace_id = placeWs.id;
       const result = await apiFetch<{ name: string }>('/repos', { method: 'POST', body: JSON.stringify(body) });
       await queryClient.invalidateQueries({ queryKey: ['rail-repos'] });
       setOpen(false);
@@ -193,7 +201,7 @@ export function NewProjectDialog() {
               <PropRow label="Visibility">
                 <div role="radiogroup" aria-label="Visibility" className="grid grid-cols-2 gap-2">
                   {([
-                    { id: 'private', Icon: Lock, label: 'Private', hint: 'Only you and people you invite' },
+                    { id: 'private', Icon: Lock, label: 'Private', hint: placeWs && (selected || place === 'workspace') ? 'Only people in the workspace' : 'Only you and people you invite' },
                     { id: 'public', Icon: Globe, label: 'Public', hint: 'Anyone can see it' },
                   ] as const).map((v) => {
                     const on = visibility === v.id;
@@ -219,6 +227,41 @@ export function NewProjectDialog() {
                   })}
                 </div>
               </PropRow>
+
+              {placeWs && (
+                <PropRow label="Where">
+                  <div role="radiogroup" aria-label="Where the project lives" className="grid grid-cols-2 gap-2">
+                    {([
+                      { id: 'workspace', Icon: Building2, label: placeWs.name, hint: 'Everyone in the workspace can open it' },
+                      { id: 'personal', Icon: User, label: 'Personal', hint: 'Only you' },
+                    ] as const).map((v) => {
+                      // An imported GitHub repo always goes in the workspace its GitHub App belongs to.
+                      const on = selected ? v.id === 'workspace' : place === v.id;
+                      const disabled = !!selected && v.id === 'personal';
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          disabled={disabled}
+                          onClick={() => setPlace(v.id)}
+                          className={cn(
+                            'flex items-start gap-2 rounded-lg border px-2.5 py-2 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
+                            on ? 'border-primary bg-primary/5' : 'border-border hover:bg-muted/60',
+                          )}
+                        >
+                          <v.Icon aria-hidden className={cn('mt-0.5 h-4 w-4 shrink-0', on ? 'text-primary' : 'text-muted-foreground')} />
+                          <span className="min-w-0">
+                            <span className="block truncate text-[13px] font-medium">{v.label}</span>
+                            <span className="block text-[11.5px] leading-4 text-muted-foreground">{v.hint}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </PropRow>
+              )}
 
               {showImport && (
                 <PropRow label="GitHub">

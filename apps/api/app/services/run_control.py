@@ -61,7 +61,8 @@ def cancel_run(db: Session, run: AgentRun, *, actor: str, reason: Optional[str] 
         _release_lock(issue)
         # Back to claimable; state stays OPEN. Leave an explicitly 'blocked' issue blocked.
         if issue.status == "in_progress":
-            issue.status = "open"
+            from .issue_status import set_status
+            set_status(db, issue, "open", note=f"Run {summary}"[:200], record=False)
         _audit(db, "run_cancelled", issue, actor, summary)
     return issue
 
@@ -74,7 +75,8 @@ def requeue_run(db: Session, run: AgentRun, *, actor: str) -> Optional[Issue]:
     if issue is None:
         return None
     issue.state = IssueState.OPEN
-    issue.status = "open"
+    from .issue_status import set_status
+    set_status(db, issue, "open", note=f"Requeued by {actor}"[:200], record=False)
     issue.closed_at = None
     _release_lock(issue)
     _audit(db, "run_requeued", issue, actor, f"requeued by {actor}")

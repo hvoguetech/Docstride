@@ -15,10 +15,14 @@ from ..services import issue_graph
 from ..services import issue_similarity
 from ..services import mentions
 from ..services import attachments
+from ..services import repo_statuses
+from ..services import issue_status
+from ..services import issue_subscribers
+from ..services import issue_assignee
 from ..middleware.auth import get_current_user, get_current_user_or_api_key
 from ..models.user import User
 from ..models.repository import Repository
-from ..models.issue import Issue, Label, Milestone, Comment
+from ..models.issue import Issue, IssueState, Label, Milestone, Comment
 from ..models.issue_dependency import IssueDependency
 from ..models.issue_carryover import IssueCarryover
 from ..models.group import Group
@@ -305,9 +309,10 @@ async def create_issue(
         ).all()
         issue.labels = labels
 
-    # Add assignees
+    # Add assignees (one person at most; an agent may be routed alongside)
     if assignee_ids:
         assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        issue_assignee.check(assignees)
         issue.assignees = assignees
 
     # Add groups
@@ -1023,7 +1028,32 @@ async def update_issue(
             detail=(f"Stale update: issue #{number} is at version {issue.version}, you sent "
                     f"{expected_version}. Re-read the issue and retry."),
         )
-    if update_dict or label_ids is not None or assignee_ids is not None or group_ids is not None:
+    # Status (repository statuses): a status key of this repository. Closed closes the issue and any other
+    # status reopens a closed one, so it's turned into a state change here and goes through the same gates.
+    new_status_key = update_dict.pop('status', None)
+    status_row = None
+    old_column = None
+    if new_status_key is not None or 'state' in update_dict:
+        _status_keys = [r.key for r in repo_statuses.ensure(db, repository.id)]
+        old_column = repo_statuses.column_of(issue.state, issue.status, _status_keys)
+    if new_status_key is not None:
+        status_row = repo_statuses.resolve_for_issue(db, repository, new_status_key, current_user)
+        want_closed = status_row.key == repo_statuses.CLOSED
+        if update_dict.get('state') is not None:
+            _sv = update_dict['state']
+            _sv = _sv.value if hasattr(_sv, 'value') else str(_sv)
+            if (_sv == 'closed') != want_closed:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Status '{status_row.label}' doesn't match state '{_sv}'",
+                )
+        elif want_closed and old_state != 'closed':
+            update_dict['state'] = IssueState.CLOSED
+        elif not want_closed and old_state == 'closed':
+            update_dict['state'] = IssueState.OPEN
+
+    if (update_dict or new_status_key is not None or label_ids is not None or assignee_ids is not None
+            or group_ids is not None):
         issue.version = (issue.version or 1) + 1
 
     # Release scope-lock — freeze scope, allow progress (atlas #231). If this issue is in a
@@ -1095,7 +1125,10 @@ async def update_issue(
     assignees_to_notify = []
     if assignee_ids is not None:
         assignees = db.query(User).filter(User.id.in_(assignee_ids)).all()
+        before = list(issue.assignees or [])
+        issue_assignee.check(assignees, before)   # one person at most
         issue.assignees = assignees
+        issue_assignee.keep_subscribed(db, issue, before, assignees)
         assignees_to_notify = assignees
 
     # Update groups if provided
@@ -1129,6 +1162,20 @@ async def update_issue(
         # Gate passed — apply the state change.
         issue.state = update_dict['state']
 
+    # Keep status in step with state: the status picked, or Closed on close / To do on reopen. The caller chose
+    # it (a person → person, an agent's API call → agent); the history entry is recorded below.
+    _chosen = issue_status.source_of(current_user, chosen=True)
+    if status_row is not None:
+        issue_status.set_status(db, issue, status_row.key, actor=current_user, source=_chosen,
+                                record=False, force=True)
+    elif state_change_requested:
+        if new_state_str == 'closed':
+            issue_status.set_status(db, issue, repo_statuses.CLOSED, actor=current_user, source=_chosen,
+                                    record=False, force=True)
+        elif old_state == 'closed' and issue.status == repo_statuses.CLOSED:
+            issue_status.set_status(db, issue, repo_statuses.OPEN, actor=current_user, source=_chosen,
+                                    record=False, force=True)
+
     # Release the claim lock on close — unconditionally, not only when the closer is the holder
     # (a closed issue must never remain locked/claimed; atlas #346 state-transition integrity).
     if closing and issue.is_locked:
@@ -1161,6 +1208,12 @@ async def update_issue(
             if _ns == "closed":   # the accountable person accepts the open round (rounds, step 2)
                 from ..services import rounds as _rounds
                 _rounds.on_closed(db, issue, current_user)
+    if old_column is not None:
+        new_column = repo_statuses.column_of(issue.state, issue.status, _status_keys)
+        # Closing and reopening to To do are already recorded as closed / reopened.
+        if new_column != old_column and new_column != repo_statuses.CLOSED and not (
+                old_column == repo_statuses.CLOSED and new_column == repo_statuses.OPEN):
+            _audit("status_changed", old_column, new_column)
     if "title" in update_dict and issue.title != _old_audit["title"]:
         _audit("title_changed", _old_audit["title"], issue.title)
     if "body" in update_dict and issue.body != _old_audit["body"]:
@@ -1434,6 +1487,9 @@ async def create_comment(
         author_id=current_user.id
     )
     db.add(comment)
+    db.flush()
+    # The commenter (and anyone they @mention) is subscribed; the other subscribers are notified.
+    issue_subscribers.on_comment(db, issue, comment, current_user)
     db.commit()
     db.refresh(comment)
 

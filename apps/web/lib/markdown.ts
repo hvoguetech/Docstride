@@ -19,11 +19,21 @@
 // browser (Safari only gained lookbehind in 16.4).
 const MENTION_RE = /(^|[^\w@])@([A-Za-z0-9][A-Za-z0-9._-]{0,38})/g;
 
+const LINK_RE = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+const SAFE_URL = /^(\/(?!\/)|#|https?:\/\/|mailto:)/i;
+
 export function renderMarkdown(text: string, opts?: { mentions?: boolean }): string {
   let html = text ?? '';
 
   // Escape HTML entities
   html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  // Links [text](url) — issue and doc references from the @-menu, and links people write. Only relative
+  // paths, #anchors, http(s) and mailto become links; anything else stays as written.
+  html = html.replace(LINK_RE, (whole, label: string, url: string) =>
+    SAFE_URL.test(url)
+      ? `<a href="${url.replace(/"/g, '&quot;')}" class="text-primary underline underline-offset-2 hover:opacity-80"${/^https?:/i.test(url) ? ' target="_blank" rel="noopener noreferrer"' : ''}>${label}</a>`
+      : whole);
 
   // Headers
   html = html.replace(/^### (.+)$/gm, '<h3 class="text-base font-semibold mt-4 mb-2">$1</h3>');

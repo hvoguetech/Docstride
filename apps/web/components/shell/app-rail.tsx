@@ -6,7 +6,7 @@
  * The rail reads top-to-bottom as containment:
  *   • Brand (Docstride) + collapse toggle.
  *   • WORKSPACE band (sticky) — the workspace's constant surfaces: Dashboard · Inbox ·
- *     Repositories · Documents · Types. (Workspace switching + Workspace settings live in the account chip.)
+ *     Repositories · Documents · Members & teams · Types. (Workspace switching + Workspace settings live in the account chip.)
  *   • A rule.
  *   • REPOSITORIES (the ONLY region that scrolls) — Linear-style collapsible repo rows, each
  *     expanding to its project-management surfaces.
@@ -23,7 +23,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Home, Inbox as InboxIcon, FileText, LayoutTemplate, Settings,
-  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2, ChevronRight,
+  ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2, ChevronRight, Users,
   type LucideIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -139,6 +139,8 @@ export function AppRail({
     { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews') || pathname.startsWith('/fleet'), badge: unread },
     { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname === '/repositories' || pathname.startsWith('/repositories/') },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
+    // Manage the workspace's people and teams (the workspace Team page).
+    ...(activeWs ? [{ key: 'team', label: 'Members & teams', href: `/workspaces/${activeWs}/team`, Icon: Users, active: /^\/workspaces\/[^/]+\/(team|access)(\/|$)/.test(pathname) }] : []),
     { key: 'types', label: 'Types', href: typesHref, Icon: LayoutTemplate, active: /^\/workspaces\/[^/]+\/(types|document-templates)/.test(pathname) },
   ];
 

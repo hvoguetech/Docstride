@@ -112,7 +112,8 @@ def _apply_canonical_to_issue(issue: Issue, canonical: CanonicalIssue,
         elif is_close and policy == "ignore":
             pass
         else:
-            issue.status = new_status
+            from ..issue_status import set_status
+            set_status(None, issue, new_status, note="Synced from the linked tracker")
             # Keep the open/closed axis consistent with status (model invariant).
             issue.state = IssueState.CLOSED if new_status == "closed" else IssueState.OPEN
             changed = True

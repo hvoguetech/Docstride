@@ -6,6 +6,7 @@ grantee). Distinct from issue Groups. Membership changes dual-write
 RBAC_FGA_ENABLED is off). Mutations are workspace owner/admin only.
 """
 
+import re
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,12 +28,16 @@ router = APIRouter()
 class TeamCreate(BaseModel):
     name: str
     description: Optional[str] = None
+    icon: Optional[str] = None
+    color: Optional[str] = None
     granted_role: Optional[str] = None   # admin/user/customer — members inherit it for project access
 
 
 class TeamUpdate(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
+    icon: Optional[str] = None           # send explicit null to clear
+    color: Optional[str] = None
     granted_role: Optional[str] = None   # send explicit null to clear; omit to leave unchanged
 
 
@@ -52,6 +57,21 @@ def _valid_granted_role(role: Optional[str]) -> Optional[str]:
     return role
 
 
+_KEY_RE = re.compile(r"^[a-z0-9-]{1,32}$")
+
+
+def _valid_key(value: Optional[str], what: str, max_len: int) -> Optional[str]:
+    """An icon / colour key: blank → None; else lowercase letters, digits and hyphens."""
+    if value is None:
+        return None
+    value = value.strip().lower()
+    if not value:
+        return None
+    if len(value) > max_len or not _KEY_RE.match(value):
+        raise HTTPException(400, f"Invalid team {what}")
+    return value
+
+
 class AddTeamMemberRequest(BaseModel):
     username: Optional[str] = None
     email: Optional[str] = None
@@ -68,6 +88,8 @@ class TeamResponse(BaseModel):
     id: str
     name: str
     description: Optional[str] = None
+    icon: Optional[str] = None
+    color: Optional[str] = None
     granted_role: Optional[str] = None
     member_count: int
     members: List[TeamMemberOut] = []
@@ -94,6 +116,7 @@ def _serialize(db: Session, team: Team) -> TeamResponse:
     ]
     return TeamResponse(
         id=str(team.id), name=team.name, description=team.description,
+        icon=team.icon, color=team.color,
         granted_role=team.granted_role,
         member_count=len(members), members=members,
     )
@@ -129,6 +152,7 @@ async def create_team(
     if db.query(Team).filter(Team.workspace_id == ws.id, Team.name == name).first():
         raise HTTPException(409, "A team with this name already exists in this workspace")
     team = Team(workspace_id=ws.id, name=name, description=data.description,
+                icon=_valid_key(data.icon, "icon", 32), color=_valid_key(data.color, "colour", 16),
                 granted_role=_valid_granted_role(data.granted_role), created_by=current_user.id)
     db.add(team)
     db.commit()
@@ -168,6 +192,10 @@ async def update_team(
         team.name = name
     if data.description is not None:
         team.description = data.description
+    if "icon" in data.model_fields_set:
+        team.icon = _valid_key(data.icon, "icon", 32)
+    if "color" in data.model_fields_set:
+        team.color = _valid_key(data.color, "colour", 16)
     # Explicit in the payload (even null) → set/clear the conferred role; omitted → leave unchanged.
     if "granted_role" in data.model_fields_set:
         team.granted_role = _valid_granted_role(data.granted_role)

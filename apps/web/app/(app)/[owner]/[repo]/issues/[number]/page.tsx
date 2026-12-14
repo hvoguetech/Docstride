@@ -5,7 +5,10 @@ import { toast } from 'sonner';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams } from 'next/navigation';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
-import { renderMarkdown } from '@/lib/markdown';
+// The same renderer as documents: tables, checklists, callouts, collapsible sections, diagrams, images.
+import { renderMarkdown } from '@/lib/render-markdown';
+import { useMermaidHydration } from '@/components/documents/use-mermaid-hydration';
+import { useAuthedImages } from '@/lib/authed-image';
 import { AssetManager } from '@/components/artifacts/asset-manager';
 import { AttachmentUploader, type UploadedAttachment } from '@/components/attachments/attachment-uploader';
 import { AttachmentList } from '@/components/attachments/attachment-list';
@@ -30,9 +33,19 @@ import { FlowCard, WhoSection, SpecReadiness, TrackChip, useIssueNext, handoffTa
 import { CustomizePhasesDialog } from './customize-phases-dialog';
 import { trackName, type TrackRef } from '@/lib/phases';
 import { WhatsChangedBanner } from './whats-changed-banner';
+import { IssueSubscribers } from './issue-subscribers';
+import { IssueReactions, IssueToolsBar, TOOL_ICONS, useIssueToolCounts } from './issue-tools';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { SideAction, SideHeading, SideSection } from './side-section';
 import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
+import { columnOf, useRepoStatuses } from '@/lib/repo-statuses';
+import { StatusGlyph } from '@/components/issues/status-glyph';
+import type { StatusSource } from '@/components/issues/status-source';
+
+const statusInfoOf = (d: any): StatusSource => ({
+  source: d?.status_source ?? null, by: d?.status_set_by ?? null, at: d?.status_set_at ?? null, note: d?.status_note ?? null,
+});
 import { cn } from '@/lib/utils';
 import {
   DropdownMenu,
@@ -69,6 +82,12 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import {
+  CheckCircle2 as ActCheck, CircleDot as ActOpen, PlusCircle as ActCreated, Pencil as ActEdit, Shapes as ActType,
+  Route as ActRoute, FileText as ActDoc, Tag as ActTag, UserPlus as ActAssign, ArrowRightLeft as ActHandOff,
+  Info as ActInfo, MessageSquare as ActFeedback, Target as ActMilestone, Rocket as ActRelease, Flag as ActFlag,
+  GitPullRequest as ActPr, GitCommit as ActCommit, Bot as ActBot,
+} from 'lucide-react';
+import {
   Dialog,
   DialogContent,
   DialogDescription,
@@ -94,10 +113,19 @@ interface UserData {
   id?: string;
   username: string;
   avatarUrl: string | null;
+  userType?: string | null;   // "agent" for an agent routed to the issue
 }
 
 interface TimelineEvent {
   id: string;
+  // status_changed: the status keys (shown with this repository's names) and why it moved.
+  statusFrom?: string | null;
+  statusTo?: string | null;
+  statusWhy?: string | null;
+  // Server audit events: the raw values, for the one-line description in the activity list.
+  oldValue?: string | null;
+  newValue?: string | null;
+  note?: string | null;
   // 'comment', or any server event_type from the audit log (created/closed/reopened/
   // assigned/labeled/priority_changed/milestoned/title_changed/body_changed/...).
   type: string;
@@ -137,11 +165,12 @@ function relativeTime(dateStr: string): string {
   const diffMonth = Math.floor(diffDay / 30);
 
   if (diffSec < 60) return 'just now';
-  if (diffMin < 60) return `${diffMin} minute${diffMin !== 1 ? 's' : ''} ago`;
-  if (diffHr < 24) return `${diffHr} hour${diffHr !== 1 ? 's' : ''} ago`;
+  // Short units: 1 min / 7 mins, 1 hr / 3 hrs, 1 day / 4 days, 1 wk / 2 wks, 1 mo / 5 mos.
+  if (diffMin < 60) return `${diffMin} min${diffMin !== 1 ? 's' : ''} ago`;
+  if (diffHr < 24) return `${diffHr} hr${diffHr !== 1 ? 's' : ''} ago`;
   if (diffDay < 7) return `${diffDay} day${diffDay !== 1 ? 's' : ''} ago`;
-  if (diffWeek < 5) return `${diffWeek} week${diffWeek !== 1 ? 's' : ''} ago`;
-  if (diffMonth < 12) return `${diffMonth} month${diffMonth !== 1 ? 's' : ''} ago`;
+  if (diffWeek < 5) return `${diffWeek} wk${diffWeek !== 1 ? 's' : ''} ago`;
+  if (diffMonth < 12) return `${diffMonth} mo${diffMonth !== 1 ? 's' : ''} ago`;
   return formatDate(date);
 }
 
@@ -214,6 +243,8 @@ interface IssueData {
   body: string;
   type: string;
   state: IssueState;
+  status?: string | null;
+  statusInfo?: StatusSource;
   priority: Priority;
   author: { id?: string; username: string; avatarUrl: string | null };
   authorIsAgent?: boolean;
@@ -290,9 +321,11 @@ export default function IssuePage() {
           body: data.body || '',
           type: data.type || 'task',
           state: data.state as IssueState,
+          status: data.status ?? null,
+          statusInfo: statusInfoOf(data),
           priority: data.priority as Priority,
           labels: (data.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
-          assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url })),
+          assignees: (data.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url, userType: a.user_type ?? null })),
           author: data.author
             ? { id: data.author.id, username: data.author.username, avatarUrl: data.author.avatar_url ?? null }
             : { username: 'unknown', avatarUrl: null },
@@ -351,6 +384,19 @@ export default function IssuePage() {
 
   // Editable state — seeded empty and synced from apiIssue once it loads.
   const [issueState, setIssueState] = useState<IssueState>('open');
+  // The issue's status in this repository's statuses (the board column); state stays the open / closed axis.
+  const [issueStatus, setIssueStatus] = useState<string | null>(null);
+  const [statusInfo, setStatusInfo] = useState<StatusSource>({});
+  const repoStatuses = useRepoStatuses(owner, repo);
+  // Diagrams (```mermaid) in the description and comments render as pictures.
+  const contentRef = useRef<HTMLDivElement>(null);
+  useMermaidHydration(contentRef);
+  useAuthedImages(contentRef);   // images uploaded into the text need the token to load
+  // "Attach files…" in the comment box's "/" menu opens its file picker.
+  const commentPickerRef = useRef<(() => void) | null>(null);
+  // Counts on the section buttons (feedback, files); refreshed when a section's dialog closes.
+  const [toolsTick, setToolsTick] = useState(0);
+  const toolCounts = useIssueToolCounts(owner, repo, Number(issueNumber), toolsTick);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
@@ -359,7 +405,6 @@ export default function IssuePage() {
   const [editBody, setEditBody] = useState(body);
   const [commentText, setCommentText] = useState('');
   // The comment box starts as one line ("Leave a comment…") and opens into the full editor.
-  const [composerOpen, setComposerOpen] = useState(false);
   const { user: currentUser } = useCurrentUser();
   const [commentAttachments, setCommentAttachments] = useState<UploadedAttachment[]>([]);
   // Description attachments: those already on the issue body, plus new ones picked while editing.
@@ -447,6 +492,8 @@ export default function IssuePage() {
   useEffect(() => {
     if (apiIssue) {
       setIssueState(apiIssue.state);
+      setIssueStatus(apiIssue.status ?? null);
+      setStatusInfo(apiIssue.statusInfo ?? {});
       setTitle(apiIssue.title);
       setBody(apiIssue.body);
       setEditTitle(apiIssue.title);
@@ -473,7 +520,7 @@ export default function IssuePage() {
   // Merges with the seeding above; falls back to it if the request fails.
   useEffect(() => {
     let cancelled = false;
-    apiFetch<{ id: string; username: string; avatar_url: string | null }[]>(
+    apiFetch<{ id: string; username: string; avatar_url: string | null; user_type?: string | null }[]>(
       `/repos/${owner}/${repo}/members`
     )
       .then((members) => {
@@ -482,7 +529,7 @@ export default function IssuePage() {
           const byId = new Map<string, UserData>();
           for (const u of prev) if (u.id) byId.set(u.id, u);
           for (const m of members) {
-            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url });
+            byId.set(m.id, { id: m.id, username: m.username, avatarUrl: m.avatar_url, userType: m.user_type ?? null });
           }
           return Array.from(byId.values());
         });
@@ -557,6 +604,7 @@ export default function IssuePage() {
         const isPrLink = e.event_type === 'pr_linked';
         const isCommitLink = e.event_type === 'commit_linked';
         const isPriority = e.event_type === 'priority_changed';
+        const isStatus = e.event_type === 'status_changed' && !!e.new_value;
         // Run events carry the run id in their comment ("run <uuid>" / "run <uuid> <status>").
         // Pull it out so we can deep-link to the run page instead of printing a raw uuid.
         const isRunEvent = e.event_type === 'run_started' || e.event_type === 'run_completed';
@@ -576,6 +624,10 @@ export default function IssuePage() {
           type: e.event_type || 'event',
           user: { username: e.actor || 'system', avatarUrl: null },
           summary: isPriority ? undefined : suppressExtra ? base : base + extra,
+          ...(isStatus ? { summary: base, statusFrom: e.old_value || null, statusTo: e.new_value, statusWhy: e.comment || null } : {}),
+          oldValue: e.old_value ?? null,
+          newValue: e.new_value ?? null,
+          note: e.comment ?? null,
           oldPriority: isPriority ? (e.old_value || null) : undefined,
           newPriority: isPriority ? (e.new_value || null) : undefined,
           linkUrl: isPrLink ? (e.new_value || undefined) : undefined,
@@ -626,6 +678,8 @@ export default function IssuePage() {
       .then((d) => {
         setAgentActivity(d.agent_activity || null); setAgentLanes(d.agent_lanes || []); setSubtaskRollup(d.subtasks || null);
         if (d.state === 'open' || d.state === 'closed') setIssueState(d.state);
+        if (typeof d.status === 'string') setIssueStatus(d.status);
+        setStatusInfo(statusInfoOf(d));
         if (typeof d.version === 'number') issueVersion.current = d.version;
       })
       .catch(() => {});
@@ -828,8 +882,10 @@ export default function IssuePage() {
     const prevState = issueState;
     setStateError(null);
 
-    // Optimistic UI update
+    // Optimistic UI update (the server keeps status in step: Closed on close, To do on reopen)
+    const prevStatus = issueStatus;
     setIssueState(newState);
+    setIssueStatus(newState === 'closed' ? 'closed' : issueStatus === 'closed' ? 'open' : issueStatus);
     const event: TimelineEvent = {
       id: `t-${Date.now()}`,
       type: newState === 'closed' ? 'closed' : 'reopened',
@@ -841,15 +897,59 @@ export default function IssuePage() {
     // Persist via API. On failure (e.g. a 409 gate block), revert the optimistic
     // change and surface the error instead of swallowing it.
     try {
-      await sendIssuePatch({ state: newState });
+      const res = await sendIssuePatch({ state: newState });
+      if (res) setStatusInfo(statusInfoOf(res));
     } catch (err: any) {
       setIssueState(prevState);
+      setIssueStatus(prevStatus);
       setTimeline((prev) => prev.filter((e) => e.id !== event.id));
       if (isStaleWrite(err)) {
         setStateError(STALE_MESSAGE);
         reloadAfterStaleWrite();
       } else {
         setStateError(parseStateError(err, newState));
+      }
+    }
+  };
+
+  // Status — one of this repository's statuses. Closed goes through the close path (gate check); any other
+  // status on a closed issue reopens it.
+  const statusKeys = repoStatuses.statuses.map((s) => s.key);
+  const currentStatusKey = columnOf({ state: issueState, status: issueStatus }, statusKeys);
+  const currentStatus = repoStatuses.statuses.find((s) => s.key === currentStatusKey);
+  // A status key as this repository names it (a deleted status shows its key).
+  const statusLabel = (key: string) => repoStatuses.statuses.find((s) => s.key === key)?.label ?? key.replace(/_/g, ' ');
+  const handleSetStatus = async (key: string) => {
+    if (key === currentStatusKey) return;
+    if (key === 'closed') { await toggleIssueState(); return; }
+    const prev = { state: issueState, status: issueStatus };
+    const event: TimelineEvent = {
+      id: `s-${Date.now()}`,
+      type: issueState === 'closed' ? 'reopened' : 'status_changed',
+      user: { username: 'you', avatarUrl: null },
+      ...(issueState === 'closed' ? {} : { summary: 'changed the status', statusFrom: currentStatusKey, statusTo: key }),
+      createdAt: new Date().toISOString(),
+    };
+    setStateError(null);
+    setIssueStatus(key);
+    setIssueState('open');
+    setTimeline((t) => [...t, event]);
+    const prevInfo = statusInfo;
+    setStatusInfo({ source: 'person', by: me, at: new Date().toISOString(), note: null });
+    try {
+      const res = await sendIssuePatch({ status: key });
+      if (res) setStatusInfo(statusInfoOf(res));
+      void repoStatuses.reload();
+    } catch (err: any) {
+      setIssueState(prev.state);
+      setIssueStatus(prev.status);
+      setStatusInfo(prevInfo);
+      setTimeline((t) => t.filter((e) => e.id !== event.id));
+      if (isStaleWrite(err)) {
+        setStateError(STALE_MESSAGE);
+        reloadAfterStaleWrite();
+      } else {
+        setStateError(err?.message || 'Could not change the status');
       }
     }
   };
@@ -875,6 +975,24 @@ export default function IssuePage() {
   };
 
   // Add comment — POST to the comments endpoint, then reconcile from the server.
+  // "Insert media…" in the editors' "/" menu: upload the image as an attachment and put it in the text.
+  const uploadInlineImage = async (file: File): Promise<string | null> => {
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${API_URL}/api/v1/repos/${owner}/${repo}/attachments`, {
+        method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Upload failed (${res.status})`);
+      // Keep the stable API path in the text (a signed storage link would expire); it's shown with the token.
+      return data.id ? `/api/v1/repos/${owner}/${repo}/attachments/${data.id}/download` : (data.url || null);
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not upload the image');
+      return null;
+    }
+  };
+
   const addComment = async () => {
     if (!commentText.trim()) return;
     const body = commentText.trim();
@@ -971,12 +1089,14 @@ export default function IssuePage() {
     );
   };
 
-  // Toggle assignee — persists the full desired id list via PATCH {assignee_ids}
+  // One person per issue: picking someone replaces the current person (who stays subscribed); picking the
+  // current person unassigns them. An agent routed to the issue stays. Persists via PATCH {assignee_ids}.
   const toggleAssignee = async (user: UserData) => {
     const prev = assignees;
+    const agents = prev.filter((a) => a.userType === 'agent');
     const next = prev.some((a) => a.username === user.username)
       ? prev.filter((a) => a.username !== user.username)
-      : [...prev, user];
+      : [...agents, user];
     const assigneeIds = next.map((a) => a.id).filter((id): id is string => !!id);
     await patchIssue(
       { assignee_ids: assigneeIds },
@@ -1131,19 +1251,6 @@ export default function IssuePage() {
     );
   }
 
-  const statusPill = (
-    <span
-      className={cn(
-        'inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold',
-        issueState === 'open'
-          ? 'bg-green-100 text-green-800 dark:bg-green-950/60 dark:text-green-300'
-          : 'bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300',
-      )}
-    >
-      {issueState === 'open' ? <AlertCircle aria-hidden className="h-3.5 w-3.5" /> : <CheckCircle aria-hidden className="h-3.5 w-3.5" />}
-      {issueState === 'open' ? 'Open' : 'Closed'}
-    </span>
-  );
   const PRIORITY_META: Record<Priority, { label: string; icon: React.ReactNode }> = {
     critical: { label: 'Critical', icon: <Flame aria-hidden className="h-4 w-4 text-red-600" /> },
     high: { label: 'High', icon: <ArrowUp aria-hidden className="h-4 w-4 text-orange-600" /> },
@@ -1168,6 +1275,128 @@ export default function IssuePage() {
   const milestoneDue = milestones.find((m) => m.id === milestoneId)?.due_date;
   const releaseName = availableReleases.find((r) => r.id === releaseId)?.name;
   const specById = new Map((flow?.spec.linked ?? []).map((d) => [d.id, d]));
+  // ── Activity, Linear-style: changes are one quiet line each (icon, who, what, when) joined by a thin line;
+  // comments are cards. ──
+  const Strong = ({ children }: { children: React.ReactNode }) => <span className="font-medium text-foreground">{children}</span>;
+  const nameOf = (ev: TimelineEvent) => (ev.user.username === 'you' ? (me || 'you') : ev.user.username);
+  const agentMark = (ev: TimelineEvent) => (ev.actorType === 'agent' || ev.actorType === 'api_key') && (
+    <span title={ev.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}
+      className="ml-1 inline-flex translate-y-[2px] items-center text-indigo-600 dark:text-indigo-400">
+      <ActBot aria-label={ev.actorType === 'api_key' ? '(API key)' : '(agent)'} className="h-3.5 w-3.5" />
+    </span>
+  );
+  const none = (v?: string | null) => !v || v === '(none)';
+  const changeIcon = (ev: TimelineEvent): React.ReactNode => {
+    const muted = 'h-4 w-4 text-muted-foreground';
+    switch (ev.type) {
+      case 'status_changed': {
+        // Older history entries stored the status's name rather than its key.
+        const st = repoStatuses.statuses.find((x) => x.key === ev.statusTo)
+          ?? repoStatuses.statuses.find((x) => x.label.toLowerCase() === (ev.statusTo || '').toLowerCase());
+        return <StatusGlyph statusKey={st?.key ?? ev.statusTo ?? 'open'} color={st?.color} predefined={!st || st.predefined} className="h-3.5 w-3.5" />;
+      }
+      case 'closed': return <ActCheck className="h-4 w-4 text-violet-600 dark:text-violet-400" />;
+      case 'reopened': return <ActOpen className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />;
+      case 'created': return <ActCreated className={muted} />;
+      case 'priority_changed': return (ev.newPriority && PRIORITY_META[ev.newPriority as Priority]?.icon) || <ActFlag className={muted} />;
+      case 'assigned': case 'unassigned': return <ActAssign className={muted} />;
+      case 'labeled': case 'unlabeled': return <ActTag className={muted} />;
+      case 'milestoned': return <ActMilestone className={muted} />;
+      case 'release_changed': return <ActRelease className={muted} />;
+      case 'title_changed': case 'body_changed': return <ActEdit className={muted} />;
+      case 'type_changed': return <ActType className={muted} />;
+      case 'track_changed': case 'phases_changed': return <ActRoute className={muted} />;
+      case 'round_opened': case 'handed_off': return <ActHandOff className={muted} />;
+      case 'feedback_added': case 'feedback_addressed': case 'feedback_updated': return <ActFeedback className={muted} />;
+      case 'pr_linked': return <ActPr className="h-4 w-4 text-blue-600 dark:text-blue-400" />;
+      case 'commit_linked': return <ActCommit className="h-4 w-4 text-amber-600 dark:text-amber-400" />;
+      case 'run_started': case 'run_completed': case 'run_cancelled': case 'run_requeued': return <ActBot className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />;
+      case 'doc_linked': case 'doc_unlinked': case 'doc_version_changed': return <ActDoc className={muted} />;
+      default: return <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />;
+    }
+  };
+  const describe = (ev: TimelineEvent): React.ReactNode => {
+    const n = ev.newValue, o = ev.oldValue;
+    switch (ev.type) {
+      case 'status_changed':
+        return ev.statusFrom
+          ? <>moved from <Strong>{statusLabel(ev.statusFrom)}</Strong> to <Strong>{statusLabel(ev.statusTo || '')}</Strong></>
+          : <>moved to <Strong>{statusLabel(ev.statusTo || '')}</Strong></>;
+      case 'closed': return <>closed the issue</>;
+      case 'reopened': return <>reopened the issue</>;
+      case 'created': return <>created the issue</>;
+      case 'priority_changed': {
+        const p = ev.newPriority as Priority | null | undefined;
+        return p ? <>set priority to <Strong>{PRIORITY_META[p]?.label ?? p}</Strong></> : <>removed the priority</>;
+      }
+      case 'assigned':
+        if (ev.assignee && !ev.summary) return <>assigned <Strong>{ev.assignee.username}</Strong></>;
+        return none(n) ? <>removed the assignees</> : <>set assignees to <Strong>{n}</Strong></>;
+      case 'labeled':
+        if (ev.labels?.length) return <>added {ev.labels.map((l) => <Strong key={l.name}>{l.name} </Strong>)}</>;
+        return none(n) ? <>removed the labels</> : <>set labels to <Strong>{n}</Strong></>;
+      case 'title_changed': return n ? <>renamed the issue to <Strong>{n}</Strong></> : <>renamed the issue</>;
+      case 'body_changed': return <>edited the description</>;
+      case 'type_changed': return n ? <>changed the type{o ? <> from <Strong>{o}</Strong></> : null} to <Strong>{n}</Strong></> : <>changed the type</>;
+      case 'milestoned': return ev.milestone ? <>added this to <Strong>{ev.milestone}</Strong></> : <>changed the milestone</>;
+      case 'release_changed': return <>changed the release</>;
+      case 'pr_linked':
+        return <>linked {ev.linkUrl
+          ? <a href={ev.linkUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground hover:text-primary hover:underline">{ev.linkRef}</a>
+          : <Strong>a pull request</Strong>}</>;
+      case 'commit_linked': return <>linked commit <code className="rounded bg-muted px-1 py-0.5 text-[11.5px]">{ev.linkRef}</code></>;
+      case 'run_started': case 'run_completed':
+        return <>{ev.type === 'run_started' ? 'started a run' : 'completed a run'}{ev.runId && <> <code className="text-[11.5px]" title={`Agent run ${ev.runId}`}>{ev.runId.slice(0, 8)}</code></>}</>;
+      default: return <>{ev.summary || ev.type.replace(/_/g, ' ')}</>;
+    }
+  };
+  const renderChange = (ev: TimelineEvent, joinUp: boolean, joinDown: boolean) => {
+    const why = ev.type === 'status_changed' ? ev.statusWhy : null;
+    return (
+      <div key={ev.id} className="flex items-stretch gap-3 text-[13px] text-muted-foreground">
+        <div className="relative flex w-5 shrink-0 justify-center">
+          {joinUp && <span aria-hidden className="absolute left-1/2 top-0 h-[9px] w-px -translate-x-1/2 bg-border" />}
+          {joinDown && <span aria-hidden className="absolute bottom-0 left-1/2 top-[27px] w-px -translate-x-1/2 bg-border" />}
+          <span aria-hidden className="relative mt-[9px] grid h-[18px] w-[18px] place-items-center">{changeIcon(ev)}</span>
+        </div>
+        <p className={cn('min-w-0 flex-1 py-2 leading-5', ev.undoneAt && 'line-through')}>
+          <Strong>{nameOf(ev)}</Strong>{agentMark(ev)} {describe(ev)}
+          {why && (
+            <span title={why} className="ml-1 inline-flex translate-y-[2px] text-muted-foreground/80">
+              <ActInfo aria-label={why} className="h-3.5 w-3.5" />
+            </span>
+          )}
+          <span className="text-muted-foreground/80"> · {relativeTime(ev.createdAt)}</span>
+          {ev.undoneAt && <span className="ml-1 text-xs no-underline">(undone)</span>}
+        </p>
+      </div>
+    );
+  };
+  const renderComment = (ev: TimelineEvent) => (
+    <div key={ev.id} className="my-3 rounded-xl border border-border bg-card px-4 py-3 shadow-[0_1px_2px_rgba(16,18,29,0.05)]">
+      <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[13px]">
+        <span aria-hidden className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-accent text-[9px] font-semibold text-accent-foreground">
+          {nameOf(ev).slice(0, 2).toUpperCase()}
+        </span>
+        <span className="font-medium text-foreground">{nameOf(ev)}</span>
+        {ev.actorType === 'agent' && (
+          <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+            <ActBot aria-hidden className="h-3 w-3" />agent
+          </span>
+        )}
+        <span className="text-muted-foreground" title={new Date(ev.createdAt).toLocaleString()}>{relativeTime(ev.createdAt)}</span>
+        {ev.addressedAt && <AddressedMark by={ev.addressedById ? usernameForId(ev.addressedById) : null} />}
+      </div>
+      <div
+        className={cn('prose prose-sm max-w-none text-[13px] leading-[1.55] text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5',
+          '[&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-1.5 [&_h1]:mb-1.5 [&_h1]:mt-3 [&_h1]:text-[17px] [&_h2]:mb-1 [&_h2]:mt-3 [&_h2]:text-[15px] [&_h3]:mb-1 [&_h3]:mt-2.5 [&_h3]:text-[14px]',
+          '[&_pre]:my-2 [&_pre]:text-[12px] [&_table]:text-[12.5px] [&_img]:my-2 [&_img]:max-h-80 [&_img]:rounded-md [&_img]:border [&_.task-list-item]:list-none [&_.task-list-item_input]:mr-1.5')}
+        dangerouslySetInnerHTML={{ __html: renderMarkdown(ev.body || '', { mentions: true }) }}
+      />
+      <AttachmentList attachments={ev.attachments as any} />
+    </div>
+  );
+
   const visibleTimeline = timelineView.filter(
     (item) => activityFilter === 'all' || (activityFilter === 'comments') === (item.event.type === 'comment'),
   );
@@ -1199,7 +1428,7 @@ export default function IssuePage() {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         {/* The issue: title, description, the agent's work, then the activity and a comment box. */}
         <div className="min-w-0 flex-1 lg:overflow-y-auto">
-          <div className="mx-auto w-full max-w-[980px] space-y-6 px-6 pb-10 pt-6 lg:px-8">
+          <div ref={contentRef} className="mx-auto w-full max-w-[980px] space-y-6 px-6 pb-10 pt-6 lg:px-8">
             <div>
               {isEditingTitle ? (
                 <div className="flex items-center gap-2">
@@ -1223,26 +1452,13 @@ export default function IssuePage() {
               ) : (
                 <h1 className="text-[22px] font-bold leading-7 tracking-tight">
                   {title}
-                  <span className="ml-2 font-normal text-muted-foreground">#{issueNumber}</span>
                 </h1>
               )}
-              <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
-                {statusPill}
-                <IssueTypeBadge type={issue?.type} className="px-2 py-0.5" />
-                {flow?.phases?.track && <TrackChip label={flow.phases.track.label} parent={flow.phases.track.parent?.label} />}
-                <span>
-                  <strong className="font-semibold text-foreground">{issue.author.username}</strong>
-                  {issue.authorIsAgent && <Bot role="img" aria-label="(agent)" className="ml-0.5 inline h-3.5 w-3.5 align-[-2px] text-indigo-600 dark:text-indigo-400" />}
-                  {' '}opened this{' '}
-                  {relativeTime(issue.createdAt)}
-                </span>
-                <span aria-hidden>·</span>
-                <span>
-                  {commentCount} comment{commentCount !== 1 ? 's' : ''}
-                </span>
-                {issue.parent && (
-                  <>
-                    <span aria-hidden>·</span>
+              {/* No meta row under the title (state, type, track, author, comment count all live in the side
+                  panel and the activity). Only what isn't shown elsewhere: the parent issue and who holds it. */}
+              {(issue.parent || flow?.people.holder) && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
+                  {issue.parent && (
                     <Link
                       href={`/${owner}/${repo}/issues/${issue.parent.number}`}
                       title={issue.parent.title}
@@ -1250,17 +1466,15 @@ export default function IssuePage() {
                     >
                       Subtask of #{issue.parent.number}
                     </Link>
-                  </>
-                )}
-                {flow?.people.holder && (
-                  <>
-                    <span aria-hidden>·</span>
+                  )}
+                  {issue.parent && flow?.people.holder && <span aria-hidden>·</span>}
+                  {flow?.people.holder && (
                     <span className="inline-flex items-center gap-1">
                       <Lock aria-hidden className="h-3 w-3" /> Claimed by {flow.people.holder.username}
                     </span>
-                  </>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
               {fieldError && (
                 <div className="mt-3 flex items-start gap-2 rounded-lg border bg-red-50/50 p-3 text-sm text-red-800">
                   <AlertCircle className="mt-0.5 h-4 w-4 flex-shrink-0 text-red-500" />
@@ -1275,23 +1489,6 @@ export default function IssuePage() {
               )}
             </div>
 
-            {/* Where the issue stands and who's on the hook: the stage rail and the Next-up ledger,
-                with "Split into subtasks" beside the ledger's actions. */}
-            {flow && (
-              <FlowCard owner={owner} repo={repo} next={flow} onChanged={onFlowChanged}
-                onSplit={issueState === 'open' ? () => setSplitOpen(true) : undefined}
-                onCustomize={() => { customizeOpener.current = document.activeElement as HTMLElement | null; setCustomizeOpen(true); }} />
-            )}
-
-            {/* What changed since this viewer last looked (or the latest changes on a first visit). */}
-            <WhatsChangedBanner
-              viewPath={`/repos/${owner}/${repo}/issues/${issueNumber}/view`}
-              storageKey={`${owner}/${repo}#${issueNumber}`}
-              events={timeline}
-              staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
-              onUpdateDoc={(docId, n) => void linkDocument(docId, n)}
-            />
-
             {/* Description — the issue's own text (edit it from the pencil on hover, or "⋯ → Edit description"). */}
             <section aria-label="Description" className="group relative">
               {isEditingBody ? (
@@ -1299,6 +1496,8 @@ export default function IssuePage() {
                   <RichTextEditor
                     value={editBody}
                     onChange={setEditBody}
+                    mentions={{ owner, repo }}
+                    blocks={{ uploadImage: uploadInlineImage }}
                     minHeight="min-h-[240px]"
                     className="rounded-md border"
                   />
@@ -1323,7 +1522,7 @@ export default function IssuePage() {
                 <>
                   <div
                     className="prose prose-sm max-w-none pr-8 text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(body) }}
+                    dangerouslySetInnerHTML={{ __html: renderMarkdown(body, { mentions: true }) }}
                   />
                   <button
                     type="button"
@@ -1347,11 +1546,13 @@ export default function IssuePage() {
               {!isEditingBody && <AttachmentList attachments={bodyAttachments} />}
             </section>
 
-            {/* Definition of done — what must hold before this can close (open issues only). */}
-            {flow && issueState === 'open' && <DonePanel done={flow.done} stage={flow.stage.key} />}
-
-            {/* Feedback items — each remark with severity, what it's about and where it stands (step 5). */}
-            <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber} onChanged={onFlowChanged} closed={issueState !== 'open'} />
+            {/* Where the issue stands and who's on the hook: the stage rail and the Next-up ledger,
+                with "Split into subtasks" beside the ledger's actions. */}
+            {flow && (
+              <FlowCard owner={owner} repo={repo} next={flow} onChanged={onFlowChanged}
+                onSplit={issueState === 'open' ? () => setSplitOpen(true) : undefined}
+                onCustomize={() => { customizeOpener.current = document.activeElement as HTMLElement | null; setCustomizeOpen(true); }} />
+            )}
 
             {/* Several agents on one parent: the team comes first (agent-readiness M5). */}
             {subtaskRollup && subtaskRollup.total > 0 && (
@@ -1359,14 +1560,67 @@ export default function IssuePage() {
                 targets={flow ? handoffTargets(flow) : undefined} onChanged={onFlowChanged} />
             )}
 
-            {/* Work: who's on it, the plan, questions both ways, and the progress log — one card.
-                On a parent coordinated through subtasks it shrinks to one line until used. */}
-            <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
-              activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
-              compactWhenEmpty={!!subtaskRollup && subtaskRollup.total > 0} round={flow?.round} rounds={flow?.rounds} />
+            {/* Definition of done, Feedback, Agent work and Files — one line of buttons; each opens its section in a
+                dialog. */}
+            <IssueToolsBar
+              onClosed={() => setToolsTick((t) => t + 1)}
+              extra={<IssueReactions owner={owner} repo={repo} issueNumber={Number(issueNumber)} />}
+              // What changed since this viewer last looked — a colourful pill at the right end.
+              trailing={(
+                <WhatsChangedBanner
+                  variant="pill"
+                  viewPath={`/repos/${owner}/${repo}/issues/${issueNumber}/view`}
+                  storageKey={`${owner}/${repo}#${issueNumber}`}
+                  events={timeline.map((e) => (e.statusTo
+                    ? { ...e, summary: `${e.summary}: ${e.statusFrom ? `${statusLabel(e.statusFrom)} → ` : ''}${statusLabel(e.statusTo)}` }
+                    : e))}
+                  staleDocs={linkedDocs.filter((d) => d.linkIsStale)}
+                  onUpdateDoc={(docId, n) => void linkDocument(docId, n)}
+                />
+              )}
+              tools={[
+                ...(flow && issueState === 'open' ? [{
+                  key: 'done', label: 'Definition of done', icon: TOOL_ICONS.done,
+                  badge: flow.done.can_close ? 'Ready' : `${flow.done.items.filter((i) => i.ok).length}/${flow.done.items.length}`,
+                  tone: (flow.done.can_close ? 'good' : 'default') as 'good' | 'default',
+                  title: 'Definition of done',
+                  description: 'What must be true before this issue can close.',
+                  render: () => <DonePanel done={flow.done} stage={flow.stage.key} defaultOpen />,
+                }] : []),
+                {
+                  key: 'feedback', label: 'Feedback', icon: TOOL_ICONS.feedback,
+                  badge: toolCounts.feedbackOpen ? `${toolCounts.feedbackOpen} open` : null,
+                  tone: toolCounts.blockers ? 'warn' : 'default',
+                  title: 'Feedback',
+                  description: 'Remarks on the work — each with its type, what it is about and where it stands.',
+                  render: () => (
+                    <FeedbackCard owner={owner} repo={repo} issueNumber={issueNumber}
+                      onChanged={() => { onFlowChanged(); setToolsTick((t) => t + 1); }} closed={issueState !== 'open'} />
+                  ),
+                },
+                {
+                  key: 'work', label: 'Agent work', icon: TOOL_ICONS.work,
+                  badge: progressItems.length ? `${progressItems.length}` : null,
+                  title: 'Agent work',
+                  description: "Who's on it, the plan, questions both ways, and the progress log.",
+                  render: () => (
+                    <WorkCard key={`work-${journalTick}`} owner={owner} repo={repo} issueNumber={issueNumber}
+                      activity={agentActivity} lanes={agentLanes} progress={progressItems} stepComments={stepComments} onChanged={refreshJournal}
+                      compactWhenEmpty={false} round={flow?.round} rounds={flow?.rounds} />
+                  ),
+                },
+                {
+                  key: 'files', label: 'Files', icon: TOOL_ICONS.files,
+                  badge: toolCounts.files ? `${toolCounts.files}` : null,
+                  title: 'Files',
+                  description: 'Files on the issue with their versions, and what each pull request or hand-off was built from.',
+                  render: () => <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />,
+                },
+              ]}
+            />
 
-            {/* Issue files with versions, and what each PR / hand-off was built from. */}
-            <IssueFilesSection owner={owner} repo={repo} issueNumber={issueNumber} />
+            {/* A rule between the issue's details and its activity. */}
+            <hr aria-hidden className="border-border" />
 
             {/* Activity — comments and changes, then the comment box. */}
             <section aria-labelledby="issue-activity">
@@ -1390,168 +1644,62 @@ export default function IssuePage() {
                     </button>
                   ))}
                 </div>
+                {/* Subscribe / Unsubscribe, and who is subscribed (they hear about this issue's changes). */}
+                <IssueSubscribers owner={owner} repo={repo} issueNumber={issueNumber} me={me} refreshKey={timeline.length} />
               </div>
-              <div className="space-y-3">
+              <div>
                 {visibleTimeline.length === 0 && activityFilter !== 'all' && (
                   <p className="text-[13px] text-muted-foreground">No {activityFilter} yet.</p>
                 )}
-                {visibleTimeline.map((item) => ((event: TimelineEvent) => (
-                  event.type === 'comment' ? (
-                    <div key={event.id} className="flex gap-3">
-                      <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-accent text-[10.5px] font-semibold text-accent-foreground">
-                        {event.user.username.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div className="min-w-0 flex-1 rounded-xl border border-border px-4 py-3">
-                        <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted-foreground">
-                          <span className="font-semibold text-foreground">{event.user.username}</span>
-                          {event.actorType === 'agent' && (
-                            <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-                              <Bot aria-hidden className="h-3 w-3" />agent
-                            </span>
-                          )}
-                          <span>commented {relativeTime(event.createdAt)}</span>
-                          {event.addressedAt && <AddressedMark by={event.addressedById ? usernameForId(event.addressedById) : null} />}
-                        </div>
-                        <div
-                          className="prose prose-sm max-w-none text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5"
-                          dangerouslySetInnerHTML={{ __html: renderMarkdown(event.body || '') }}
-                        />
-                        <AttachmentList attachments={event.attachments as any} />
-                      </div>
-                    </div>
-                  ) : (
-                    <div key={event.id} className="flex items-center gap-3 text-[13px] text-muted-foreground">
-                      <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-muted">
-                                              {event.type === 'assigned' && <UserPlus className="h-3.5 w-3.5" />}
-                                              {event.type === 'unassigned' && <User className="h-3.5 w-3.5" />}
-                                              {event.type === 'labeled' && <Tag className="h-3.5 w-3.5" />}
-                                              {event.type === 'unlabeled' && <Tag className="h-3.5 w-3.5" />}
-                                              {event.type === 'closed' && <XCircle className="h-3.5 w-3.5 text-purple-600" />}
-                                              {event.type === 'reopened' && <RotateCcw className="h-3.5 w-3.5 text-green-600" />}
-                                              {event.type === 'milestoned' && <Calendar className="h-3.5 w-3.5" />}
-                                              {event.type === 'priority_changed' && <Flag className="h-3.5 w-3.5" />}
-                                              {event.type === 'pr_linked' && <GitPullRequest className="h-3.5 w-3.5 text-blue-600" />}
-                                              {event.type === 'commit_linked' && <GitCommit className="h-3.5 w-3.5 text-amber-600" />}
-                                              {(event.type === 'run_started' || event.type === 'run_completed') && <Bot className="h-3.5 w-3.5 text-indigo-600" />}
-                                            </div>
-                                            <div className="flex-1 flex items-center gap-1 flex-wrap">
-                                              <strong className="text-foreground">{event.user.username}</strong>
-                                              {(event.actorType === 'agent' || event.actorType === 'api_key') && (
-                                                <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10px] text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300"
-                                                  title={event.actorType === 'api_key' ? 'Made with an API key' : 'Made by an agent'}>
-                                                  <Bot className="h-3 w-3" />{event.actorType === 'api_key' ? 'API key' : 'agent'}
-                                                </span>
-                                              )}
-                                              {event.summary && <span className={event.undoneAt ? 'line-through' : undefined}>{event.summary}</span>}
-                                              {event.undoneAt && <span className="text-xs">(undone)</span>}
-                                              {!event.summary && event.type === 'assigned' && event.assignee && (
-                                                <>
-                                                  <span>assigned</span>
-                                                  <strong className="text-foreground">{event.assignee.username}</strong>
-                                                </>
-                                              )}
-                                              {event.type === 'labeled' && event.labels && (
-                                                <>
-                                                  <span>added</span>
-                                                  {event.labels.map((l) => (
-                                                    <Badge
-                                                      key={l.name}
-                                                      variant="outline"
-                                                      className="text-[11px] px-1.5 py-0"
-                                                      style={{
-                                                        backgroundColor: `${l.color}18`,
-                                                        borderColor: l.color,
-                                                        color: l.color,
-                                                      }}
-                                                    >
-                                                      {l.name}
-                                                    </Badge>
-                                                  ))}
-                                                  <span>label</span>
-                                                </>
-                                              )}
-                                              {event.type === 'milestoned' && (
-                                                <>
-                                                  <span>added this to the</span>
-                                                  <strong className="text-foreground">{event.milestone}</strong>
-                                                  <span>milestone</span>
-                                                </>
-                                              )}
-                                              {event.type === 'priority_changed' && (
-                                                <>
-                                                  <span>changed priority from</span>
-                                                  <PriorityBadge priority={event.oldPriority} />
-                                                  <span>to</span>
-                                                  <PriorityBadge priority={event.newPriority} />
-                                                </>
-                                              )}
-                                              {!event.summary && event.type === 'closed' && <span>closed this issue</span>}
-                                              {!event.summary && event.type === 'reopened' && <span>reopened this issue</span>}
-                                              {event.type === 'pr_linked' && event.linkUrl && (
-                                                <a
-                                                  href={event.linkUrl}
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
-                                                  className="text-primary hover:underline inline-flex items-center gap-1"
-                                                >
-                                                  {event.linkRef}
-                                                  <ExternalLink className="h-3 w-3" />
-                                                </a>
-                                              )}
-                                              {event.type === 'commit_linked' && event.linkRef && (
-                                                <code className="bg-muted px-1 py-0.5 rounded text-[11px]">{event.linkRef}</code>
-                                              )}
-                                              {(event.type === 'run_started' || event.type === 'run_completed') && event.runId && (
-                                                <code className="text-[11px]" title={`Agent run ${event.runId}`}>{event.runId.slice(0, 8)}</code>
-                                              )}
-                                            </div>
-                                            <span className="shrink-0 text-xs">{relativeTime(event.createdAt)}</span>
-                    </div>
-                  )
-                ))(item.event))}
+                {visibleTimeline.map((item, idx) => {
+                  const ev = item.event;
+                  if (ev.type === 'comment') return renderComment(ev);
+                  const isChange = (i: number) => i >= 0 && i < visibleTimeline.length && visibleTimeline[i].event.type !== 'comment';
+                  return renderChange(ev, isChange(idx - 1), isChange(idx + 1));
+                })}
               </div>
 
-              <div className="mt-4 flex gap-3">
-                <span aria-hidden className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary text-[10.5px] font-semibold text-primary-foreground dark:bg-accent dark:text-accent-foreground dark:ring-1 dark:ring-inset dark:ring-primary">
-                  {(me || 'Y').slice(0, 2).toUpperCase()}
-                </span>
-                {composerOpen ? (
-                  <div className="min-w-0 flex-1 space-y-3 rounded-xl border border-border p-3">
-                    <RichTextEditor
-                      value={commentText}
-                      onChange={setCommentText}
-                      minHeight="min-h-[120px]"
-                      className="rounded-md border"
-                    />
-                    <p className="text-xs text-muted-foreground">
-                      Rich text — headings, lists, bold, code. Type @username to mention someone.
-                    </p>
-                    <AttachmentUploader
-                      owner={owner}
-                      repo={repo}
-                      issueNumber={Number(issueNumber)}
-                      value={commentAttachments}
-                      onChange={setCommentAttachments}
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      <Button variant="ghost" size="sm" onClick={() => setComposerOpen(false)}>
-                        Cancel
-                      </Button>
-                      <Button size="sm" disabled={!commentText.trim()} onClick={addComment}>
-                        <MessageSquare className="mr-1.5 h-4 w-4" />
-                        Comment
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setComposerOpen(true)}
-                    className="flex h-10 min-w-0 flex-1 items-center rounded-xl border border-border bg-muted/40 px-3.5 text-left text-[13px] text-muted-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {commentText.trim() ? 'Continue your comment…' : 'Leave a comment…'}
-                  </button>
-                )}
+              {/* Comment box, Linear-style: type (markdown shortcuts and @ to mention), attach files or something from
+                  Atlas with the icons, send with the arrow or ⌘↵. */}
+              <div className="mt-4">
+                <AttachmentUploader
+                  variant="compact"
+                  owner={owner}
+                  repo={repo}
+                  issueNumber={Number(issueNumber)}
+                  value={commentAttachments}
+                  onChange={setCommentAttachments}
+                  openPickerRef={commentPickerRef}
+                  trailing={
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label="Comment"
+                          disabled={!commentText.trim()}
+                          onClick={addComment}
+                          className="ml-1 grid h-8 w-8 place-items-center rounded-full bg-primary text-primary-foreground outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:bg-muted disabled:text-muted-foreground"
+                        >
+                          <ArrowUp aria-hidden className="h-4 w-4" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">Comment · ↵ (⇧↵ for a new line)</TooltipContent>
+                    </Tooltip>
+                  }
+                >
+                  <RichTextEditor
+                    value={commentText}
+                    onChange={setCommentText}
+                    mentions={{ owner, repo }}
+                    toolbar={false}
+                    blocks={{ onAttachFiles: () => commentPickerRef.current?.(), uploadImage: uploadInlineImage }}
+                    placeholder="Leave a comment…"
+                    contentClassName="px-3.5 pt-3 pb-1 text-[13px]"
+                    minHeight="min-h-[48px]"
+                    onSubmit={addComment}
+                    submitOnEnter
+                  />
+                </AttachmentUploader>
               </div>
             </section>
           </div>
@@ -1595,23 +1743,35 @@ export default function IssuePage() {
                   <DropdownMenu>
                     <DropdownMenuTrigger className={propValue}>
                       {srName('Status')}
-                      {statusPill}
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                        <StatusGlyph statusKey={currentStatus?.key ?? (issueState === 'closed' ? 'closed' : 'open')} color={currentStatus?.color} predefined={currentStatus?.predefined ?? true} />
+                        <span className="truncate">{currentStatus?.label ?? (issueState === 'closed' ? 'Closed' : 'To do')}</span>
+                        {currentStatus?.hidden && <span className="text-[11.5px] font-normal text-muted-foreground">(hidden)</span>}
+                      </span>
                       <ChevronDown aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
-                      <DropdownMenuItem className="cursor-pointer" disabled={issueState === 'open' || checkingGates} onClick={toggleIssueState}>
-                        <AlertCircle className="mr-2 h-4 w-4 text-green-600" /> Open
-                      </DropdownMenuItem>
-                      <DropdownMenuItem className="cursor-pointer" disabled={issueState === 'closed' || checkingGates} onClick={toggleIssueState}>
-                        <CheckCircle className="mr-2 h-4 w-4 text-purple-600" /> Closed
-                      </DropdownMenuItem>
+                    <DropdownMenuContent align="start" className="min-w-[200px]">
+                      {repoStatuses.statuses.filter((s) => !s.hidden || s.key === currentStatusKey).map((s) => (
+                        <DropdownMenuItem
+                          key={s.key}
+                          className="cursor-pointer"
+                          role="menuitemradio"
+                          aria-checked={s.key === currentStatusKey}
+                          disabled={checkingGates || (s.hidden && s.key === currentStatusKey)}
+                          onClick={() => handleSetStatus(s.key)}
+                        >
+                          <StatusGlyph statusKey={s.key} color={s.color} predefined={s.predefined} className="mr-2 h-4 w-4" />
+                          <span className="flex-1">{s.label}</span>
+                          {s.key === currentStatusKey && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 ))}
-                {propRow('Assignees', (
+                {propRow('Assignee', (
                   <DropdownMenu>
                     <DropdownMenuTrigger className={propValue}>
-                      {srName('Assignees')}
+                      {srName('Assignee')}
                       {assignees.length > 0 ? assignees.map((a) => (
                         <span key={a.username} className="inline-flex items-center gap-1.5">
                           <span
@@ -1635,7 +1795,7 @@ export default function IssuePage() {
                                               No assignable users
                                             </DropdownMenuItem>
                                           )}
-                                          {availableAssignees.map((a) => (
+                                          {availableAssignees.filter((a) => a.userType !== 'agent').map((a) => (
                                             <DropdownMenuItem
                                               key={a.username}
                                               className="cursor-pointer"
@@ -1654,6 +1814,9 @@ export default function IssuePage() {
                                               </div>
                                             </DropdownMenuItem>
                                           ))}
+                                          <div className="mt-1 max-w-[220px] border-t border-border px-2 pb-1 pt-2 text-[11.5px] leading-snug text-muted-foreground">
+                                            One person per issue. Add anyone else as a subscriber.
+                                          </div>
                                         </DropdownMenuContent>
                   </DropdownMenu>
                 ))}

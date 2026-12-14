@@ -117,6 +117,9 @@ class IssueUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     body: Optional[str] = None
     state: Optional[IssueState] = None
+    # A status key of the repository (GET /repos/{owner}/{repo}/statuses). "closed" closes the issue; any other
+    # status on a closed issue reopens it. People can't pick a hidden status.
+    status: Optional[str] = Field(None, min_length=1, max_length=20)
     priority: Optional[IssuePriority] = None
     type: Optional[str] = None   # task | bug | feature | epic | chore | ticket
     label_ids: Optional[List[uuid.UUID]] = None
@@ -153,6 +156,7 @@ class AssigneeResponse(BaseModel):
     username: str
     email: str
     avatar_url: Optional[str] = None
+    user_type: Optional[str] = None   # "agent" for an agent routed to the issue
 
     class Config:
         from_attributes = True
@@ -179,7 +183,12 @@ class IssueResponse(IssueBase):
     number: int
     type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: IssueState
-    status: Optional[str] = None  # board status: open|in_progress|dev_done|closed|blocked
+    status: Optional[str] = None  # board status: a status key of the repository (GET .../statuses)
+    # Who last set the status: "person" | "agent" | "auto" (None: not recorded), by whom, when and why.
+    status_source: Optional[str] = None
+    status_set_by: Optional[str] = None
+    status_set_at: Optional[datetime] = None
+    status_note: Optional[str] = None
     author_id: uuid.UUID
     author: Optional[AuthorRef] = None
     milestone_id: Optional[uuid.UUID] = None

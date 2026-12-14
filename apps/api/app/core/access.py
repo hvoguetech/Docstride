@@ -325,3 +325,13 @@ def listable_repo_ids_for_user(db: Session, user) -> set:
     for creator in _ceiling_chain(db, user):
         ids &= _listable_repo_ids_for_user_one(db, creator)
     return ids
+
+
+def can_place_projects(db: Session, ws: Workspace, current_user) -> bool:
+    """Whether the user may put projects in this workspace (``ensure_workspace_full_access`` without raising):
+    the New project dialog and "Move to workspace" offer only these workspaces."""
+    try:
+        ensure_workspace_full_access(db, ws.id, current_user)
+        return True
+    except HTTPException:
+        return False

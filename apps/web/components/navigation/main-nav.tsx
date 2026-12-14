@@ -241,7 +241,7 @@ export function getWorkspaceNavigation(slug: string): NavItem[] {
     // "Overview" tab intentionally omitted — it duplicated the workspace landing (clicking the
     // workspace already opens the overview), so the tab was redundant.
     {
-      title: 'Team',
+      title: 'Members & teams',
       href: `/workspaces/${slug}/team`,
       icon: Users,
     },
@@ -322,7 +322,7 @@ export function getWorkspaceRailItems(slug: string): NavItem[] {
     { title: 'Agents', href: `/workspaces/${slug}/agents`, icon: Bot },
     { title: 'Skills', href: `/workspaces/${slug}/skills`, icon: Sparkles },
     // Pipelines (in-app orchestration) deprecated in favor of external crews (Commands + scoped keys).
-    { title: 'Team', href: `/workspaces/${slug}/team`, icon: Users },
+    { title: 'Members & teams', href: `/workspaces/${slug}/team`, icon: Users },
     { title: 'Roles', href: `/workspaces/${slug}/roles`, icon: ShieldCheck },
     { title: 'Document Types', href: `/workspaces/${slug}/document-templates`, icon: FileText },
     { title: 'Settings', href: `/workspaces/${slug}/settings`, icon: Settings },

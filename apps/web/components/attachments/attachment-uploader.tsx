@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { API_URL, getToken } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { cn } from '@/lib/utils';
 import { Paperclip, X, Loader2, FileText, Link2, Library } from 'lucide-react';
 import { AttachFromAtlasDialog } from './attach-from-atlas-dialog';
 
@@ -34,6 +36,10 @@ export function attachmentLabel(a: UploadedAttachment): string {
  * ``filesOnly`` hides "From Atlas" (documents and links) — for a place that takes plain files, like a feedback
  * note; ``maxFiles`` caps how many can be attached; ``onUploadingChange`` lets the form hold its submit button
  * while an upload is still on its way.
+ *
+ * ``variant="compact"`` is the Linear-style comment box: ``children`` (the editor) fills a card, and its bottom
+ * row holds the attached files, two icon buttons (Attach files, From Atlas — each explains itself on hover) and
+ * ``trailing`` (the send button). The whole card takes dropped files.
  */
 export function AttachmentUploader({
   owner,
@@ -44,6 +50,11 @@ export function AttachmentUploader({
   maxFiles,
   filesOnly,
   onUploadingChange,
+  variant = 'default',
+  children,
+  trailing,
+  className,
+  openPickerRef,
 }: {
   owner: string;
   repo: string;
@@ -56,12 +67,22 @@ export function AttachmentUploader({
   /** Plain files only: no "From Atlas" (documents, links, files already in Atlas). */
   filesOnly?: boolean;
   onUploadingChange?: (uploading: boolean) => void;
+  /** "compact": a card around ``children`` with icon buttons in its bottom row (the comment box). */
+  variant?: 'default' | 'compact';
+  children?: React.ReactNode;
+  /** Compact only: shown after the icons, at the right end of the bottom row (e.g. the send button). */
+  trailing?: React.ReactNode;
+  className?: string;
+  /** Set to a function that opens the file picker — for "Attach files…" in the editor's "/" menu. */
+  openPickerRef?: React.MutableRefObject<(() => void) | null>;
 }) {
+  const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const full = maxFiles != null && value.length >= maxFiles;
+  if (openPickerRef) openPickerRef.current = () => inputRef.current?.click();
   useEffect(() => { onUploadingChange?.(uploading); }, [uploading, onUploadingChange]);
 
   async function uploadFiles(files: FileList | File[]) {
@@ -100,6 +121,96 @@ export function AttachmentUploader({
       setUploading(false);
       if (inputRef.current) inputRef.current.value = '';
     }
+  }
+
+  const chips = value.length > 0 && (
+    <div className="flex flex-wrap gap-1.5">
+      {value.map((a) => (
+        <span
+          key={a.id}
+          className="inline-flex items-center gap-1 rounded border bg-muted px-2 py-0.5 text-xs"
+        >
+          {a.kind === 'document' ? <FileText className="h-3 w-3" /> : a.kind === 'link' ? <Link2 className="h-3 w-3" /> : <Paperclip className="h-3 w-3" />}
+          <span className="max-w-[16rem] truncate">{attachmentLabel(a)}</span>
+          <button
+            type="button"
+            aria-label={`Remove ${attachmentLabel(a)}`}
+            onClick={() => onChange(value.filter((x) => x.id !== a.id))}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
+  const picker = !filesOnly && (
+    <AttachFromAtlasDialog
+      owner={owner}
+      repo={repo}
+      issueNumber={issueNumber}
+      open={pickerOpen}
+      onOpenChange={setPickerOpen}
+      onAttach={(att) => onChange([...value, att])}
+    />
+  );
+
+  if (variant === 'compact') {
+    const iconBtn = 'grid h-8 w-8 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40';
+    return (
+      <div
+        onDragOver={(e) => { e.preventDefault(); if (!full) setDragging(true); }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files?.length) uploadFiles(e.dataTransfer.files);
+        }}
+        className={cn(
+          'rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(16,18,29,0.05)] transition-colors focus-within:border-foreground/20',
+          dragging && 'border-primary bg-primary/[0.04]',
+          className,
+        )}
+      >
+        <input ref={inputRef} type="file" multiple hidden onChange={(e) => e.target.files && uploadFiles(e.target.files)} />
+        {children}
+        <div className="flex items-end gap-2 px-2.5 pb-2.5">
+          <div className="min-w-0 flex-1 space-y-1 pl-1">
+            {chips}
+            {error && <p className="text-xs text-red-600">{error}</p>}
+          </div>
+          <TooltipProvider delayDuration={200}>
+            <div className="flex shrink-0 items-center gap-0.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button type="button" aria-label="Attach files" disabled={uploading || full}
+                    onClick={() => inputRef.current?.click()} className={iconBtn}>
+                    {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="max-w-[220px] text-center">
+                  {full ? `${maxFiles} of ${maxFiles} files attached` : 'Attach files from your computer — or drag & drop them here'}
+                </TooltipContent>
+              </Tooltip>
+              {!filesOnly && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label="Attach from Atlas" onClick={() => setPickerOpen(true)} className={iconBtn}>
+                      <Library className="h-4 w-4" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" className="max-w-[240px] text-center">
+                    From Atlas — attach a document, a link, or a file already in this project
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              {trailing}
+            </div>
+          </TooltipProvider>
+        </div>
+        {picker}
+      </div>
+    );
   }
 
   return (
@@ -144,37 +255,8 @@ export function AttachmentUploader({
         </span>
       </div>
       {error && <p className="text-xs text-red-600">{error}</p>}
-      {value.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {value.map((a) => (
-            <span
-              key={a.id}
-              className="inline-flex items-center gap-1 rounded border bg-muted px-2 py-0.5 text-xs"
-            >
-              {a.kind === 'document' ? <FileText className="h-3 w-3" /> : a.kind === 'link' ? <Link2 className="h-3 w-3" /> : null}
-              <span className="max-w-[16rem] truncate">{attachmentLabel(a)}</span>
-              <button
-                type="button"
-                aria-label={`Remove ${attachmentLabel(a)}`}
-                onClick={() => onChange(value.filter((x) => x.id !== a.id))}
-                className="text-muted-foreground hover:text-foreground"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
-      {!filesOnly && (
-        <AttachFromAtlasDialog
-          owner={owner}
-          repo={repo}
-          issueNumber={issueNumber}
-          open={pickerOpen}
-          onOpenChange={setPickerOpen}
-          onAttach={(att) => onChange([...value, att])}
-        />
-      )}
+      {chips}
+      {picker}
     </div>
   );
 }

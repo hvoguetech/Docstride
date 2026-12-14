@@ -70,6 +70,12 @@ def _set_labels(db, i: Issue, v):
     i.labels = labels
 
 
+def _set_status(db, i: Issue, v):
+    # An undo is a person putting the status back: it shows as theirs (services/issue_status.py).
+    from .issue_status import PERSON, set_status
+    set_status(db, i, v or "open", source=PERSON, record=False, force=True)
+
+
 def _set_milestone(db, i: Issue, v):
     i.milestone_id = v or None
 
@@ -79,7 +85,7 @@ UNDOABLE = {
     "body_changed": (lambda i: i.body, lambda db, i, v: setattr(i, "body", v)),
     "type_changed": (lambda i: i.type, lambda db, i, v: setattr(i, "type", v)),
     "priority_changed": (_get_priority, _set_priority),
-    "status_changed": (lambda i: i.status, lambda db, i, v: setattr(i, "status", v)),
+    "status_changed": (lambda i: i.status, lambda db, i, v: _set_status(db, i, v)),
     "milestoned": (lambda i: str(i.milestone_id) if i.milestone_id else None, _set_milestone),
     "assigned": (lambda i: _names(a.username for a in i.assignees), _set_assignees),
     "labeled": (lambda i: _names(l.name for l in i.labels), _set_labels),

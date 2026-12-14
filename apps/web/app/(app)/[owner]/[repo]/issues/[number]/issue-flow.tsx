@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Bot, KeyRound, Loader2, Lock, Split } from 'lucide-react';
+import { Bot, ChevronDown, KeyRound, Loader2, Lock, Split } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -52,11 +52,37 @@ export function FlowCard({ owner, repo, next, onChanged, onSplit, onCustomize }:
   /** Opens Customize phases; omitted for agents. */
   onCustomize?: () => void;
 }) {
+  // Closed by default: just the header line (track, phases, where it stands). The chevron opens the phase rail
+  // and Next up.
+  const [open, setOpen] = useState(false);
+  const toggle = (
+    <button
+      type="button"
+      onClick={() => setOpen((o) => !o)}
+      aria-expanded={open}
+      aria-controls="issue-flow-body"
+      aria-label={open ? 'Hide phases and next up' : 'Show phases and next up'}
+      title={open ? 'Hide' : 'Show phases and next up'}
+      className="grid h-7 w-7 place-items-center rounded-md border border-border text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <ChevronDown aria-hidden className={cn('h-4 w-4 transition-transform', open && 'rotate-180')} />
+    </button>
+  );
   return (
     <section aria-label="Where this issue stands" className="overflow-hidden rounded-xl border bg-card">
       {next.phases || next.round ? (
+        <RoundHeader next={next} onCustomize={onCustomize} trailing={toggle} collapsed={!open} />
+      ) : (
+        <div className={cn('flex items-center gap-2 px-4 py-2 text-[13px]', open && 'border-b')}>
+          <span className="font-medium">Progress</span>
+          <span className="text-muted-foreground">· {next.stage?.label ?? next.state}</span>
+          <div className="ml-auto">{toggle}</div>
+        </div>
+      )}
+      {open && (
+      <div id="issue-flow-body">
+      {next.phases || next.round ? (
         <>
-          <RoundHeader next={next} onCustomize={onCustomize} />
           <div className="px-5 pb-3 pt-4">
             <RoundRail steps={next.round ? next.round.steps : phasesAsSteps(next)}
               label={next.round ? `Round ${next.round.number} phases` : 'Phases'} />
@@ -82,6 +108,8 @@ export function FlowCard({ owner, repo, next, onChanged, onSplit, onCustomize }:
           )}
         />
       </div>
+      </div>
+      )}
     </section>
   );
 }

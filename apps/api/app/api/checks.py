@@ -70,7 +70,8 @@ async def continue_round(owner: str, repo: str, number: int, db: Session = Depen
     issue = await lock_issue(db, issue)   # one change at a time on this issue
     old = issue.status
     rounds.continue_round(db, issue, repository, current_user)
-    issue.status = "in_progress"
+    from ..services.issue_status import set_status
+    set_status(db, issue, "in_progress", actor=current_user, note="Next round started after a check-in")
     db.commit()
     await rounds.flush_events(db, repository, current_user)
     if old != issue.status:

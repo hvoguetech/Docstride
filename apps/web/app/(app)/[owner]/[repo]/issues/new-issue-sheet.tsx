@@ -295,7 +295,7 @@ export function NewIssueSheet({
               </div>
 
               <div className="mt-3 overflow-hidden rounded-xl border border-border">
-                <RichTextEditor value={body} onChange={setBody} minHeight="min-h-[150px]" />
+                <RichTextEditor value={body} onChange={setBody} mentions={{ owner, repo }} blocks={{}} minHeight="min-h-[150px]" />
                 <div className="border-t border-border px-3 py-2">
                   <AttachmentUploader owner={owner} repo={repo} value={attachments} onChange={setAttachments} />
                 </div>
@@ -326,10 +326,10 @@ export function NewIssueSheet({
                     </DropdownMenu>
                   </PropRow>
 
-                  <PropRow label="Assignees">
+                  <PropRow label="Assignee">
                     <DropdownMenu onOpenChange={trackMenu}>
                       <DropdownMenuTrigger className={propValue}>
-                        <SrName>Assignees</SrName>
+                        <SrName>Assignee</SrName>
                         {selectedAssignees.length ? selectedAssignees.map((a) => (
                           <span key={a.id} className="inline-flex items-center gap-1.5">
                             <span
@@ -352,7 +352,7 @@ export function NewIssueSheet({
                           <DropdownMenuItem disabled>No people to assign yet</DropdownMenuItem>
                         )}
                         {availableAssignees.map((a) => (
-                          <DropdownMenuItem key={a.id} className="cursor-pointer gap-2" onSelect={(e) => { keepOpen(e); toggle(assignees, setAssignees, a.id); }}>
+                          <DropdownMenuItem key={a.id} className="cursor-pointer gap-2" onSelect={() => setAssignees(assignees.includes(a.id) ? [] : [a.id])}>
                             <span aria-hidden className="grid h-5 w-5 place-items-center rounded-full bg-accent text-[8.5px] font-semibold text-accent-foreground">
                               {a.username.slice(0, 2).toUpperCase()}
                             </span>
@@ -361,6 +361,9 @@ export function NewIssueSheet({
                             <Tick on={assignees.includes(a.id)} />
                           </DropdownMenuItem>
                         ))}
+                        <div className="mt-1 border-t border-border px-2 pb-1 pt-2 text-[11.5px] leading-snug text-muted-foreground">
+                          One person per issue. Add anyone else as a subscriber.
+                        </div>
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </PropRow>

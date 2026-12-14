@@ -6,6 +6,7 @@ module.exports = {
     './components/**/*.{ts,tsx}',
     './app/**/*.{ts,tsx}',
     './src/**/*.{ts,tsx}',
+    './lib/**/*.{ts,tsx}',   // class maps kept with their helpers (e.g. lib/repo-statuses.ts)
   ],
   theme: {
     container: {

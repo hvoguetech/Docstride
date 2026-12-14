@@ -12,6 +12,7 @@
 
 import { ArrowRight, Bot, Check, CheckCircle2, Repeat, Route, SlidersHorizontal, Undo2, User, X, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import type { Phase } from '@/lib/phases';
 import { ago, type NextView, type RoundStep, type RoundSummary, type RoundView, type RoundWho } from './types';
 
@@ -120,11 +121,17 @@ function roundLine(round: RoundView) {
   return <>· started{by ? ` by ${by}` : ''}{round.opened_at ? ` ${ago(round.opened_at)}` : ''}{round.goal && <>: <q className="text-foreground">{round.goal}</q></>}</>;
 }
 
-export function RoundHeader({ next, onCustomize }: { next: NextView; onCustomize?: () => void }) {
+export function RoundHeader({ next, onCustomize, trailing, collapsed }: {
+  next: NextView; onCustomize?: () => void;
+  /** After Customize phases, at the right end (the open / close toggle). */
+  trailing?: React.ReactNode;
+  /** Nothing below the header: drop its bottom border. */
+  collapsed?: boolean;
+}) {
   const round = next.round;
   const phases = next.phases;
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-4 py-2 text-[13px]">
+    <div className={cn('flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2 text-[13px]', !collapsed && 'border-b')}>
       {phases?.track && <TrackChip label={phases.track.label} parent={phases.track.parent?.label} />}
       {round ? (
         <>
@@ -148,11 +155,19 @@ export function RoundHeader({ next, onCustomize }: { next: NextView; onCustomize
         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/50 dark:text-amber-300">customized</span>
       )}
       {onCustomize && (
-        <button type="button" onClick={onCustomize}
-          className="ml-auto inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-foreground/75 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-          <SlidersHorizontal aria-hidden className="h-3.5 w-3.5" /> Customize phases
-        </button>
+        <TooltipProvider delayDuration={150}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button type="button" onClick={onCustomize} aria-label="Customize phases"
+                className="ml-auto grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                <SlidersHorizontal aria-hidden className="h-4 w-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Customize phases</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       )}
+      {trailing && <div className={cn('shrink-0', !onCustomize && 'ml-auto')}>{trailing}</div>}
     </div>
   );
 }

@@ -253,7 +253,9 @@ class AutomationEngine:
         if not user:
             return {"status": "failure", "reason": f"User '{username}' not found"}
         if user not in issue.assignees:
-            issue.assignees.append(user)
+            # One person per issue: the rule's person replaces any other (who stays subscribed).
+            from .issue_assignee import assign_person
+            assign_person(db, issue, user)
             db.flush()
         return {"status": "success", "issue_id": str(issue.id), "username": user.username}
 

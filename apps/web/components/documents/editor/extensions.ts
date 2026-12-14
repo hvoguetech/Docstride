@@ -448,6 +448,61 @@ export const Callout = Node.create({
   },
 });
 
+// ── Collapsible section ──────────────────────────────────────────────────────
+// A section that opens and closes on the read surface. Its first line is the title. Round-trips to markdown
+// the same way callouts do, so it stays plain text an agent can read:
+//     > [!DETAILS]
+//     > Section title
+//     >
+//     > body…
+// The read surface (lib/render-markdown) turns that into <details><summary>Section title</summary>…</details>.
+// In the editor it is always open, with the title line styled as the summary. Must be listed BEFORE Callout,
+// so Callout's blockquote rewrite never sees a [!DETAILS] block.
+export const Details = Node.create({
+  name: 'details',
+  group: 'block',
+  content: 'block+',
+  defining: true,
+
+  parseHTML() {
+    return [{ tag: 'div[data-details]' }];
+  },
+
+  renderHTML({ HTMLAttributes }: { HTMLAttributes: Attrs }) {
+    return ['div', mergeAttributes({ class: 'doc-details', 'data-details': '' }, HTMLAttributes), 0];
+  },
+
+  addStorage() {
+    return {
+      markdown: {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        serialize(state: any, node: any) {
+          state.wrapBlock('> ', null, node, () => {
+            state.write('[!DETAILS]');
+            state.ensureNewLine();
+            state.renderContent(node);
+          });
+        },
+        parse: {
+          updateDOM(element: HTMLElement) {
+            element.querySelectorAll('blockquote').forEach((bq) => {
+              const firstP = bq.querySelector('p');
+              const raw = firstP?.textContent ?? '';
+              if (!firstP || !/^\s*\[!details\]/i.test(raw)) return;
+              firstP.innerHTML = firstP.innerHTML.replace(/^\s*\[!details\]\s*(<br\s*\/?>)?\s*/i, '');
+              if (!firstP.textContent?.trim()) firstP.remove();
+              const div = element.ownerDocument.createElement('div');
+              div.setAttribute('data-details', '');
+              while (bq.firstChild) div.appendChild(bq.firstChild);
+              bq.replaceWith(div);
+            });
+          },
+        },
+      },
+    };
+  },
+});
+
 // ── InlineSlot ───────────────────────────────────────────────────────────────
 // A place INSIDE the document flow where React can render a comment box or a comment thread, the way
 // GitHub opens a review comment between two lines of a diff: the text below moves down to make room

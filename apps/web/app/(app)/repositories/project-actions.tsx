@@ -1,8 +1,12 @@
 'use client';
 
 /**
- * Rename / Delete for a project (repository) — the ⋯ menu on a Projects list row. Owner only: the
- * API refuses anyone else (403), and the list shows the menu only on your own projects.
+ * Rename / Move to workspace / Delete for a project (repository) — the ⋯ menu on a Projects list row. Owner
+ * only: the API refuses anyone else (403), and the list shows the menu only on your own projects.
+ *
+ * Move to workspace is offered for a personal project (no workspace): only its owner can open a personal
+ * project, so teammates can't see it and its assignee / subscriber lists hold just the owner. Moving it puts
+ * it in a workspace you can add projects to, where everyone in the workspace can open it.
  *
  * Rename changes the project's address (alice/old → alice/new), so old links stop working; the
  * dialog says so. Delete is permanent and takes everything in the project with it, so it asks you to
@@ -12,7 +16,7 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { MoreHorizontal, Pencil, Trash2, Loader2 } from 'lucide-react';
+import { Building2, MoreHorizontal, Pencil, Trash2, Loader2 } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -39,7 +43,11 @@ export interface ProjectRef {
   name: string;
   description: string | null;
   owner: string;
+  /** null = a personal project (only its owner can open it). */
+  workspaceId?: string | null;
 }
+
+type PlaceableWorkspace = { id: string; name: string; owner_id: string; can_add_projects?: boolean };
 
 const NAME_RE = /^[a-zA-Z0-9_-]+$/;
 
@@ -66,6 +74,10 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
   const [confirmText, setConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [workspaces, setWorkspaces] = useState<PlaceableWorkspace[] | null>(null);
+  const [target, setTarget] = useState<string>('');
+  const personal = project.workspaceId === null;
 
   const key = `${project.owner}/${project.name}`;
   const trimmed = name.trim();
@@ -93,6 +105,38 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
     setConfirmText('');
     setError(null);
     setDeleteOpen(true);
+  };
+
+  const openMove = () => {
+    setError(null);
+    setMoveOpen(true);
+    setWorkspaces(null);
+    apiFetch<{ workspaces: PlaceableWorkspace[] }>('/workspaces')
+      .then((r) => {
+        const list = (r?.workspaces ?? []).filter((w) => w.can_add_projects);
+        setWorkspaces(list);
+        setTarget(list[0]?.id ?? '');
+      })
+      .catch(() => setWorkspaces([]));
+  };
+
+  const move = async () => {
+    if (!target) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiFetch(`/repos/${project.owner}/${project.name}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workspace_id: target }),
+      });
+      await refreshLists();
+      setMoveOpen(false);
+      toast.success(`${project.name} is now in ${workspaces?.find((w) => w.id === target)?.name ?? 'the workspace'}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not move the project');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const rename = async () => {
@@ -142,11 +186,17 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
         >
           <MoreHorizontal aria-hidden className="h-4 w-4" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-44">
+        <DropdownMenuContent align="end" className="w-48">
           <DropdownMenuItem className="cursor-pointer" onClick={openRename}>
             <Pencil className="mr-2 h-4 w-4" />
             Rename
           </DropdownMenuItem>
+          {personal && (
+            <DropdownMenuItem className="cursor-pointer" onClick={openMove}>
+              <Building2 className="mr-2 h-4 w-4" />
+              Move to workspace
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem className="cursor-pointer text-destructive focus:text-destructive" onClick={openDelete}>
             <Trash2 className="mr-2 h-4 w-4" />
@@ -190,6 +240,51 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
               <Button type="submit" disabled={busy || !!nameError || unchanged}>
                 {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Save
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Move to workspace */}
+      <Dialog open={moveOpen} onOpenChange={(o) => { if (!busy) setMoveOpen(o); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Move {project.name} to a workspace</DialogTitle>
+            <DialogDescription>
+              It&apos;s a personal project, so only you can open it. In a workspace, everyone in the workspace can
+              open it, assign its issues and subscribe to them. Its address ({key}) stays the same.
+            </DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); move(); }}>
+            {workspaces === null ? (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" /> Loading your workspaces…
+              </p>
+            ) : workspaces.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                You don&apos;t have a workspace you can add projects to. The workspace&apos;s owner or an admin can move
+                it, or give you the Admin role.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                <Label htmlFor="project-workspace">Workspace</Label>
+                <select
+                  id="project-workspace"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </div>
+            )}
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setMoveOpen(false)} disabled={busy}>Cancel</Button>
+              <Button type="submit" disabled={busy || !target}>
+                {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                Move project
               </Button>
             </DialogFooter>
           </form>

@@ -137,6 +137,14 @@ class Issue(Base):
         nullable=False,
         index=True,
     )
+    # Who last set the status (services/issue_status.py): "person" — someone picked it (status picker, board
+    # drag); "agent" — an agent's own action; "auto" — moved by the workflow (a hand-off, send back, a run
+    # ending, a sync). Null for issues whose status nobody has changed since this was added. A status a person
+    # put the issue in that is one of the repository's custom statuses isn't overwritten by agent or auto moves.
+    status_source = Column(String(10), nullable=True)
+    status_set_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    status_set_at = Column(DateTime(timezone=True), nullable=True)
+    status_note = Column(String(200), nullable=True)   # why it moved, for auto / agent moves ("Handed to alice for review")
     # Work type (task/bug/feature/epic/chore) — replaces the Dolt bead issue_type.
     type = Column(
         String(20),
@@ -247,6 +255,12 @@ class Issue(Base):
     # author_id and locked_by_id are both FKs to users -> disambiguate with foreign_keys
     author = relationship("User", foreign_keys=[author_id], backref="authored_issues")
     locked_by = relationship("User", foreign_keys=[locked_by_id])
+    status_setter = relationship("User", foreign_keys=[status_set_by_id])
+
+    @property
+    def status_set_by(self):
+        """Username of whoever last set the status (None when unknown or the platform did it)."""
+        return self.status_setter.username if self.status_setter is not None else None
     milestone = relationship("Milestone", backref="issues")
     release = relationship("Release", backref="issues")
 

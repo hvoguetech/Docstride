@@ -12,7 +12,7 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { RepoPrimaryButton, RepoSearch, RepoTab, RepoEmpty } from '@/components/shell/repo-page';
-import { Plus, FolderOpen, Lock, Globe, Layers, ChevronRight } from 'lucide-react';
+import { Plus, FolderOpen, Lock, Globe, Layers, ChevronRight, User } from 'lucide-react';
 
 interface Repository {
   id: string;
@@ -20,6 +20,7 @@ interface Repository {
   name: string;
   description: string | null;
   visibility: string;
+  workspace_id?: string | null;   // null: a personal project, only its owner can open it
   created_at: string;
   updated_at: string;
   owner?: { username: string; email: string };
@@ -138,6 +139,15 @@ export default function ProjectsPage() {
                         {isPublic(repo) ? <Globe aria-hidden className="h-3 w-3" /> : <Lock aria-hidden className="h-3 w-3" />}
                         {isPublic(repo) ? 'Public' : 'Private'}
                       </span>
+                      {repo.workspace_id === null && (
+                        <span
+                          title="Only its owner can open it. Use Move to workspace in the ⋯ menu to share it with the workspace."
+                          className="inline-flex h-[19px] shrink-0 items-center gap-1 rounded-full border border-amber-300/70 bg-amber-50 px-2 text-[11px] font-semibold leading-none text-amber-800 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-300"
+                        >
+                          <User aria-hidden className="h-3 w-3" />
+                          Personal
+                        </span>
+                      )}
                     </div>
                     {repo.description && (
                       <p className="mt-0.5 truncate text-[12.5px] text-muted-foreground">{repo.description}</p>
@@ -149,7 +159,7 @@ export default function ProjectsPage() {
                   {/* Rename / Delete — your own projects only (the API refuses anyone else). */}
                   {user && repo.owner_id === user.id && repo.owner?.username ? (
                     <ProjectActions
-                      project={{ name: repo.name, description: repo.description, owner: repo.owner.username }}
+                      project={{ name: repo.name, description: repo.description, owner: repo.owner.username, workspaceId: repo.workspace_id ?? null }}
                       onChanged={refetch}
                     />
                   ) : (
