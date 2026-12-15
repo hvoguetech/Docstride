@@ -42,6 +42,7 @@ import { openNewProject } from '@/lib/new-project-events';
 import { useEffect, useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { getRepoNavigation } from '@/components/navigation/main-nav';
+import { FavoritesSection } from '@/components/favorites/favorites-section';
 import { APP_NAME, DocstrideGlyph, DocstrideMark } from '@/components/brand/docstride-logo';
 
 interface RailRepo { id: string; name: string; owner?: { username: string } | null }
@@ -64,13 +65,13 @@ function handleLogout() {
 // Nav-row styling. The design's active state is a SOLID indigo fill (not the subtle .rail-item
 // tint, which two legacy navs still rely on), so rows are built from utilities here. Icons use
 // currentColor, so they inherit the row's text colour (white when active, muted otherwise).
-const ROW = 'flex items-center rounded-[9px] transition-colors';
+const ROW = 'flex items-center rounded-[7px] transition-colors';
 const rowCls = (active: boolean, muted = false) =>
   cn(ROW, active
-    ? 'bg-primary text-primary-foreground hover:bg-primary'
+    ? 'bg-foreground/[0.07] text-foreground'
     : muted
-      ? 'text-muted-foreground/60 hover:bg-muted hover:text-foreground'
-      : 'text-muted-foreground hover:bg-muted hover:text-foreground');
+      ? 'text-foreground/40 hover:bg-foreground/[0.05] hover:text-foreground'
+      : 'text-foreground/70 hover:bg-foreground/[0.05] hover:text-foreground');
 
 export function AppRail({
   collapsed, onToggle, user,
@@ -253,29 +254,28 @@ export function AppRail({
 
   // ── Wide (208px) — labels ─────────────────────────────────────────────────
   return (
-    <nav className="rail flex h-full w-[208px] shrink-0 flex-col px-2 pb-2.5 pt-3">
+    <nav className="rail flex h-full w-[212px] shrink-0 flex-col px-2.5 pb-2.5 pt-3.5">
       {/* Brand — the logo + name go to the Dashboard. */}
       <div className="flex shrink-0 items-center gap-2.5 px-0.5">
         <Link href="/dashboard" title="Go to Dashboard" aria-label={`${APP_NAME} — go to Dashboard`}
           className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[9px] outline-none focus-visible:ring-2 focus-visible:ring-ring">
-          <DocstrideMark size={30} />
-          <span className="min-w-0 flex-1 truncate text-[15.5px] font-bold tracking-tight text-foreground">{APP_NAME}</span>
+          <DocstrideMark size={20} />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tracking-tight text-foreground">{APP_NAME}</span>
         </Link>
         <button onClick={onToggle} title="Collapse navigation"
-          className="flex h-[30px] w-[30px] items-center justify-center rounded-[9px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
-          <PanelLeftClose className="h-[17px] w-[17px]" />
+          className="flex h-6 w-6 items-center justify-center rounded-[6px] text-muted-foreground/70 transition-colors hover:bg-foreground/[0.05] hover:text-foreground">
+          <PanelLeftClose className="h-[14px] w-[14px]" />
         </button>
       </div>
 
       {/* WORKSPACE band — sticky constant surfaces (switch + settings live in the account chip) */}
-      <div className="mt-3 flex shrink-0 flex-col gap-0.5">
+      <div className="mt-5 flex shrink-0 flex-col gap-px">
         {WORKSPACE_NAV.map(({ key, label, href, Icon, active, muted, badge }) => (
-          <Link key={key} href={href} className={cn(rowCls(active, muted), 'nav-row h-[34px] gap-3 px-2.5')}>
-            <NavIcon nav={key} Fallback={Icon} className="h-[18px] w-[18px] shrink-0" />
-            <span className="flex-1 truncate text-[13.5px] font-medium tracking-tight">{label}</span>
+          <Link key={key} href={href} className={cn(rowCls(active, muted), 'nav-row h-[28px] gap-2.5 px-2')}>
+            <NavIcon nav={key} Fallback={Icon} className="h-[14px] w-[14px] shrink-0 opacity-80" />
+            <span className="flex-1 truncate text-[12.5px] font-normal">{label}</span>
             {key === 'inbox' && !!badge && badge > 0 && (
-              <span className={cn('flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-bold',
-                active ? 'bg-primary-foreground text-primary' : 'bg-primary text-primary-foreground')}>
+              <span className={cn('text-[11px] tabular-nums text-muted-foreground')}>
                 {badge > 9 ? '9+' : badge}
               </span>
             )}
@@ -283,21 +283,22 @@ export function AppRail({
         ))}
       </div>
 
-      {/* rule */}
-      <div className="mx-0.5 my-2 h-px shrink-0 bg-border" />
+      <div className="h-5 shrink-0" />
 
       {/* Scroll region: REPOSITORIES (Linear-style collapsible repo rows). */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {/* FAVOURITES — your starred projects and issues (hidden when you have none) */}
+      <FavoritesSection />
       {/* REPOSITORIES — header links to the full list; each repo expands to its surfaces */}
       <div className="flex flex-col gap-0.5">
         <div className="flex items-center gap-1 px-1">
           <Link href="/repositories"
-            className="flex-1 truncate rounded-md px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground transition-colors hover:text-foreground">
-            Repositories
+            className="flex-1 truncate rounded-md px-1 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground">
+            Repositories <span className="ml-0.5 text-[8px]">▾</span>
           </Link>
           <button type="button" onClick={openNewProject} title="New project" aria-label="New project"
-            className="flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
-            <Plus className="h-3.5 w-3.5" />
+            className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/[0.05] hover:text-foreground">
+            <Plus className="h-3 w-3" />
           </button>
         </div>
         {repos.length === 0 ? (
@@ -310,20 +311,19 @@ export function AppRail({
           return (
             <div key={r.id} className="flex flex-col gap-0.5">
               <button type="button" onClick={() => toggleRepo(key)} aria-expanded={open} title={key}
-                className={cn(ROW, 'nav-row h-[32px] gap-2 px-2 text-left hover:bg-muted',
-                  isCurrent ? 'text-foreground' : 'text-muted-foreground hover:text-foreground')}>
-                <span className={cn('flex h-5 w-5 shrink-0 items-center justify-center rounded-[6px] text-[9.5px] font-bold',
-                  isCurrent ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground/70')}>{initials(r.name)}</span>
-                <span className="flex-1 truncate text-[13px] font-medium tracking-tight">{r.name}</span>
-                <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 transition-transform', open && 'rotate-90')} />
+                className={cn(ROW, 'group/repo nav-row h-[28px] gap-2.5 px-2 text-left hover:bg-foreground/[0.05]',
+                  isCurrent ? 'text-foreground' : 'text-foreground/70 hover:text-foreground')}>
+                <span aria-hidden className={cn('mx-[3px] h-2 w-2 shrink-0 rounded-[2.5px]', isCurrent ? 'bg-primary' : 'bg-foreground/25')} />
+                <span className="flex-1 truncate text-[12.5px] font-normal">{r.name}</span>
+                <ChevronRight className={cn('h-3 w-3 shrink-0 opacity-0 transition group-hover/repo:opacity-60', open && 'rotate-90 opacity-60')} />
               </button>
               {open && (
-                <div className="ml-[18px] flex flex-col gap-0.5 border-l border-border pl-2">
+                <div className="ml-[12px] flex flex-col gap-px pl-2">
                   {getRepoNavigation(owner, r.name).map((item) => (
                     <Link key={item.href} href={item.href}
-                      className={cn(rowCls(subActive(item.href)), 'nav-row h-[30px] gap-2.5 px-2')}>
-                      <item.icon className="h-[15px] w-[15px] shrink-0" />
-                      <span className="flex-1 truncate text-[13px] font-medium tracking-tight">{item.title}</span>
+                      className={cn(rowCls(subActive(item.href)), 'nav-row h-[26px] gap-2.5 px-2')}>
+                      <item.icon className="h-[13px] w-[13px] shrink-0 opacity-80" />
+                      <span className="flex-1 truncate text-[12.5px] font-normal">{item.title}</span>
                     </Link>
                   ))}
                 </div>
@@ -334,17 +334,13 @@ export function AppRail({
       </div>
       </div>
 
-      {/* rule above the account chip */}
-      <div className="mx-0.5 mt-2 h-px shrink-0 bg-border" />
+
 
       {/* ACCOUNT chip — sticky; the rail's workspace control (switch · settings · sign out in its menu) */}
       <AccountMenu>
-        <button className="mt-1.5 flex w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2 py-2 text-left transition-colors hover:bg-muted">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">{initials(userName)}</span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-medium text-foreground">{userName}</span>
-            <span className="block truncate text-[10.5px] text-muted-foreground">{activeWsName}</span>
-          </span>
+        <button className="mt-1.5 flex w-full shrink-0 items-center gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-foreground/[0.05]">
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/85 text-[8.5px] font-semibold text-primary-foreground">{initials(userName)}</span>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-foreground/75">{activeWsName}</span>
           <ChevronsUpDown className="h-[13px] w-[13px] shrink-0 text-muted-foreground" />
         </button>
       </AccountMenu>

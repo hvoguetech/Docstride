@@ -8,6 +8,8 @@ messages and PR titles/bodies (docs/issue-linking-plan.md §2):
   - BEAD       ``bd:<id>``           — a bead/global issue id, behind an explicit
                                         ``bd:`` marker (bare ids like ``atlas-s25.3``
                                         are too prose-like to parse without one).
+  - KEY        ``DP-9``              — an issue ID (project identifier + number); also
+                                        inside branch names like ``feature/dp-9-fix``.
   - BARE       ``#N``                — fallback; only meaningful when the source repo
                                         maps to exactly one project (resolved later).
 
@@ -24,6 +26,7 @@ from typing import Optional
 QUALIFIED = "qualified"
 BEAD = "bead"
 BARE = "bare"
+KEY = "key"
 
 # owner/project#N — the negative lookbehind rejects a leading word/./-/ so we don't
 # match inside a URL path (e.g. github.com/owner/project#42) or a longer a/b/c#1.
@@ -35,6 +38,9 @@ _BEAD_RE = re.compile(r"(?<!\w)bd:([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])", re.I
 # Standalone #N — lookbehind rejects a preceding word/./-/# so qualified refs and
 # URLs (…atlas#42) don't also register as bare.
 _BARE_RE = re.compile(r"(?<![\w./#-])#(\d+)\b")
+# DP-9 — an issue ID: 2–6 letters/digits starting with a letter, a hyphen and the number. A preceding word
+# character, dot, # or hyphen rules out things like v1.0-2 or abc-def-3; a "/" is allowed (branch names).
+_KEY_RE = re.compile(r"(?<![\w.#-])([A-Za-z][A-Za-z0-9]{1,5})-(\d+)(?![\w])")
 
 
 @dataclass(frozen=True)
@@ -43,7 +49,7 @@ class Ref:
     kind: str
     number: Optional[int] = None      # QUALIFIED, BARE
     owner: Optional[str] = None       # QUALIFIED
-    project: Optional[str] = None     # QUALIFIED
+    project: Optional[str] = None     # QUALIFIED; KEY: the project identifier (upper-case)
     bead_id: Optional[str] = None     # BEAD
     raw: str = ""
 
@@ -52,6 +58,8 @@ class Ref:
             return (QUALIFIED, (self.owner or "").lower(), (self.project or "").lower(), self.number)
         if self.kind == BEAD:
             return (BEAD, (self.bead_id or "").lower())
+        if self.kind == KEY:
+            return (KEY, (self.project or "").upper(), self.number)
         return (BARE, self.number)
 
 
@@ -82,6 +90,8 @@ def parse_references(*texts: Optional[str]) -> list[Ref]:
                      number=num, raw=m.group(0)))
         for m in _BEAD_RE.finditer(text):
             _add(Ref(kind=BEAD, bead_id=m.group(1), raw=m.group(0)))
+        for m in _KEY_RE.finditer(text):
+            _add(Ref(kind=KEY, project=m.group(1).upper(), number=int(m.group(2)), raw=m.group(0)))
         for m in _BARE_RE.finditer(text):
             try:
                 num = int(m.group(1))

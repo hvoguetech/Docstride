@@ -43,6 +43,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useIssueKey } from '@/lib/issue-key';
 
 interface Milestone {
   id: string;
@@ -69,6 +70,7 @@ interface Issue {
 }
 
 export default function MilestoneDetailPage() {
+  const issueKeyOf = useIssueKey();
   const params = useParams();
   const owner = params.owner as string;
   const repo = params.repo as string;
@@ -458,7 +460,7 @@ export default function MilestoneDetailPage() {
                         {issue.title}
                       </Link>
                       <span className="text-xs text-muted-foreground flex-shrink-0">
-                        #{issue.number}
+                        {issueKeyOf(issue.number)}
                       </span>
                       {(issue.labels || []).map((label) => (
                         <span
@@ -538,7 +540,7 @@ export default function MilestoneDetailPage() {
                         {issue.title}
                       </Link>
                       <span className="text-xs text-muted-foreground flex-shrink-0">
-                        #{issue.number}
+                        {issueKeyOf(issue.number)}
                       </span>
                     </div>
                     <div className="flex items-center space-x-3 flex-shrink-0">
@@ -610,7 +612,7 @@ export default function MilestoneDetailPage() {
                   ) : (
                     <CheckCircle className="h-4 w-4 text-purple-500 flex-shrink-0" />
                   )}
-                  <span className="text-xs text-muted-foreground flex-shrink-0">#{issue.number}</span>
+                  <span className="text-xs text-muted-foreground flex-shrink-0">{issueKeyOf(issue.number)}</span>
                   <span className="text-sm font-medium truncate">{issue.title}</span>
                   {(issue.labels || []).slice(0, 2).map((l) => (
                     <Badge

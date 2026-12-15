@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { PhaseEditor, phasesForSave, phasesProblem, type EditablePhase } from '@/components/tracks/phase-editor';
 import type { PhasesView } from './types';
+import { useIssueKey } from '@/lib/issue-key';
 
 export function CustomizePhasesDialog({ owner, repo, issueNumber, phases, open, onOpenChange, people, agents, onSaved, onCloseAutoFocus }: {
   owner: string; repo: string; issueNumber: number;
@@ -24,6 +25,7 @@ export function CustomizePhasesDialog({ owner, repo, issueNumber, phases, open, 
   /** Where focus goes when the dialog closes (the page passes the button that opened it). */
   onCloseAutoFocus?: (e: Event) => void;
 }) {
+  const issueKeyOf = useIssueKey();
   const [draft, setDraft] = useState<EditablePhase[]>([]);
   const [busy, setBusy] = useState(false);
   const original = useMemo(() => phases.steps.map(({ state: _state, ...p }) => p), [phases]);
@@ -49,7 +51,7 @@ export function CustomizePhasesDialog({ owner, repo, issueNumber, phases, open, 
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl" onCloseAutoFocus={onCloseAutoFocus}>
         <DialogHeader>
-          <DialogTitle>Customize phases for #{issueNumber}</DialogTitle>
+          <DialogTitle>Customize phases for {issueKeyOf(issueNumber)}</DialogTitle>
           <DialogDescription>
             Only this issue changes.{phases.track ? ` The ${phases.track.label} track keeps its phases, and other issues on it don’t change.` : ''}
           </DialogDescription>

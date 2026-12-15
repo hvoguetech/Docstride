@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { HandoffTargets } from './hand-to';
+import { useIssueKey } from '@/lib/issue-key';
 
 interface Row { title: string; assignee: string }
 
@@ -24,6 +25,7 @@ export function SplitDialog({ owner, repo, issueNumber, targets, onCreated, open
   // Where focus goes when the dialog closes (defaults to the element focused before it opened).
   onCloseAutoFocus?: (e: Event) => void;
 }) {
+  const issueKeyOf = useIssueKey();
   const [openState, setOpenState] = useState(false);
   const open = openProp ?? openState;
   const setOpen = (v: boolean) => { if (openProp === undefined) setOpenState(v); onOpenChange?.(v); };
@@ -57,7 +59,7 @@ export function SplitDialog({ owner, repo, issueNumber, targets, onCreated, open
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-xl" onCloseAutoFocus={onCloseAutoFocus}>
           <DialogHeader>
-            <DialogTitle>Split #{issueNumber} into subtasks</DialogTitle>
+            <DialogTitle>Split {issueKeyOf(issueNumber)} into subtasks</DialogTitle>
             <DialogDescription>
               Each subtask inherits this issue&apos;s spec, release, milestone and labels. Hand it to an agent (it&apos;s reserved
               for that agent) or to a person (they become accountable), or leave it for anyone to pick up.

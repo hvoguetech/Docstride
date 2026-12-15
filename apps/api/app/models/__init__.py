@@ -2,7 +2,7 @@
 
 from .user import User
 from .workspace import Workspace
-from .repository import Repository, RepositoryMember
+from .repository import Repository, RepositoryMember, RepositoryIdentifierAlias
 from .connected_repo import ConnectedRepo, SCAN_STATUSES, INDEX_STATUSES
 from .issue import Issue, Label, Milestone, Comment
 from .issue_plan import IssuePlanStep, PLAN_STEP_STATUSES
@@ -18,6 +18,8 @@ from .repository_status import RepositoryStatus
 from .issue_subscriber import IssueSubscriber
 from .issue_reaction import IssueReaction
 from .issue_status_period import IssueStatusPeriod
+from .user_favorite import UserFavorite
+from .comment_reaction import CommentReaction
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
 from .issue_dependency import IssueDependency
 from .issue_event import IssueEvent
@@ -173,6 +175,9 @@ __all__ = [
     "IssueSubscriber",
     "IssueReaction",
     "IssueStatusPeriod",
+    "UserFavorite",
+    "RepositoryIdentifierAlias",
+    "CommentReaction",
     "ConnectedRepo",
     "SCAN_STATUSES",
     "INDEX_STATUSES",

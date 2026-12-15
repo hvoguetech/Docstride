@@ -193,16 +193,17 @@ export function MembersTab({ slug, refreshKey }: { slug: string; refreshKey?: un
       {/* Toolbar: search, role filters, Invite */}
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <RepoSearch value={query} onChange={setQuery} placeholder="Search members…" />
-        <div role="group" aria-label="Filter by role" className="flex flex-wrap items-center gap-1.5">
+        {/* Role filters in one inset well: the chosen filter is the raised white thumb. */}
+        <div role="group" aria-label="Filter by role" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
           {FILTERS.map((f) => {
             const n = ordered.filter(f.match).length;
             if (f.key !== 'all' && n === 0) return null;
             const on = filter === f.key;
             return (
               <button key={f.key} type="button" aria-pressed={on} onClick={() => setFilter(f.key)}
-                className={cn('inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
-                  on ? 'border-transparent bg-primary text-primary-foreground' : 'border-border text-foreground/80 hover:bg-muted hover:text-foreground')}>
-                {f.label}<span className={cn('tabular-nums', on ? 'opacity-80' : 'text-muted-foreground')}>{n}</span>
+                className={cn('inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+                  on ? 'inset-well-thumb' : 'text-foreground/70 hover:bg-card/50 hover:text-foreground')}>
+                {f.label}<span className="tabular-nums text-muted-foreground">{n}</span>
               </button>
             );
           })}

@@ -50,17 +50,17 @@ export function AssistantSlot({ className }: { className?: string }) {
   if (!ctl) return null;
   if (!ctl.open) {
     return (
-      <nav aria-label="Side panels" className={cn('hidden w-10 shrink-0 flex-col border-l border-border bg-card pt-1 lg:flex', className)}>
+      <nav aria-label="Side panels" className={cn('hidden w-5 shrink-0 flex-col border-l border-border bg-card pt-1 lg:flex', className)}>
         <button
           type="button"
           onClick={() => ctl.setOpen(true)}
           aria-label="Assistant"
           aria-expanded={false}
           title="Assistant"
-          className="flex w-full flex-col items-center gap-2 py-3 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex w-full flex-col items-center gap-1.5 py-2.5 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <Sparkles aria-hidden className="h-4 w-4" />
-          <span aria-hidden className="text-[12px] font-medium tracking-wide [writing-mode:vertical-rl]">Assistant</span>
+          <Sparkles aria-hidden className="h-3 w-3" />
+          <span aria-hidden className="text-[10.5px] font-medium tracking-wide [writing-mode:vertical-rl]">Assistant</span>
         </button>
       </nav>
     );
@@ -170,7 +170,7 @@ export function AssistantShell({
   if (fullBleed) {
     return (
       <AssistantContext.Provider value={control}>
-        <main className="flex h-screen min-w-0 flex-1 overflow-hidden bg-card">
+        <main className="flex h-full min-w-0 flex-1 overflow-hidden bg-card">
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">{children}</div>
         </main>
       </AssistantContext.Provider>
@@ -183,7 +183,7 @@ export function AssistantShell({
         resize handle lives in the gutter between them. py-2 gives the top/bottom canvas gutter
         (matches the rails); repo tabs already scroll inside the content column, so behavior is
         unchanged — this is styling only. */}
-    <main className="flex h-screen min-w-0 flex-1 overflow-hidden py-2">
+    <main className="flex h-full min-w-0 flex-1 overflow-hidden py-2">
       <div className="panel min-w-0 flex-1 overflow-y-auto">
         <div className="container mx-auto px-4 py-6">{children}</div>
       </div>
@@ -208,10 +208,10 @@ export function AssistantShell({
         <button
           onClick={() => setOpen(true)}
           title="Show assistant"
-          className="panel ml-2 hidden w-10 shrink-0 flex-col items-center gap-2 py-3 text-muted-foreground transition-colors hover:text-foreground lg:flex"
+          className="panel ml-2 hidden w-5 shrink-0 flex-col items-center gap-1.5 py-2.5 text-muted-foreground transition-colors hover:text-foreground lg:flex"
         >
-          <Sparkles className="h-4 w-4" />
-          <span className="text-xs [writing-mode:vertical-rl]">Assistant</span>
+          <Sparkles className="h-3 w-3" />
+          <span className="text-[10.5px] [writing-mode:vertical-rl]">Assistant</span>
         </button>
       )}
     </main>

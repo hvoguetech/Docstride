@@ -46,6 +46,8 @@ class RepositoryCreate(BaseModel):
     github_url: Optional[str] = Field(None, max_length=500)
     # Language/framework stack — drives code-gen scaffolding from a prebuilt template.
     project_type: Optional[str] = Field(None, max_length=40)
+    # The issue-ID prefix (DP in DP-9). Omit to have one suggested from the name.
+    identifier: Optional[str] = Field(None, max_length=6)
 
     _v_ptype = field_validator("project_type")(_validate_project_type)
 
@@ -61,6 +63,8 @@ class RepositoryUpdate(BaseModel):
     github_repo: Optional[str] = Field(None, max_length=100)
     github_url: Optional[str] = Field(None, max_length=500)
     project_type: Optional[str] = Field(None, max_length=40)
+    # Change the issue-ID prefix (owners and admins). The old one keeps working as an alias.
+    identifier: Optional[str] = Field(None, max_length=6)
     # CI/CD quality-gate config (c6g.2). ci_ingest_secret is intentionally NOT
     # settable here — it is provisioned via the dedicated CI ingest endpoints.
     required_ci_stages: Optional[List[str]] = None
@@ -84,6 +88,7 @@ class RepositoryResponse(BaseModel):
     github_url: Optional[str] = None
     github_default_branch: Optional[str] = None
     project_type: Optional[str] = None
+    identifier: Optional[str] = None
     required_ci_stages: Optional[List[str]] = None
     ci_gate_mode: Optional[str] = None
     created_at: datetime

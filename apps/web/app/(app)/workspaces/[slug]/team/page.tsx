@@ -11,7 +11,7 @@ import { useParams, usePathname, useRouter, useSearchParams } from 'next/navigat
 import { useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { RepoTab } from '@/components/shell/repo-page';
-import { Users, Users2, User, Bot, Plus } from 'lucide-react';
+import { Users2, User, Bot, Plus } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { TeamsTab } from './teams-tab';
 import { CreateAgentDialog, MembersTab } from './members-tab';
@@ -45,14 +45,7 @@ function MembersAndTeams() {
 
   return (
     <div className="flex min-h-full flex-col bg-card">
-      <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
-        <h1 className="flex shrink-0 items-center gap-2 text-[18px] font-bold leading-none tracking-tight">
-          <Users aria-hidden className="h-[18px] w-[18px] text-primary" />
-          Members &amp; teams
-        </h1>
-      </header>
-
-      <div role="tablist" aria-label="Members and teams" className="flex h-[42px] shrink-0 items-stretch gap-0.5 border-b border-border px-3">
+      <div role="tablist" aria-label="Members and teams" className="flex h-[46px] shrink-0 items-stretch gap-0.5 border-b border-border px-3">
         <RepoTab active={tab === 'members'} onClick={() => setTab('members')} icon={User} label="Members" count={members ? members.length : null} />
         <RepoTab active={tab === 'teams'} onClick={() => setTab('teams')} icon={Users2} label="Teams" count={teamCount} />
         {/* Create agent — only on the Members tab (agents are members). */}

@@ -1,7 +1,7 @@
 'use client';
 
 /**
- * Rename / Move to workspace / Delete for a project (repository) — the ⋯ menu on a Projects list row. Owner
+ * Edit (name + identifier) / Move to workspace / Delete for a project (repository) — the ⋯ menu on a Projects list row. Owner
  * only: the API refuses anyone else (403), and the list shows the menu only on your own projects.
  *
  * Move to workspace is offered for a personal project (no workspace): only its owner can open a personal
@@ -13,11 +13,13 @@
  * type the project's name first.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Building2, MoreHorizontal, Pencil, Trash2, Loader2 } from 'lucide-react';
+import { Building2, MoreHorizontal, Pencil, Trash2, Loader2, Star } from 'lucide-react';
+import { findRepo, toggleRepoFavorite, useFavorites } from '@/lib/favorites';
 import { apiFetch } from '@/lib/use-api';
+import { setRepoIdentifier } from '@/lib/issue-key';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -40,11 +42,15 @@ import {
 import { LAST_PROJECT_KEY } from '@/components/navigation/project-switcher';
 
 export interface ProjectRef {
+  /** The repository id — lets the identifier check ignore this project's own (old) identifiers. */
+  id?: string;
   name: string;
   description: string | null;
   owner: string;
   /** null = a personal project (only its owner can open it). */
   workspaceId?: string | null;
+  /** The issue-ID prefix (DP in DP-9). */
+  identifier?: string | null;
 }
 
 type PlaceableWorkspace = { id: string; name: string; owner_id: string; can_add_projects?: boolean };
@@ -71,6 +77,7 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [name, setName] = useState(project.name);
   const [description, setDescription] = useState(project.description ?? '');
+  const [identifier, setIdentifier] = useState(project.identifier ?? '');
   const [confirmText, setConfirmText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +87,8 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
   const personal = project.workspaceId === null;
 
   const key = `${project.owner}/${project.name}`;
+  const favs = useFavorites();
+  const starred = !!(favs && findRepo(project.owner, project.name));
   const trimmed = name.trim();
   const nameError = !trimmed
     ? 'Enter a name.'
@@ -88,7 +97,25 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
     : trimmed.length > 100
     ? 'Use at most 100 characters.'
     : null;
-  const unchanged = trimmed === project.name && description.trim() === (project.description ?? '').trim();
+  const identError = identifier && !/^[A-Z][A-Z0-9]{1,5}$/.test(identifier)
+    ? 'Use 2–6 letters or digits, starting with a letter.' : null;
+  const identChanged = !!identifier && identifier !== (project.identifier ?? '');
+  // Live "is it free?" check while typing (like picking a username): never says which project has it.
+  const [identTaken, setIdentTaken] = useState<boolean | null>(null);
+  useEffect(() => {
+    setIdentTaken(null);
+    if (!renameOpen || !identChanged || identError) return;
+    const t = setTimeout(async () => {
+      try {
+        const q = new URLSearchParams({ name: project.name, identifier });
+        if (project.id) q.set('repository_id', project.id);
+        const r = await apiFetch<{ available: boolean; in_use: boolean }>(`/repo-identifiers/suggest?${q}`);
+        setIdentTaken(!!r.in_use);
+      } catch { /* the server still refuses a taken identifier on save */ }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [identifier, identChanged, identError, renameOpen, project.id, project.name]);
+  const unchanged = trimmed === project.name && description.trim() === (project.description ?? '').trim() && !identChanged;
 
   const refreshLists = async () => {
     await queryClient.invalidateQueries({ queryKey: ['rail-repos'] });
@@ -98,6 +125,7 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
   const openRename = () => {
     setName(project.name);
     setDescription(project.description ?? '');
+    setIdentifier(project.identifier ?? '');
     setError(null);
     setRenameOpen(true);
   };
@@ -140,14 +168,15 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
   };
 
   const rename = async () => {
-    if (nameError || unchanged) return;
+    if (nameError || identError || identTaken || unchanged) return;
     setBusy(true);
     setError(null);
     try {
       await apiFetch(`/repos/${project.owner}/${project.name}`, {
         method: 'PATCH',
-        body: JSON.stringify({ name: trimmed, description: description.trim() || null }),
+        body: JSON.stringify({ name: trimmed, description: description.trim() || null, ...(identChanged ? { identifier } : {}) }),
       });
+      if (identChanged) setRepoIdentifier(project.owner, trimmed, identifier);
       if (trimmed !== project.name) updateRememberedProject(key, `${project.owner}/${trimmed}`);
       await refreshLists();
       setRenameOpen(false);
@@ -187,9 +216,14 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
           <MoreHorizontal aria-hidden className="h-4 w-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem className="cursor-pointer"
+            onClick={() => { toggleRepoFavorite(project.owner, project.name).catch((e: any) => toast.error(e?.message || 'Could not update favourites')); }}>
+            <Star className={starred ? 'mr-2 h-4 w-4 fill-amber-400 text-amber-400' : 'mr-2 h-4 w-4'} />
+            {starred ? 'Remove from favourites' : 'Add to favourites'}
+          </DropdownMenuItem>
           <DropdownMenuItem className="cursor-pointer" onClick={openRename}>
             <Pencil className="mr-2 h-4 w-4" />
-            Rename
+            Edit
           </DropdownMenuItem>
           {personal && (
             <DropdownMenuItem className="cursor-pointer" onClick={openMove}>
@@ -205,11 +239,11 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Rename */}
+      {/* Edit: name + issue identifier */}
       <Dialog open={renameOpen} onOpenChange={(o) => { if (!busy) setRenameOpen(o); }}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Rename project</DialogTitle>
+            <DialogTitle>Edit project</DialogTitle>
             <DialogDescription>
               The project&apos;s address changes with its name, so links to <span className="font-mono">{key}</span> will
               stop working.
@@ -231,13 +265,29 @@ export function ProjectActions({ project, onChanged }: { project: ProjectRef; on
               </p>
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="project-identifier">Identifier</Label>
+              <Input id="project-identifier" value={identifier} className="w-28 font-semibold tracking-[0.06em]"
+                onChange={(e) => setIdentifier(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
+                aria-invalid={!!identError || !!identTaken} aria-describedby="project-identifier-help" />
+              {identChanged && !identError && identTaken !== null && (
+                identTaken
+                  ? <p className="text-xs font-medium text-destructive">{identifier} is already taken. Try another.</p>
+                  : <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">✓ {identifier} is available</p>
+              )}
+              {!identTaken && <p id="project-identifier-help" className={identError ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>
+                {identError ?? (identifier
+                  ? <>Issues are {identifier}-1, {identifier}-2 … {identChanged && project.identifier ? <>Old IDs like {project.identifier}-1 keep working.</> : null}</>
+                  : 'The prefix of this project’s issue IDs.')}
+              </p>}
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="project-description">Description</Label>
               <Textarea id="project-description" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
             </div>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setRenameOpen(false)} disabled={busy}>Cancel</Button>
-              <Button type="submit" disabled={busy || !!nameError || unchanged}>
+              <Button type="submit" disabled={busy || !!nameError || !!identError || !!identTaken || unchanged}>
                 {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                 Save
               </Button>

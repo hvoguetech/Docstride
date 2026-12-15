@@ -15,6 +15,7 @@ import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { ClipboardCheck, Check, CircleDot, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { useIssueKey } from '@/lib/issue-key';
 
 interface Criterion { id: string; ref: string | null; description: string; status: string; verification_method: string | null }
 interface SectionGroup { section_id: string; title: string; document_id: string | null; document_title: string | null; criteria: Criterion[] }
@@ -38,6 +39,7 @@ export function ReleaseAcChecklist({
 }: {
   owner: string; repo: string; releaseId: string; refreshTick?: number;
 }) {
+  const issueKeyOf = useIssueKey();
   const [data, setData] = useState<Checklist | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -92,7 +94,7 @@ export function ReleaseAcChecklist({
         {groups.filter((g) => g.open_count > 0).map((g) => (
           <div key={g.issue_id} className="rounded-md border border-border">
             <div className="flex items-center gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-sm">
-              {g.issue_number != null && <span className="font-mono text-xs text-muted-foreground">#{g.issue_number}</span>}
+              {g.issue_number != null && <span className="font-mono text-xs text-muted-foreground">{issueKeyOf(g.issue_number)}</span>}
               <span className="font-medium truncate">{g.issue_title}</span>
               <span className="ml-auto text-xs text-amber-600 dark:text-amber-400">{g.open_count} open</span>
             </div>

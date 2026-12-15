@@ -269,6 +269,12 @@ class Issue(Base):
     assignees = relationship("User", secondary=issue_assignee_table, backref="assigned_issues")
     groups = relationship("Group", secondary=issue_group_table, back_populates="issues")
 
+    @property
+    def identifier(self) -> str:
+        """The issue's ID: the project's identifier and the number (DP-9); #9 if the project has none yet."""
+        ident = getattr(self.repository, "identifier", None) if self.repository is not None else None
+        return f"{ident}-{self.number}" if ident else f"#{self.number}"
+
     def __repr__(self) -> str:
         return f"<Issue(id={self.id}, number={self.number}, title={self.title})>"
 
@@ -459,6 +465,8 @@ class Comment(Base):
     # Feedback an agent has dealt with (C): who marked it addressed, and when.
     addressed_at = Column(DateTime(timezone=True), nullable=True)
     addressed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # A reply: the top-level comment it answers (replies are one level deep; deleting the comment deletes them).
+    parent_id = Column(UUID(as_uuid=True), ForeignKey("comments.id", ondelete="CASCADE"), nullable=True, index=True)
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),

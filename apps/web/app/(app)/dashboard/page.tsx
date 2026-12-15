@@ -310,7 +310,7 @@ export default function DashboardPage() {
                       <FileText aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{d.title || 'Untitled'}</span>
                       <span className={`pill ${sp2.badge} shrink-0`}>{sp2.label}</span>
-                      <span className="w-14 shrink-0 text-right text-[11.5px] text-muted-foreground" title={relativeTime(d.updated_at).abs}>{relativeTime(d.updated_at).rel}</span>
+                      <span className="min-w-[84px] shrink-0 whitespace-nowrap text-right text-[11.5px] tabular-nums text-muted-foreground" title={relativeTime(d.updated_at).abs}>{relativeTime(d.updated_at).rel}</span>
                     </Link>
                   );
                 })

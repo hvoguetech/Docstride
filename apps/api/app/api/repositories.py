@@ -222,11 +222,25 @@ async def create_repository(
     if workspace_id is not None:
         ensure_workspace_full_access(db, workspace_id, current_user)
 
+    # Issue-ID prefix (DP in DP-9): checked when given, otherwise suggested from the name.
+    from ..services import repo_identifier as rid
+    ident = rid.normalize(data.pop("identifier", None))
+    if ident:
+        if not rid.is_valid(ident):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Identifier must be 2–6 letters or digits and start with a letter")
+        if rid.taken(db, ident, workspace_id=workspace_id, owner_id=current_user.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"Identifier {ident} is already taken. Try another.")
+    else:
+        ident = rid.suggest(db, repository_data.name, workspace_id=workspace_id, owner_id=current_user.id)
+
     # Create repository
     repository = Repository(
         **data,
         owner_id=current_user.id,
         workspace_id=workspace_id,
+        identifier=ident,
     )
     db.add(repository)
     db.commit()
@@ -383,16 +397,40 @@ async def update_repository(
             detail="Repository not found"
         )
 
+    update_data = repository_data.dict(exclude_unset=True)
+    from ..services import repo_identifier as rid
+
+    # The identifier can be changed by the owner and by workspace owners and admins.
+    if set(update_data) == {"identifier"} and repository.owner_id != current_user.id:
+        from ..services.repo_statuses import can_manage
+        if not can_manage(db, repository, current_user):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="Only the project owner or a workspace owner or admin can change its identifier")
     # Check permissions
-    if repository.owner_id != current_user.id:
+    elif repository.owner_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only repository owner can update"
         )
 
+    # Identifier: validate and check it's free where the project will live (also when moving workspaces).
+    target_ws = update_data["workspace_id"] if "workspace_id" in update_data else repository.workspace_id
+    old_ident = repository.identifier
+    if "identifier" in update_data:
+        new_ident = rid.normalize(update_data["identifier"])
+        if not rid.is_valid(new_ident):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                detail="Identifier must be 2–6 letters or digits and start with a letter")
+        update_data["identifier"] = new_ident
+    check_ident = update_data.get("identifier", repository.identifier)
+    if check_ident and ("identifier" in update_data or "workspace_id" in update_data):
+        if rid.taken(db, check_ident, workspace_id=target_ws, owner_id=repository.owner_id,
+                     exclude_repo_id=repository.id):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                                detail=f"Identifier {check_ident} is already taken. Try another.")
+
     # Update fields. Moving the repo INTO a workspace requires full access to that
     # workspace; detaching (workspace_id=null) is the owner's prerogative.
-    update_data = repository_data.dict(exclude_unset=True)
     # Renaming: the name is unique per owner, so say so plainly instead of letting the database's
     # unique constraint turn it into a 500. (Same name → nothing to check.)
     new_name = update_data.get("name")
@@ -412,6 +450,11 @@ async def update_repository(
     old_ws_id = repository.workspace_id
     for field, value in update_data.items():
         setattr(repository, field, value)
+    # Keep the old identifier as an alias, so DP-9 links and commit messages still resolve.
+    if old_ident and repository.identifier != old_ident:
+        from ..models.repository import RepositoryIdentifierAlias
+        if not db.query(RepositoryIdentifierAlias).filter_by(repository_id=repository.id, identifier=old_ident).first():
+            db.add(RepositoryIdentifierAlias(repository_id=repository.id, identifier=old_ident))
 
     db.commit()
     db.refresh(repository)

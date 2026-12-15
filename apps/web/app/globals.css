@@ -269,7 +269,7 @@
   .dark .issue-label { color: color-mix(in srgb, var(--lc) 68%, #fff); }
 
   /* Full-height nav rail (208px wide ↔ 60px narrow). */
-  .rail { @apply border-r border-border bg-card text-foreground; }
+  .rail { @apply text-foreground; }
   .rail-item { @apply flex items-center rounded-[10px] border-none bg-transparent text-left text-muted-foreground transition-colors; }
   .rail-item:hover { @apply bg-muted text-foreground; }
   .rail-item.active { @apply bg-accent text-primary; }
