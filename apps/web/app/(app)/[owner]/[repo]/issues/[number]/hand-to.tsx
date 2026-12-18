@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { Loader2 } from 'lucide-react';
+import { useIssueKey } from '@/lib/issue-key';
 
 export interface HandoffTargets {
   people: { id: string; username: string }[];
@@ -24,6 +25,7 @@ export function HandTo({ owner, repo, issueNumber, targets, current, onChanged, 
   className?: string;
   placeholder?: string;
 }) {
+  const issueKeyOf = useIssueKey();
   const [busy, setBusy] = useState(false);
   const value = current?.agent ? `agent:${current.agent}` : current?.person ? `person:${current.person}` : '';
   const change = async (v: string) => {
@@ -31,7 +33,7 @@ export function HandTo({ owner, repo, issueNumber, targets, current, onChanged, 
     setBusy(true);
     try {
       await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}/next/hand-to`, { method: 'POST', body: JSON.stringify({ username }) });
-      toast.success(username ? `#${issueNumber} handed to ${username}` : `#${issueNumber} un-routed`);
+      toast.success(username ? `${issueKeyOf(issueNumber)} handed to ${username}` : `${issueKeyOf(issueNumber)} un-routed`);
       onChanged();
     } catch (e: any) { toast.error(e?.message || 'Could not hand this over'); } finally { setBusy(false); }
   };

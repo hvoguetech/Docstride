@@ -3,7 +3,9 @@ import { formatDate, formatDateTime } from '@/lib/format-date';
 import { toast } from 'sonner';
 
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { useParams } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
+import { useDialogs } from '@/components/ui/prompt-dialog';
+import { useRepoIdentifier, issueKey, branchNameFor } from '@/lib/issue-key';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 // The same renderer as documents: tables, checklists, callouts, collapsible sections, diagrams, images.
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -20,6 +22,8 @@ import { Input } from '@/components/ui/input';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { EmojiPicker } from '@/components/emoji-picker';
 import { RichTextEditor } from '@/components/rich-text-editor';
 import { IssueFoldersSection } from './issue-folders-section';
 import { IssueLinksSection } from './issue-links-section';
@@ -41,6 +45,8 @@ import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { columnOf, useRepoStatuses } from '@/lib/repo-statuses';
 import { StatusGlyph } from '@/components/issues/status-glyph';
+import { FavoriteStar } from '@/components/favorites/favorite-star';
+import { findIssue, toggleIssueFavorite, useFavorites } from '@/lib/favorites';
 import type { StatusSource } from '@/components/issues/status-source';
 
 const statusInfoOf = (d: any): StatusSource => ({
@@ -65,6 +71,7 @@ import {
   X,
   Check,
   ChevronDown,
+  ListFilter,
   MoreHorizontal,
   Pencil,
   Flame,
@@ -95,7 +102,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Loader2, Lock, Search, Upload, ExternalLink, GitBranch, GitCommit, GitPullRequest, Shield, Bot, Split, ChevronLeft, ChevronRight, Github, Link2, Link as LinkIcon, Target, Rocket } from 'lucide-react';
+import { SmilePlus, Reply as ReplyIcon, ArrowUp as SendIcon, Trash2, Loader2, Lock, Search, Upload, ExternalLink, GitBranch, Copy as CopyIcon, Hash, GitCommit, GitPullRequest, Shield, Bot, Split, ChevronLeft, ChevronRight, Github, Link2, Link as LinkIcon, Target, Rocket } from 'lucide-react';
 
 // ---------- Types ----------
 
@@ -148,8 +155,12 @@ interface TimelineEvent {
   meta?: Record<string, any> | null;
   addressedAt?: string | null;
   addressedById?: string | null;
+  // Replies: the top-level comment this answers. Reactions: [{emoji, count, mine, users}].
+  parentId?: string | null;
+  reactions?: CommentReaction[];
   createdAt: string;
 }
+type CommentReaction = { emoji: string; count: number; mine: boolean; users: string[] };
 
 // ---------- Helpers ----------
 
@@ -275,8 +286,18 @@ const toLinkedDoc = (d: any): LinkedDocView => ({
 // File types the workspace upload converts into a real (versioned) document.
 const READABLE_UPLOAD_EXTS = ['.md', '.markdown', '.txt', '.html', '.htm', '.pdf', '.docx'];
 
+// The Activity filter menu (header, right end).
+const ACTIVITY_FILTERS: { key: 'all' | 'comments' | 'changes'; label: string }[] = [
+  { key: 'all', label: 'All activity' },
+  { key: 'comments', label: 'Comments' },
+  { key: 'changes', label: 'Changes' },
+];
+
 export default function IssuePage() {
   const params = useParams<{ owner: string; repo: string; number: string }>();
+  // The project's identifier: this issue is DP-9 rather than #9.
+  const repoIdent = useRepoIdentifier(params.owner, params.repo);
+  const issueKeyOf = (n: number | string) => issueKey(repoIdent, n);
   const owner = params.owner;
   const repo = params.repo;
   const number = params.number;
@@ -422,6 +443,10 @@ export default function IssuePage() {
   const splitOpenedFromMenu = useRef(false);
   const moreActionsRef = useRef<HTMLButtonElement>(null);
   const [activityFilter, setActivityFilter] = useState<'all' | 'comments' | 'changes'>('all');
+  // Comment threads: which comment's reply box is open, and the drafts typed in them.
+  const [replyOpen, setReplyOpen] = useState<string | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [reactOpen, setReactOpen] = useState<string | null>(null);
   const [editBodyAttachments, setEditBodyAttachments] = useState<UploadedAttachment[]>([]);
   const [linkedDocs, setLinkedDocs] = useState<LinkedDocView[]>([]);
   // Documents live at the workspace level: resolve this repo's workspace for the picker, uploads,
@@ -566,7 +591,7 @@ export default function IssuePage() {
       // The activity endpoint resolves the issue by UUID/external_ref (NOT the number) —
       // passing the number falls back to repo-wide activity, so wait for apiIssue.id.
       apiIssue?.id
-        ? apiFetch<{ entries: any[] }>(`/repos/${owner}/${repo}/tasks/activity?bead_id=${apiIssue.id}`).catch(() => ({ entries: [] as any[] }))
+        ? apiFetch<{ entries: any[] }>(`/repos/${owner}/${repo}/tasks/activity?bead_id=${apiIssue.id}&limit=500`).catch(() => ({ entries: [] as any[] }))
         : Promise.resolve({ entries: [] as any[] }),
     ]).then(([comments, act]) => {
       if (cancelled) return;
@@ -581,6 +606,8 @@ export default function IssuePage() {
         meta: c.meta || null,
         addressedAt: c.addressed_at || null,
         addressedById: c.addressed_by_id || null,
+        parentId: c.parent_id || null,
+        reactions: c.reactions || [],
         createdAt: c.created_at,
       }));
       const LABELS: Record<string, string> = {
@@ -640,8 +667,20 @@ export default function IssuePage() {
           createdAt: e.created_at,
         } as TimelineEvent;
       });
+      // Day 0: every issue starts with who created it and when. Issues made before the audit trail
+      // existed (or imported) have no 'created' event, so add one from the issue itself.
+      const createdEvents: TimelineEvent[] =
+        apiIssue && !activityEvents.some((e) => e.type === 'created')
+          ? [{
+              id: `created-${apiIssue.id}`,
+              type: 'created',
+              user: { username: apiIssue.author?.username || 'someone', avatarUrl: apiIssue.author?.avatarUrl ?? null },
+              actorType: apiIssue.authorIsAgent ? 'agent' : undefined,
+              createdAt: apiIssue.createdAt,
+            } as TimelineEvent]
+          : [];
       setTimeline(
-        [...commentEvents, ...activityEvents].sort(
+        [...createdEvents, ...commentEvents, ...activityEvents].sort(
           (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
         )
       );
@@ -663,6 +702,7 @@ export default function IssuePage() {
     const progress: JournalComment[] = [];
     const view: { key: string; event: TimelineEvent }[] = [];
     for (const e of timeline) {
+      if (e.type === 'comment' && e.parentId) continue;   // shown inside its comment's card
       if (e.type === 'comment') {
         if (e.kind === 'progress') { progress.push(toJ(e)); continue; }
         if (e.meta?.step_id) { (steps[e.meta.step_id] ??= []).push(toJ(e)); continue; }
@@ -916,6 +956,8 @@ export default function IssuePage() {
   // status on a closed issue reopens it.
   const statusKeys = repoStatuses.statuses.map((s) => s.key);
   const currentStatusKey = columnOf({ state: issueState, status: issueStatus }, statusKeys);
+  // Your favourites (for the star in the top bar).
+  const favorites = useFavorites();
   const currentStatus = repoStatuses.statuses.find((s) => s.key === currentStatusKey);
   // A status key as this repository names it (a deleted status shows its key).
   const statusLabel = (key: string) => repoStatuses.statuses.find((s) => s.key === key)?.label ?? key.replace(/_/g, ' ');
@@ -1106,14 +1148,69 @@ export default function IssuePage() {
   };
 
   // ── Layout A: a slim top bar · the issue (title, description, work, activity) · a properties panel.
-  const copyLink = async () => {
+  // ⋯ → Delete issue: confirm, delete, back to the list.
+  const dialogs = useDialogs();
+
+  // "New label…" in the label picker: name it, give it the next palette colour, create it on this
+  // project, then put it on the issue straight away.
+  const LABEL_PALETTE = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6', '#64748b'];
+  const createLabel = async () => {
+    const name = await dialogs.prompt({ title: 'New label', label: 'Label name', placeholder: 'e.g. Bug', confirmText: 'Create' });
+    if (!name) return;
+    const existing = availableLabels.find((l) => l.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (!labels.some((l) => l.name === existing.name)) await toggleLabel(existing);
+      return;
+    }
+    const color = LABEL_PALETTE[availableLabels.length % LABEL_PALETTE.length];
     try {
-      await navigator.clipboard.writeText(window.location.href);
-      toast.success('Link copied');
-    } catch {
-      toast.error('Could not copy the link');
+      const created = await apiFetch<any>(`/repos/${owner}/${repo}/issues/labels`, {
+        method: 'POST',
+        body: JSON.stringify({ name, color }),
+      });
+      const label: LabelData = { id: created.id, name: created.name, color: created.color, description: created.description || '' };
+      setAvailableLabels((prev) => [...prev, label]);
+      await toggleLabel(label);
+      toast.success(`Label "${label.name}" created`);
+    } catch (err: any) {
+      toast.error(err?.message || 'Could not create the label');
     }
   };
+  const router = useRouter();
+  const deleteIssue = async () => {
+    const ok = await dialogs.confirm({
+      title: `Delete ${issueKeyOf(issueNumber)}?`,
+      description: `"${title}" and its comments, history and attachments will be deleted for everyone. Sub-issues stay. This can't be undone.`,
+      confirmText: 'Delete issue',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/repos/${owner}/${repo}/issues/${issueNumber}`, { method: 'DELETE' });
+      toast.success(`Deleted ${issueKeyOf(issueNumber)}`);
+      router.push(`/${owner}/${repo}/issues`);
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not delete this issue');
+    }
+  };
+
+  // Copy helpers for the side panel (link · id · branch), each with a Linear-style toast.
+  const copyText = async (text: string, what: string, hint: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(text, { description: hint, icon: <CopyIcon aria-hidden className="h-4 w-4" /> });
+    } catch {
+      toast.error(`Could not copy the ${what}`);
+    }
+  };
+  const copyLink = () => copyText(window.location.href, 'link', 'Link copied to clipboard.');
+  // A GitHub-style reference: works in commit messages, PRs and chat.
+  // The issue ID (DP-9) — works in commit messages, branch names, search and chat.
+  const issueRef = repoIdent ? issueKeyOf(issueNumber) : `${owner}/${repo}#${issueNumber}`;
+  const copyId = () => copyText(issueRef, 'ID', 'Issue ID copied to clipboard.');
+  // feature/<number>-<title words>, lower-case, at most ~60 characters.
+  const branchName = branchNameFor(repoIdent, issueNumber, title);
+  const copyBranch = () => copyText(branchName, 'branch name', 'Branch name copied to clipboard. Paste it into your favourite git client.');
   const openDocDialog = async () => {
     setShowDocDialog(true);
     setLoadingDocs(true);
@@ -1130,8 +1227,7 @@ export default function IssuePage() {
   const me = currentUser?.username ?? null;
 
   // Flat items inside the top bar's pressed-in group (they rise on hover, like the Documents header).
-  const wellItem = 'inset-well-item inline-flex h-[26px] items-center gap-1.5 rounded-[7px] px-2.5 text-[12.5px] font-medium text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-card data-[state=open]:text-foreground';
-  const wellIcon = 'inset-well-item grid h-[26px] w-[30px] place-items-center rounded-[7px] text-foreground/75 outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-card data-[state=open]:text-foreground';
+  const plainIcon = 'grid h-7 w-7 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground';
 
   // Top bar: back to Issues and where you are; the issue's actions (copy link · edit · more) with
   // Close / Reopen as the main button.
@@ -1150,73 +1246,41 @@ export default function IssuePage() {
           {repo}
         </Link>
         <span aria-hidden>/</span>
-        <span aria-current="page" className="shrink-0 font-semibold text-foreground">#{number}</span>
+        <span aria-current="page" className="shrink-0 font-semibold text-foreground">{issueKeyOf(number)}</span>
       </nav>
+      {/* Like Linear: star and ⋯ sit right after the issue's id. */}
       {issue && (
-        <div className="ml-auto flex shrink-0 items-center gap-2.5">
-          <div role="group" aria-label="Issue actions" className="inset-well inline-flex h-8 items-center gap-0.5 rounded-[10px] p-0.5">
-            <button type="button" onClick={copyLink} aria-label="Copy link" title="Copy link" className={wellIcon}>
-              <LinkIcon aria-hidden className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditTitle(title);
-                setIsEditingTitle(true);
-              }}
-              title="Edit the title"
-              className={wellItem}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <FavoriteStar
+            active={!!(favorites && findIssue(owner, repo, issueNumber))}
+            onToggle={() => toggleIssueFavorite(owner, repo, { number: issueNumber, title, state: issueState, status: currentStatusKey })}
+            what="this issue"
+            className={cn(plainIcon, favorites && findIssue(owner, repo, issueNumber) ? 'text-amber-400 hover:text-amber-400' : '')}
+            size="h-3.5 w-3.5"
+          />
+        <DropdownMenu>
+          <DropdownMenuTrigger ref={moreActionsRef} aria-label="More actions" title="More actions" className={plainIcon}>
+            <MoreHorizontal aria-hidden className="h-4 w-4" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="end"
+            onCloseAutoFocus={(e) => {
+              // Open the dialog once the menu has let go of focus, so the dialog's first field gets it.
+              if (!splitFromMenu.current) return;
+              e.preventDefault();
+              splitFromMenu.current = false;
+              splitOpenedFromMenu.current = true;
+              setSplitOpen(true);
+            }}
+          >
+            <DropdownMenuItem
+              className="cursor-pointer text-red-600 focus:bg-red-50 focus:text-red-700 dark:text-red-400 dark:focus:bg-red-950/40"
+              onClick={deleteIssue}
             >
-              <Pencil aria-hidden className="h-3.5 w-3.5" />
-              Edit
-            </button>
-            <DropdownMenu>
-              <DropdownMenuTrigger ref={moreActionsRef} aria-label="More actions" title="More actions" className={wellIcon}>
-                <MoreHorizontal aria-hidden className="h-4 w-4" />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                onCloseAutoFocus={(e) => {
-                  // Open the dialog once the menu has let go of focus, so the dialog's first field gets it.
-                  if (!splitFromMenu.current) return;
-                  e.preventDefault();
-                  splitFromMenu.current = false;
-                  splitOpenedFromMenu.current = true;
-                  setSplitOpen(true);
-                }}
-              >
-                <DropdownMenuItem className="cursor-pointer" onClick={startEditBody}>
-                  <Pencil className="mr-2 h-4 w-4" /> Edit description
-                </DropdownMenuItem>
-                <DropdownMenuItem className="cursor-pointer" onClick={copyLink}>
-                  <LinkIcon className="mr-2 h-4 w-4" /> Copy link
-                </DropdownMenuItem>
-                {issueState === 'open' && (
-                  <DropdownMenuItem className="cursor-pointer" onClick={() => { splitFromMenu.current = true; }}>
-                    <Split className="mr-2 h-4 w-4" /> Split into subtasks
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
-          <span aria-hidden className="h-5 w-px bg-foreground/15" />
-          <div className="inset-well inline-flex h-8 items-center rounded-[10px] p-0.5">
-            <button
-              type="button"
-              onClick={toggleIssueState}
-              disabled={checkingGates}
-              className="inline-flex h-[26px] items-center gap-1.5 rounded-[7px] bg-primary px-3 text-[12.5px] font-semibold text-primary-foreground shadow-[0_1px_2px_rgba(16,18,29,0.18)] outline-none transition-colors hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-            >
-              {checkingGates ? (
-                <Loader2 aria-hidden className="h-4 w-4 animate-spin" />
-              ) : issueState === 'open' ? (
-                <CheckCircle aria-hidden className="h-4 w-4" />
-              ) : (
-                <RotateCcw aria-hidden className="h-4 w-4" />
-              )}
-              {issueState === 'open' ? 'Close issue' : 'Reopen issue'}
-            </button>
-          </div>
+              <Trash2 className="mr-2 h-4 w-4" /> Delete issue
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
         </div>
       )}
     </header>
@@ -1229,7 +1293,7 @@ export default function IssuePage() {
         {topBar}
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <h1 className="mb-1 text-lg font-semibold">Issue not found</h1>
-          <p className="mb-4 text-sm text-muted-foreground">Issue #{number} doesn&apos;t exist or was removed.</p>
+          <p className="mb-4 text-sm text-muted-foreground">Issue {issueKeyOf(number)} doesn&apos;t exist or was removed.</p>
           <Link href={`/${owner}/${repo}/issues`} className="rounded-md border px-3 py-1.5 text-sm transition-colors hover:bg-muted">
             Back to Issues
           </Link>
@@ -1245,7 +1309,7 @@ export default function IssuePage() {
         {topBar}
         <div className="flex flex-col items-center justify-center py-24 text-center">
           <Loader2 className="mb-3 h-6 w-6 animate-spin text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">Loading issue #{number}…</p>
+          <p className="text-sm text-muted-foreground">Loading issue {issueKeyOf(number)}…</p>
         </div>
       </div>
     );
@@ -1322,9 +1386,9 @@ export default function IssuePage() {
         return ev.statusFrom
           ? <>moved from <Strong>{statusLabel(ev.statusFrom)}</Strong> to <Strong>{statusLabel(ev.statusTo || '')}</Strong></>
           : <>moved to <Strong>{statusLabel(ev.statusTo || '')}</Strong></>;
-      case 'closed': return <>closed the issue</>;
-      case 'reopened': return <>reopened the issue</>;
-      case 'created': return <>created the issue</>;
+      case 'closed': return <>closed</>;
+      case 'reopened': return <>reopened</>;
+      case 'created': return <>created</>;
       case 'priority_changed': {
         const p = ev.newPriority as Priority | null | undefined;
         return p ? <>set priority to <Strong>{PRIORITY_META[p]?.label ?? p}</Strong></> : <>removed the priority</>;
@@ -1353,49 +1417,208 @@ export default function IssuePage() {
   const renderChange = (ev: TimelineEvent, joinUp: boolean, joinDown: boolean) => {
     const why = ev.type === 'status_changed' ? ev.statusWhy : null;
     return (
-      <div key={ev.id} className="flex items-stretch gap-3 text-[13px] text-muted-foreground">
+      // pl-[17px] + gap-2: the icon sits on the same vertical line as a comment's avatar
+      // (card border 1px + px-4), and the name lines up with the comment author's name.
+      <div key={ev.id} className="flex items-stretch gap-2 pl-[17px] text-[13px] font-medium text-muted-foreground">
         <div className="relative flex w-5 shrink-0 justify-center">
           {joinUp && <span aria-hidden className="absolute left-1/2 top-0 h-[9px] w-px -translate-x-1/2 bg-border" />}
           {joinDown && <span aria-hidden className="absolute bottom-0 left-1/2 top-[27px] w-px -translate-x-1/2 bg-border" />}
           <span aria-hidden className="relative mt-[9px] grid h-[18px] w-[18px] place-items-center">{changeIcon(ev)}</span>
         </div>
         <p className={cn('min-w-0 flex-1 py-2 leading-5', ev.undoneAt && 'line-through')}>
-          <Strong>{nameOf(ev)}</Strong>{agentMark(ev)} {describe(ev)}
+          <span className="text-foreground/70">{nameOf(ev)}</span>{agentMark(ev)} {describe(ev)}
           {why && (
             <span title={why} className="ml-1 inline-flex translate-y-[2px] text-muted-foreground/80">
               <ActInfo aria-label={why} className="h-3.5 w-3.5" />
             </span>
           )}
-          <span className="text-muted-foreground/80"> · {relativeTime(ev.createdAt)}</span>
+          <span className="text-muted-foreground/80" title={new Date(ev.createdAt).toLocaleString()}> · {relativeTime(ev.createdAt)}</span>
           {ev.undoneAt && <span className="ml-1 text-xs no-underline">(undone)</span>}
         </p>
       </div>
     );
   };
-  const renderComment = (ev: TimelineEvent) => (
-    <div key={ev.id} className="my-3 rounded-xl border border-border bg-card px-4 py-3 shadow-[0_1px_2px_rgba(16,18,29,0.05)]">
-      <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[13px]">
-        <span aria-hidden className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-accent text-[9px] font-semibold text-accent-foreground">
-          {nameOf(ev).slice(0, 2).toUpperCase()}
+  // ---- Comment actions: react, reply, delete ----
+  const commentsUrl = `/repos/${owner}/${repo}/issues/${issueNumber}/comments`;
+  const canDeleteComment = (ev: TimelineEvent) => ev.user.username === 'you' || ev.user.username === me || repoStatuses.canManage;
+  const reactTo = async (ev: TimelineEvent, emoji: string) => {
+    const bump = (list: CommentReaction[] = []): CommentReaction[] => {
+      const hit = list.find((r) => r.emoji === emoji);
+      if (!hit) return [...list, { emoji, count: 1, mine: true, users: me ? [me] : [] }];
+      const count = hit.count + (hit.mine ? -1 : 1);
+      return count <= 0 ? list.filter((r) => r.emoji !== emoji) : list.map((r) => (r.emoji === emoji ? { ...r, count, mine: !r.mine } : r));
+    };
+    setTimeline((prev) => prev.map((e) => (e.id === ev.id ? { ...e, reactions: bump(e.reactions) } : e)));
+    try {
+      const res = await apiFetch<{ reactions: CommentReaction[] }>(`${commentsUrl}/${ev.id}/reactions`, { method: 'POST', body: JSON.stringify({ emoji }) });
+      setTimeline((prev) => prev.map((e) => (e.id === ev.id ? { ...e, reactions: res?.reactions ?? [] } : e)));
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not react');
+      setTimeline((prev) => prev.map((x) => (x.id === ev.id ? { ...x, reactions: ev.reactions } : x)));
+    }
+  };
+  const removeComment = async (ev: TimelineEvent) => {
+    const replies = timeline.filter((e) => e.parentId === ev.id).length;
+    const ok = await dialogs.confirm({
+      title: ev.parentId ? 'Delete this reply?' : 'Delete this comment?',
+      description: replies
+        ? `Its ${replies} ${replies === 1 ? 'reply' : 'replies'} will be deleted too. This can't be undone.`
+        : "This can't be undone.",
+      confirmText: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`${commentsUrl}/${ev.id}`, { method: 'DELETE' });
+      setTimeline((prev) => prev.filter((e) => e.id !== ev.id && e.parentId !== ev.id));
+      toast.success(ev.parentId ? 'Reply deleted' : 'Comment deleted');
+    } catch (e: any) {
+      toast.error(e?.message || 'Could not delete the comment');
+    }
+  };
+  const sendReply = async (parent: TimelineEvent) => {
+    const body = (replyDrafts[parent.id] || '').trim();
+    if (!body) return;
+    const tempId = `t-${Date.now()}`;
+    setTimeline((prev) => [...prev, { id: tempId, type: 'comment', user: { username: me || 'you', avatarUrl: null }, body, parentId: parent.id, reactions: [], createdAt: new Date().toISOString() }]);
+    setReplyDrafts((d) => ({ ...d, [parent.id]: '' }));
+    try {
+      const created = await apiFetch<any>(commentsUrl, { method: 'POST', body: JSON.stringify({ body, parent_id: parent.id }) });
+      setTimeline((prev) => prev.map((e) => (e.id === tempId ? { ...e, id: created.id, createdAt: created.created_at } : e)));
+    } catch (e: any) {
+      setTimeline((prev) => prev.filter((x) => x.id !== tempId));
+      setReplyDrafts((d) => ({ ...d, [parent.id]: body }));
+      toast.error(e?.message || 'Could not post the reply');
+    }
+  };
+  const copyCommentLink = (ev: TimelineEvent) =>
+    copyText(`${window.location.origin}${window.location.pathname}#comment-${ev.id}`, 'link', 'Link to the comment copied to clipboard.');
+
+  const actionBtn = 'grid h-7 w-7 place-items-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground';
+  // Hover actions on a comment (or reply): react · reply · ⋯ (copy link, delete).
+  const commentActions = (ev: TimelineEvent, threadId: string) => (
+    <div className={cn('ml-auto flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover/c:opacity-100',
+      reactOpen === ev.id && 'opacity-100')}>
+      <Popover open={reactOpen === ev.id} onOpenChange={(o) => setReactOpen(o ? ev.id : null)}>
+        <PopoverTrigger aria-label="Add reaction" title="Add reaction" className={actionBtn}>
+          <SmilePlus aria-hidden className="h-4 w-4" />
+        </PopoverTrigger>
+        <PopoverContent align="end" className="w-auto p-0">
+          <EmojiPicker onPick={(e) => { setReactOpen(null); reactTo(ev, e); }} />
+        </PopoverContent>
+      </Popover>
+      <button type="button" aria-label="Reply" title="Reply" className={actionBtn}
+        onClick={() => { setReplyOpen(threadId); setTimeout(() => document.getElementById(`reply-${threadId}`)?.focus(), 30); }}>
+        <ReplyIcon aria-hidden className="h-4 w-4" />
+      </button>
+      <DropdownMenu>
+        <DropdownMenuTrigger aria-label="Comment options" title="Comment options" className={actionBtn}>
+          <MoreHorizontal aria-hidden className="h-4 w-4" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem className="cursor-pointer" onClick={() => copyCommentLink(ev)}>
+            <LinkIcon className="mr-2 h-4 w-4" /> Copy link
+          </DropdownMenuItem>
+          {canDeleteComment(ev) && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="cursor-pointer text-red-600 focus:bg-red-50 focus:text-red-700 dark:text-red-400 dark:focus:bg-red-950/40"
+                onClick={() => removeComment(ev)}>
+                <Trash2 className="mr-2 h-4 w-4" /> Delete
+              </DropdownMenuItem>
+            </>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  );
+  const reactionChips = (ev: TimelineEvent) => !!ev.reactions?.length && (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {ev.reactions.map((r) => (
+        <button key={r.emoji} type="button" onClick={() => reactTo(ev, r.emoji)} aria-pressed={r.mine}
+          title={r.users.length ? `${r.users.join(', ')} reacted with ${r.emoji}` : undefined}
+          className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[12px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
+            r.mine ? 'border-primary/40 bg-primary/10' : 'border-border bg-card hover:bg-muted')}>
+          <span aria-hidden className="text-[13px] leading-none">{r.emoji}</span>
+          <span className="font-semibold tabular-nums text-muted-foreground">{r.count}</span>
+        </button>
+      ))}
+    </div>
+  );
+  const commentHead = (ev: TimelineEvent, threadId: string) => (
+    <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[14px]">
+      <span aria-hidden className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-accent text-[9px] font-semibold text-accent-foreground">
+        {nameOf(ev).slice(0, 2).toUpperCase()}
+      </span>
+      <span className="font-medium text-foreground">{nameOf(ev)}</span>
+      {ev.actorType === 'agent' && (
+        <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
+          <ActBot aria-hidden className="h-3 w-3" />agent
         </span>
-        <span className="font-medium text-foreground">{nameOf(ev)}</span>
-        {ev.actorType === 'agent' && (
-          <span className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1 text-[10.5px] font-medium text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
-            <ActBot aria-hidden className="h-3 w-3" />agent
-          </span>
-        )}
-        <span className="text-muted-foreground" title={new Date(ev.createdAt).toLocaleString()}>{relativeTime(ev.createdAt)}</span>
-        {ev.addressedAt && <AddressedMark by={ev.addressedById ? usernameForId(ev.addressedById) : null} />}
-      </div>
+      )}
+      <span className="text-[13px] text-muted-foreground" title={new Date(ev.createdAt).toLocaleString()}>{relativeTime(ev.createdAt)}</span>
+      {ev.addressedAt && <AddressedMark by={ev.addressedById ? usernameForId(ev.addressedById) : null} />}
+      {!ev.id.startsWith('t-') && commentActions(ev, threadId)}
+    </div>
+  );
+  const commentBody = (ev: TimelineEvent) => (
+    <>
       <div
-        className={cn('prose prose-sm max-w-none text-[13px] leading-[1.55] text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5',
+        className={cn('prose prose-sm max-w-none text-[14px] leading-[1.6] text-foreground [&_br:has(+li)]:hidden [&_li+br]:hidden [&_li]:my-0.5',
           '[&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-1.5 [&_h1]:mb-1.5 [&_h1]:mt-3 [&_h1]:text-[17px] [&_h2]:mb-1 [&_h2]:mt-3 [&_h2]:text-[15px] [&_h3]:mb-1 [&_h3]:mt-2.5 [&_h3]:text-[14px]',
           '[&_pre]:my-2 [&_pre]:text-[12px] [&_table]:text-[12.5px] [&_img]:my-2 [&_img]:max-h-80 [&_img]:rounded-md [&_img]:border [&_.task-list-item]:list-none [&_.task-list-item_input]:mr-1.5')}
         dangerouslySetInnerHTML={{ __html: renderMarkdown(ev.body || '', { mentions: true }) }}
       />
       <AttachmentList attachments={ev.attachments as any} />
-    </div>
+      {reactionChips(ev)}
+    </>
   );
+  const renderComment = (ev: TimelineEvent) => {
+    const replies = timeline.filter((e) => e.type === 'comment' && e.parentId === ev.id);
+    const showReplyBox = replies.length > 0 || replyOpen === ev.id;
+    const draft = replyDrafts[ev.id] || '';
+    return (
+      <div key={ev.id} id={`comment-${ev.id}`} className="my-3 overflow-hidden rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(16,18,29,0.05)]">
+        <div className="group/c px-4 py-3">
+          {commentHead(ev, ev.id)}
+          {commentBody(ev)}
+        </div>
+        {/* Replies, like Linear: the text is indented to line up with the name, and the lines between
+            replies start there too (the first one spans the card). */}
+        {replies.map((r, i) => (
+          <div key={r.id} id={`comment-${r.id}`}
+            className={cn('group/c relative px-4 py-3',
+              i === 0 ? 'border-t border-border/70' : 'before:absolute before:left-11 before:right-0 before:top-0 before:h-px before:bg-border/70')}>
+            {commentHead(r, ev.id)}
+            <div className="pl-7">{commentBody(r)}</div>
+          </div>
+        ))}
+        {showReplyBox && (
+          <div className="flex items-center gap-2 border-t border-border/70 bg-muted/20 px-4 py-2">
+            <span aria-hidden className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-accent text-[9px] font-semibold text-accent-foreground">
+              {(me || 'you').slice(0, 2).toUpperCase()}
+            </span>
+            <input
+              id={`reply-${ev.id}`}
+              value={draft}
+              onChange={(e) => setReplyDrafts((d) => ({ ...d, [ev.id]: e.target.value }))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void sendReply(ev); }
+                if (e.key === 'Escape' && !draft && !replies.length) setReplyOpen(null);
+              }}
+              placeholder="Leave a reply…"
+              aria-label="Leave a reply"
+              className="h-8 min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-muted-foreground"
+            />
+            <button type="button" onClick={() => sendReply(ev)} disabled={!draft.trim()} aria-label="Send reply" title="Send reply"
+              className="grid h-7 w-7 place-items-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40">
+              <SendIcon aria-hidden className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const visibleTimeline = timelineView.filter(
     (item) => activityFilter === 'all' || (activityFilter === 'comments') === (item.event.type === 'comment'),
@@ -1404,6 +1627,7 @@ export default function IssuePage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
       {topBar}
+      {dialogs.node}
       {flow?.phases && (
         <CustomizePhasesDialog owner={owner} repo={repo} issueNumber={issueNumber} phases={flow.phases}
           open={customizeOpen} onOpenChange={setCustomizeOpen} onSaved={onFlowChanged}
@@ -1428,7 +1652,7 @@ export default function IssuePage() {
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
         {/* The issue: title, description, the agent's work, then the activity and a comment box. */}
         <div className="min-w-0 flex-1 lg:overflow-y-auto">
-          <div ref={contentRef} className="mx-auto w-full max-w-[980px] space-y-6 px-6 pb-10 pt-6 lg:px-8">
+          <div ref={contentRef} className="mx-auto w-full max-w-[980px] space-y-6 px-8 pb-10 pt-8 lg:px-14">
             <div>
               {isEditingTitle ? (
                 <div className="flex items-center gap-2">
@@ -1450,7 +1674,11 @@ export default function IssuePage() {
                   </Button>
                 </div>
               ) : (
-                <h1 className="text-[22px] font-bold leading-7 tracking-tight">
+                <h1
+                  className="-mx-1.5 cursor-text rounded-md px-1.5 text-[22px] font-bold leading-7 tracking-tight transition-colors hover:bg-muted/60"
+                  title="Click to edit the title"
+                  onClick={() => { setEditTitle(title); setIsEditingTitle(true); }}
+                >
                   {title}
                 </h1>
               )}
@@ -1464,7 +1692,7 @@ export default function IssuePage() {
                       title={issue.parent.title}
                       className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      Subtask of #{issue.parent.number}
+                      Subtask of {issueKeyOf(issue.parent.number)}
                     </Link>
                   )}
                   {issue.parent && flow?.people.holder && <span aria-hidden>·</span>}
@@ -1625,27 +1853,38 @@ export default function IssuePage() {
             {/* Activity — comments and changes, then the comment box. */}
             <section aria-labelledby="issue-activity">
               <div className="mb-3 flex items-center gap-3">
-                <h2 id="issue-activity" className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+                <h2 id="issue-activity" className="text-[15px] font-semibold tracking-tight text-foreground">
                   Activity
                 </h2>
-                <div role="group" aria-label="Show in activity" className="flex items-center gap-1">
-                  {(['all', 'comments', 'changes'] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      aria-pressed={activityFilter === f}
-                      onClick={() => setActivityFilter(f)}
-                      className={cn(
-                        'h-6 rounded-full px-2.5 text-[11.5px] font-medium capitalize outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring',
-                        activityFilter === f ? 'bg-foreground text-background' : 'bg-muted text-muted-foreground hover:text-foreground',
-                      )}
+                {/* Right end, like Linear: a quiet filter menu, then Subscribe / Unsubscribe and who is subscribed. */}
+                <div className="ml-auto flex items-center gap-1.5">
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      aria-label={`Show in activity: ${ACTIVITY_FILTERS.find((x) => x.key === activityFilter)!.label}`}
+                      className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[12.5px] font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground"
                     >
-                      {f}
-                    </button>
-                  ))}
+                      <ListFilter aria-hidden className="h-3.5 w-3.5" />
+                      {ACTIVITY_FILTERS.find((x) => x.key === activityFilter)!.label}
+                      <ChevronDown aria-hidden className="h-3 w-3 opacity-60" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" className="w-[190px]">
+                      {ACTIVITY_FILTERS.map((f) => {
+                        const n = f.key === 'all' ? timelineView.length
+                          : timelineView.filter((it) => (f.key === 'comments') === (it.event.type === 'comment')).length;
+                        return (
+                          <DropdownMenuItem key={f.key} className="cursor-pointer gap-2" onClick={() => setActivityFilter(f.key)}>
+                            <span className={cn('flex-1', activityFilter === f.key && 'font-semibold')}>{f.label}</span>
+                            <span className="text-[11.5px] tabular-nums text-muted-foreground">{n}</span>
+                            <Check aria-hidden className={cn('h-3.5 w-3.5 text-primary', activityFilter !== f.key && 'invisible')} />
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <span aria-hidden className="mx-1 h-3.5 w-px bg-border" />
+                  {/* Subscribe / Unsubscribe, and who is subscribed (they hear about this issue's changes). */}
+                  <IssueSubscribers owner={owner} repo={repo} issueNumber={issueNumber} me={me} refreshKey={timeline.length} />
                 </div>
-                {/* Subscribe / Unsubscribe, and who is subscribed (they hear about this issue's changes). */}
-                <IssueSubscribers owner={owner} repo={repo} issueNumber={issueNumber} me={me} refreshKey={timeline.length} />
               </div>
               <div>
                 {visibleTimeline.length === 0 && activityFilter !== 'all' && (
@@ -1708,6 +1947,19 @@ export default function IssuePage() {
         {/* Side panel: who's on it, the issue's fields, what it links to, and its development. */}
         <aside aria-label="Issue details" className="shrink-0 border-t border-border lg:w-[320px] lg:overflow-y-auto lg:border-l lg:border-t-0">
           <div className="space-y-5 px-4 py-4">
+            {/* Quick copy, like Linear's side panel: link · issue ID · git branch name. */}
+            <div className="-mb-2 -mt-1 flex justify-end gap-1.5">
+              {([
+                { label: 'Copy link', onClick: copyLink, icon: LinkIcon },
+                { label: `Copy ID (${issueRef})`, onClick: copyId, icon: Hash },
+                { label: `Copy branch name (${branchName})`, onClick: copyBranch, icon: GitBranch },
+              ] as const).map(({ label, onClick, icon: Icon }) => (
+                <button key={label} type="button" onClick={onClick} aria-label={label} title={label}
+                  className="grid h-8 w-8 place-items-center rounded-full bg-muted/70 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                  <Icon aria-hidden className="h-3.5 w-3.5" />
+                </button>
+              ))}
+            </div>
             {flow && (
               <>
                 <WhoSection owner={owner} repo={repo} issueNumber={issueNumber} next={flow} onChanged={onFlowChanged} />
@@ -1837,7 +2089,7 @@ export default function IssuePage() {
                       <DropdownMenuContent align="end">
                                           {availableLabels.length === 0 && (
                                             <DropdownMenuItem className="text-muted-foreground opacity-60">
-                                              No labels in this repo
+                                              No labels in this project
                                             </DropdownMenuItem>
                                           )}
                                           {availableLabels.map((l) => (
@@ -1858,6 +2110,13 @@ export default function IssuePage() {
                                               </div>
                                             </DropdownMenuItem>
                                           ))}
+                                          <DropdownMenuSeparator />
+                                          <DropdownMenuItem className="cursor-pointer text-muted-foreground" onClick={createLabel}>
+                                            <div className="flex items-center gap-2 w-full">
+                                              <Plus className="h-3.5 w-3.5" />
+                                              <span>New label…</span>
+                                            </div>
+                                          </DropdownMenuItem>
                                         </DropdownMenuContent>
                   </DropdownMenu>
                 ))}

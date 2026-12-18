@@ -93,7 +93,7 @@ export default function LabelsPage() {
           name: l.name,
           description: l.description || '',
           color: l.color,
-          issueCount: 0,
+          issueCount: l.issue_count ?? 0,
         }));
         setLabels(mapped);
       })

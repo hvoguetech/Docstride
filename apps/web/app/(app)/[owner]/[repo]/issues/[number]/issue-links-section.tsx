@@ -7,6 +7,7 @@ import { Plus, X, Loader2, Link2 } from 'lucide-react';
 import { SideAction, SideSection } from './side-section';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
+import { useIssueKey } from '@/lib/issue-key';
 
 // Linked-issues panel (atlas #256). Renders the five relationship buckets from GET /links and
 // lets a human add/remove links, reusing the existing /links + /parent endpoints. Directions:
@@ -42,6 +43,7 @@ export function IssueLinksSection({
   /** Subtask rollup from the issue (done = closed or dev done). */
   subtasks?: { total: number; done: number; open: number } | null;
 }) {
+  const issueKeyOf = useIssueKey();
   const [links, setLinks] = useState<Links | null>(null);
   const [adding, setAdding] = useState(false);
   const [type, setType] = useState<(typeof ADD_TYPES)[number]['key']>('blocks');
@@ -216,7 +218,7 @@ export function IssueLinksSection({
                       href={`/${owner}/${repo}/issues/${it.number}`}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-sm hover:text-primary"
                     >
-                      <span className="shrink-0 text-muted-foreground">#{it.number}</span>
+                      <span className="shrink-0 text-muted-foreground">{issueKeyOf(it.number)}</span>
                       <span className="truncate">{it.title}</span>
                       {it.status === 'closed' && <span className="shrink-0 text-[10px] text-muted-foreground">(closed)</span>}
                     </Link>

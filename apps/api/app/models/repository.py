@@ -128,6 +128,10 @@ class Repository(Base):
         nullable=True
     )
 
+    # The short key in front of this project's issue numbers (DP-9), like Linear's team key. 2–6 capital letters
+    # and digits; unique per workspace (or per owner for personal projects). See services/repo_identifier.py.
+    identifier = Column(String(6), nullable=True, index=True)
+
     # Relationships
     owner = relationship("User", backref="repositories")
     workspace = relationship("Workspace", backref="repositories")
@@ -176,3 +180,17 @@ class RepositoryMember(Base):
 
     def __repr__(self) -> str:
         return f"<RepositoryMember(repository_id={self.repository_id}, user_id={self.user_id})>"
+
+
+class RepositoryIdentifierAlias(Base):
+    """An old identifier of a project, kept after a rename so CAN-12 links, search and commits still resolve."""
+
+    __tablename__ = "repository_identifier_aliases"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    repository_id = Column(UUID(as_uuid=True), ForeignKey("repositories.id", ondelete="CASCADE"),
+                           nullable=False, index=True)
+    identifier = Column(String(6), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+    __table_args__ = (UniqueConstraint("repository_id", "identifier", name="uq_repo_identifier_alias"),)

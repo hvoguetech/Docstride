@@ -24,7 +24,7 @@ from ..models.linked_commit import LinkedCommit
 from ..models.linked_pr import LinkedPullRequest
 from ..models.repository_github_link import RepositoryGitHubLink
 from . import activity_log
-from .issue_ref_parser import Ref, QUALIFIED, BEAD, BARE, parse_references
+from .issue_ref_parser import Ref, QUALIFIED, BEAD, BARE, KEY, parse_references
 
 # Matches "#123" issue references. We intentionally accept any #N token (not just
 # "fixes #N"): GitHub itself links every #N whose number resolves to an issue, and
@@ -136,6 +136,12 @@ def resolve_refs(
                         Repository.workspace_id == workspace_id)  # auth: same workspace
                 .first()
             )
+        elif ref.kind == KEY:
+            # DP-9: the project with that identifier (or old alias) in this workspace, then issue 9.
+            from .repo_identifier import find_repositories
+            for project in find_repositories(db, ref.project, workspace_id=workspace_id):
+                _remember(db.query(Issue).filter(Issue.repository_id == project.id,
+                                                 Issue.number == ref.number).first())
         elif ref.kind == BARE:
             if bare_project is not None:
                 _remember(db.query(Issue).filter(Issue.repository_id == bare_project.id,

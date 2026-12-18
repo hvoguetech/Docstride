@@ -13,6 +13,7 @@ import {
   Kanban,
   LayoutGrid,
   Target,
+  Tag,
   FileText,
   Calendar,
   Settings,
@@ -140,6 +141,11 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
       title: 'Milestones',
       href: `/${owner}/${repo}/milestones`,
       icon: Target
+    },
+    {
+      title: 'Labels',
+      href: `/${owner}/${repo}/labels`,
+      icon: Tag
     },
     // 'Governance' moved into the workspace nav — governance is workspace-scoped now (proposals/decisions
     // per workspace, atlas #644). The repo /governance URL still resolves for repo-scoped directions.

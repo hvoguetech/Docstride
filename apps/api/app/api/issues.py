@@ -431,7 +431,20 @@ async def list_labels(
     """List all labels in a repository."""
     repository = get_repository_or_404(owner, repo, db, current_user)
     labels = db.query(Label).filter(Label.repository_id == repository.id).order_by(Label.name).all()
-    return [LabelResponse.from_orm(label) for label in labels]
+    # One grouped count over the label link table, so the Labels page can show "N issues" per label.
+    from ..models.issue import issue_label_table as il
+    counts = dict(
+        db.query(il.c.label_id, func.count(il.c.issue_id))
+        .filter(il.c.label_id.in_([l.id for l in labels]))
+        .group_by(il.c.label_id)
+        .all()
+    ) if labels else {}
+    out = []
+    for label in labels:
+        r = LabelResponse.from_orm(label)
+        r.issue_count = int(counts.get(label.id, 0))
+        out.append(r)
+    return out
 
 
 @router.patch("/labels/{label_id}", response_model=LabelResponse)
@@ -827,6 +840,32 @@ async def remove_issue_link(
         removed = issue_graph.remove_link(db, issue.id, target.id, "related")
     db.commit()
     return {"status": "unlinked" if removed else "noop", "removed": removed}
+
+
+@router.delete("/{number}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_issue(
+    owner: str,
+    repo: str,
+    number: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Delete an issue for good (the issue page's ⋯ menu). Allowed for the workspace's owners and admins
+    and for the person who created it. Its comments, history, subscribers, favourites and links go with it
+    (database cascades); its sub-issues stay, just without a parent. Nothing is renumbered."""
+    repository = get_repository_or_404(owner, repo, db, current_user)
+    issue = _issue_or_404(repository, number, db)
+    if not (repo_statuses.can_manage(db, repository, current_user) or issue.author_id == current_user.id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the person who created this issue, or a workspace owner or admin, can delete it.",
+        )
+    issue_id = issue.id
+    db.expunge(issue)
+    # Core delete: the database's ON DELETE rules remove (or detach) everything that points at it.
+    db.query(Issue).filter(Issue.id == issue_id).delete(synchronize_session=False)
+    db.commit()
+    return None
 
 
 class SimilarQuery(BaseModel):
@@ -1445,10 +1484,13 @@ async def list_comments(
         .order_by(Comment.created_at)\
         .all()
 
+    from .comment_actions import reactions_by_comment
+    reacts = reactions_by_comment(db, [c.id for c in comments], current_user)
     result = []
     for comment in comments:
         resp = CommentResponse.from_orm(comment)
         resp.attachments = attachments.serialized_for(db, "issue_comment", comment.id, owner, repo)
+        resp.reactions = reacts.get(comment.id, [])
         result.append(resp)
     return result
 
@@ -1481,6 +1523,13 @@ async def create_comment(
     step_id = comment_dict.pop("step_id", None)
     if step_id is not None:
         comment_dict["meta"] = {"step_id": str(step_id)}
+    parent_id = comment_dict.pop("parent_id", None)
+    if parent_id is not None:
+        parent = db.query(Comment).filter(Comment.id == parent_id, Comment.issue_id == issue.id).first()
+        if parent is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The comment you replied to was not found")
+        # One level deep: a reply to a reply joins the same thread.
+        comment_dict["parent_id"] = parent.parent_id or parent.id
     comment = Comment(
         **comment_dict,
         issue_id=issue.id,

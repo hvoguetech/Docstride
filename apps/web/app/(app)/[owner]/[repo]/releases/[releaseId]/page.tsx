@@ -57,6 +57,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { ReleaseAcChecklist } from './release-ac-checklist';
+import { useIssueKey } from '@/lib/issue-key';
 
 // Map Dolt bead response to the shape the UI expects
 function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId: string): any {
@@ -186,6 +187,7 @@ function MilestoneAssign({ owner, repo, number, value, milestones, onDone }: {
 }
 
 export default function ReleaseDetailPage() {
+  const issueKeyOf = useIssueKey();
   const params = useParams();
   const owner = params.owner as string;
   const repo = params.repo as string;
@@ -915,7 +917,7 @@ export default function ReleaseDetailPage() {
                           {issue.title}
                         </Link>
                         <span className="text-xs text-muted-foreground flex-shrink-0">
-                          #{issue.number}
+                          {issueKeyOf(issue.number)}
                         </span>
                         {issue.labels.map((label: any) => (
                           <span
@@ -996,7 +998,7 @@ export default function ReleaseDetailPage() {
                           {issue.title}
                         </Link>
                         <span className="text-xs text-muted-foreground flex-shrink-0">
-                          #{issue.number}
+                          {issueKeyOf(issue.number)}
                         </span>
                       </div>
                       <div className="flex items-center space-x-3 flex-shrink-0">
@@ -1110,7 +1112,7 @@ export default function ReleaseDetailPage() {
                               href={`/${owner}/${repo}/issues/${i.number}`}
                               className="hover:underline truncate min-w-0"
                             >
-                              <span className="text-xs text-muted-foreground mr-1">#{i.number}</span>
+                              <span className="text-xs text-muted-foreground mr-1">{issueKeyOf(i.number)}</span>
                               {i.title}
                             </Link>
                             {i.release_added_at && (
@@ -1278,7 +1280,7 @@ export default function ReleaseDetailPage() {
                 >
                   <div className="flex items-center gap-2 min-w-0 flex-1">
                     <Circle className="h-4 w-4 text-green-500 flex-shrink-0" />
-                    <span className="text-xs text-muted-foreground flex-shrink-0">#{issue.number}</span>
+                    <span className="text-xs text-muted-foreground flex-shrink-0">{issueKeyOf(issue.number)}</span>
                     <span className="text-sm font-medium truncate">{issue.title}</span>
                     {(issue.labels || []).slice(0, 2).map((l: any) => (
                       <Badge
@@ -1477,7 +1479,7 @@ export default function ReleaseDetailPage() {
                 <div key={iss.number} className="rounded-md border p-2.5">
                   <div className="flex items-center gap-2 text-sm">
                     <Badge variant="secondary" className="text-[10px]">{iss.type}</Badge>
-                    <span className="font-medium">#{iss.number} {iss.title}</span>
+                    <span className="font-medium">{issueKeyOf(iss.number)} {iss.title}</span>
                     <span className="text-[11px] text-muted-foreground">· {iss.state}</span>
                   </div>
                   {(iss.prs?.length > 0 || iss.commits?.length > 0 || iss.docs?.length > 0) && (

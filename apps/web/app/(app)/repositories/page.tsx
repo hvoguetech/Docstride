@@ -7,6 +7,8 @@ import Link from 'next/link';
 import { useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { ProjectActions } from './project-actions';
+import { FavoriteStar } from '@/components/favorites/favorite-star';
+import { findRepo, toggleRepoFavorite, useFavorites } from '@/lib/favorites';
 import { openNewProject } from '@/lib/new-project-events';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -21,6 +23,7 @@ interface Repository {
   description: string | null;
   visibility: string;
   workspace_id?: string | null;   // null: a personal project, only its owner can open it
+  identifier?: string | null;     // issue-ID prefix (DP in DP-9)
   created_at: string;
   updated_at: string;
   owner?: { username: string; email: string };
@@ -53,6 +56,7 @@ export default function ProjectsPage() {
       || (r.owner?.username ?? '').toLowerCase().includes(needle);
   });
   const repoHref = (r: Repository) => `/${r.owner?.username}/${r.name}/issues`;
+  const favs = useFavorites();
 
   return (
     // Edge to edge, like the Issues list: the headline, the search, the tabs, then the projects.
@@ -105,12 +109,6 @@ export default function ProjectsPage() {
           </RepoEmpty>
         ) : (
           <div>
-            <div className="flex items-center gap-3.5 px-3 pb-2 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-              <span aria-hidden className="w-[18px] shrink-0" />
-              <span className="flex-1">Project</span>
-              <span className="hidden w-[120px] shrink-0 text-right sm:block">Updated</span>
-              <span aria-hidden className="w-7 shrink-0" />
-            </div>
             <div className="overflow-hidden rounded-xl border border-border">
               {filteredRepos.map((repo) => (
                 <div
@@ -128,6 +126,15 @@ export default function ProjectsPage() {
                       >
                         <span className="font-normal text-muted-foreground">{repo.owner?.username}/</span>{repo.name}
                       </Link>
+                      {repo.owner?.username && (
+                        <FavoriteStar
+                          active={!!(favs && findRepo(repo.owner.username, repo.name))}
+                          onToggle={() => toggleRepoFavorite(repo.owner!.username, repo.name)}
+                          what={repo.name}
+                          className={cn('h-6 w-6 shrink-0', !(favs && findRepo(repo.owner.username, repo.name)) && 'opacity-50 hover:opacity-100')}
+                          size="h-[15px] w-[15px]"
+                        />
+                      )}
                       <span
                         className={cn(
                           'inline-flex h-[19px] shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold leading-none',
@@ -156,10 +163,10 @@ export default function ProjectsPage() {
                   <span className="hidden w-[120px] shrink-0 text-right text-[12.5px] text-muted-foreground sm:block">
                     {formatDate(repo.updated_at)}
                   </span>
-                  {/* Rename / Delete — your own projects only (the API refuses anyone else). */}
+                  {/* Edit / Delete — your own projects only (the API refuses anyone else). */}
                   {user && repo.owner_id === user.id && repo.owner?.username ? (
                     <ProjectActions
-                      project={{ name: repo.name, description: repo.description, owner: repo.owner.username, workspaceId: repo.workspace_id ?? null }}
+                      project={{ id: repo.id, name: repo.name, description: repo.description, owner: repo.owner.username, workspaceId: repo.workspace_id ?? null, identifier: repo.identifier ?? null }}
                       onChanged={refetch}
                     />
                   ) : (

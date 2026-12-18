@@ -25,6 +25,8 @@ class LabelResponse(LabelBase):
     id: uuid.UUID
     repository_id: uuid.UUID
     created_at: datetime
+    # How many issues carry the label (filled by the label list; None elsewhere).
+    issue_count: Optional[int] = None
 
     class Config:
         from_attributes = True
@@ -181,6 +183,7 @@ class IssueResponse(IssueBase):
     id: uuid.UUID
     repository_id: uuid.UUID
     number: int
+    identifier: Optional[str] = None  # the issue ID, e.g. DP-9 (project identifier + number)
     type: str = "task"  # work type: task | bug | feature | epic | chore | ticket
     state: IssueState
     status: Optional[str] = None  # board status: a status key of the repository (GET .../statuses)
@@ -250,6 +253,8 @@ class CommentCreate(CommentBase):
     # Comment on a plan step (agent work journal): shows under the step and reaches the agent via
     # get_feedback.
     step_id: Optional[uuid.UUID] = None
+    # A reply to this comment (replies to a reply attach to its top-level comment).
+    parent_id: Optional[uuid.UUID] = None
 
 
 class CommentUpdate(BaseModel):
@@ -272,6 +277,8 @@ class CommentResponse(CommentBase):
     meta: Optional[dict] = None
     addressed_at: Optional[datetime] = None
     addressed_by_id: Optional[uuid.UUID] = None
+    parent_id: Optional[uuid.UUID] = None          # set on replies
+    reactions: List[dict] = []                     # [{emoji, count, mine, users}] (populated by the handler)
 
     class Config:
         from_attributes = True

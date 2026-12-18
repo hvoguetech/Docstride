@@ -153,7 +153,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => { if (!showTopBar) setAskOpen(false); }, [showTopBar]);
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-screen overflow-hidden bg-[hsl(var(--muted)/0.85)] dark:bg-[hsl(var(--background))]">
       <AppRail
         collapsed={collapsed}
         onToggle={toggleCollapsed}
@@ -164,7 +164,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         unread={unread}
       />
       {panel && <ContextPanel section={panel} slug={effectiveWs} onOpenSearch={openSearch} />}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="my-2 mr-2 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-border/70 bg-background shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:bg-card">
         {showTopBar && (
           <TopBar
             unread={unread}

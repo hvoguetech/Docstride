@@ -63,10 +63,14 @@ export function NewProjectDialog() {
   const [ghLoaded, setGhLoaded] = useState(false);
   const [ghSearch, setGhSearch] = useState('');
   const [selected, setSelected] = useState<GhRepo | null>(null);
+  // Identifier: the prefix of this project's issue IDs (CP in CP-12). Suggested from the name until edited.
+  const [identifier, setIdentifier] = useState('');
+  const [identEdited, setIdentEdited] = useState(false);
+  const [identCheck, setIdentCheck] = useState<{ valid: boolean; available: boolean } | null>(null);
 
   const reset = () => {
     setName(''); setDescription(''); setVisibility('private'); setError(''); setPlace('workspace');
-    setSelected(null); setGhSearch('');
+    setSelected(null); setGhSearch(''); setIdentifier(''); setIdentEdited(false); setIdentCheck(null);
   };
 
   useEffect(() => {
@@ -109,6 +113,26 @@ export function NewProjectDialog() {
     ? ghRepos.filter((r) => r.full_name.toLowerCase().includes(ghSearch.trim().toLowerCase()))
     : ghRepos;
 
+  // Suggest (or check) the identifier as the name, the place or the identifier changes.
+  const identScopeWs = selected ? wsId : (place === 'workspace' && placeWs ? placeWs.id : null);
+  useEffect(() => {
+    if (!open) return;
+    const n = name.trim();
+    if (!n && !identEdited) { setIdentifier(''); setIdentCheck(null); return; }
+    const t = setTimeout(async () => {
+      try {
+        const q = new URLSearchParams({ name: n || identifier });
+        if (identScopeWs) q.set('workspace_id', identScopeWs);
+        if (identEdited) q.set('identifier', identifier);
+        const r = await apiFetch<{ suggestion: string; identifier: string; valid: boolean; available: boolean }>(
+          `/repo-identifiers/suggest?${q.toString()}`);
+        if (!identEdited) setIdentifier(r.suggestion);
+        setIdentCheck({ valid: r.valid, available: r.available });
+      } catch { setIdentCheck(null); }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [open, name, identifier, identEdited, identScopeWs]);
+
   async function submit() {
     if (saving || !user) return;
     const n = name.trim();
@@ -117,6 +141,13 @@ export function NewProjectDialog() {
     setSaving(true); setError('');
     try {
       const body: Record<string, unknown> = { name: n, description, visibility };
+      if (identifier) {
+        if (identCheck && (!identCheck.valid || !identCheck.available)) {
+          setError(identCheck.valid ? `${identifier} is already taken. Try another.` : 'Identifier must be 2–6 letters or digits and start with a letter');
+          setSaving(false); return;
+        }
+        body.identifier = identifier;
+      }
       if (selected) {
         body.github_owner = selected.owner;
         body.github_repo = selected.name;
@@ -198,6 +229,30 @@ export function NewProjectDialog() {
               <h3 id="new-project-properties" className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
                 Properties
               </h3>
+              <PropRow label="Identifier">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    value={identifier}
+                    onChange={(e) => { setIdentEdited(true); setIdentifier(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)); }}
+                    placeholder="CP"
+                    aria-label="Identifier"
+                    aria-describedby="new-project-identifier-hint"
+                    className="h-8 w-24 rounded-lg border border-border bg-transparent px-2.5 text-[13.5px] font-semibold tracking-[0.06em] outline-none focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring/30"
+                  />
+                  {identifier && identCheck && (
+                    identCheck.valid && identCheck.available
+                      ? <span className="text-[12.5px] text-emerald-700 dark:text-emerald-400">✓ Available</span>
+                      : <span className="text-[12.5px] text-red-600 dark:text-red-400">
+                          {identCheck.valid ? `${identifier} is already taken. Try another.` : '2–6 letters or digits, starting with a letter'}
+                        </span>
+                  )}
+                </div>
+                <p id="new-project-identifier-hint" className="mt-1.5 text-[12px] text-muted-foreground">
+                  {identifier
+                    ? <>Prefix for this project&apos;s issues: <span className="font-semibold text-foreground">{identifier}-1</span>, {identifier}-2 … Suggested from the name; you can change it.</>
+                    : 'Prefix for this project’s issues, suggested from the name.'}
+                </p>
+              </PropRow>
               <PropRow label="Visibility">
                 <div role="radiogroup" aria-label="Visibility" className="grid grid-cols-2 gap-2">
                   {([

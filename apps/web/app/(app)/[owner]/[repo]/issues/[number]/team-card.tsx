@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { apiFetch } from '@/lib/use-api';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, GitPullRequest, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
 import { HandTo, type HandoffTargets } from './hand-to';
+import { useIssueKey } from '@/lib/issue-key';
 
 interface Lane {
   issue_number: number;
@@ -58,6 +59,7 @@ export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
   // When given (the redesigned page), each lane gets a "Hand to…" control.
   targets?: HandoffTargets; onChanged?: () => void;
 }) {
+  const issueKeyOf = useIssueKey();
   const [team, setTeam] = useState<Team | null>(null);
   const load = useCallback(async () => {
     try { setTeam(await apiFetch<Team>(`/repos/${owner}/${repo}/issues/${issueNumber}/team`)); } catch { /* keep last */ }
@@ -101,7 +103,7 @@ export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
             <li key={l.issue_number} className="px-4 py-2.5 text-[13px]">
               <div className="flex flex-wrap items-center gap-2">
                 <Link href={`/${owner}/${repo}/issues/${l.issue_number}`} className="font-medium hover:underline">
-                  #{l.issue_number} {l.title}
+                  {issueKeyOf(l.issue_number)} {l.title}
                 </Link>
                 <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${st.tone}`}>{st.icon}{st.label}</span>
                 <span className="ml-auto inline-flex items-center gap-2 text-[12px] text-muted-foreground">

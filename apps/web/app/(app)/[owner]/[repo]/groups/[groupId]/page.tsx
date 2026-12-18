@@ -42,6 +42,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import Link from 'next/link';
+import { useIssueKey } from '@/lib/issue-key';
 
 // Map API group response to the shape the UI expects
 function mapApiGroup(apiGroup: any, groupId: string): any {
@@ -84,6 +85,7 @@ function mapApiGroup(apiGroup: any, groupId: string): any {
 }
 
 export default function GroupDetailPage() {
+  const issueKeyOf = useIssueKey();
   const params = useParams();
   const owner = params.owner as string;
   const repo = params.repo as string;
@@ -480,7 +482,7 @@ export default function GroupDetailPage() {
                             {issue.title}
                           </Link>
                           <span className="text-xs text-muted-foreground flex-shrink-0">
-                            #{issue.number}
+                            {issueKeyOf(issue.number)}
                           </span>
                           {issue.labels.map((label: any) => (
                             <span
@@ -536,7 +538,7 @@ export default function GroupDetailPage() {
                             {issue.title}
                           </Link>
                           <span className="text-xs text-muted-foreground flex-shrink-0">
-                            #{issue.number}
+                            {issueKeyOf(issue.number)}
                           </span>
                           {issue.labels.map((label: any) => (
                             <span
