@@ -23,6 +23,7 @@ from ..models.document import (
     AcceptanceCriterion,
     ReviewStatus,
     SPEC_READINESS_TRANSITIONS,
+    SPEC_CLAIMABLE_READINESS,
     next_ac_ref,
 )
 from ..schemas.document import SpecSectionCreate, AcceptanceCriterionCreate
@@ -712,13 +713,14 @@ async def _claim_core(owner: str, repo: str, issue_number: int, data: ClaimIssue
         raise HTTPException(status_code=409, detail=f"Issue #{issue.number} is assigned to {_reserved_for} — pick other work")
 
     # Spec readiness gate (F13): if this issue is spec-driven (has linked spec docs),
-    # an agent may only claim it once EVERY linked spec is agent_ready AND locked.
+    # an agent may only claim it once EVERY linked spec is approved (agent_ready, or in_progress
+    # because a sibling issue sharing the spec already claimed it) AND locked.
     # Issues with no linked spec are not spec-gated and remain freely claimable.
     linked_docs = db.query(Document).join(issue_document_table).filter(
         issue_document_table.c.issue_id == issue.id
     ).all()
     if linked_docs and not _in_round:
-        not_ready = [d for d in linked_docs if (d.readiness or "draft") != "agent_ready"]
+        not_ready = [d for d in linked_docs if (d.readiness or "draft") not in SPEC_CLAIMABLE_READINESS]
         unlocked = [d for d in linked_docs if not d.is_locked]
         if not_ready or unlocked:
             problems = []

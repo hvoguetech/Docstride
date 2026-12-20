@@ -549,7 +549,7 @@ async def get_agent_queue(
         ready = [i for i in ready if _val(getattr(i, "type", None)) == type]
 
     # Spec readiness per issue (same rule as the claim gate in api/agent.claim_issue).
-    from ..models.document import Document
+    from ..models.document import Document, SPEC_CLAIMABLE_READINESS
     from ..models.reference import issue_document_table
     spec_ready: dict = {i.id: True for i in ready}
     if ready:
@@ -557,7 +557,7 @@ async def get_agent_queue(
                 .join(Document, Document.id == issue_document_table.c.document_id)
                 .filter(issue_document_table.c.issue_id.in_([i.id for i in ready])).all())
         for iid, readiness, locked in rows:
-            if (readiness or "draft") != "agent_ready" or not locked:
+            if (readiness or "draft") not in SPEC_CLAIMABLE_READINESS or not locked:
                 spec_ready[iid] = False
 
     def _claimed_by_other(i) -> bool:

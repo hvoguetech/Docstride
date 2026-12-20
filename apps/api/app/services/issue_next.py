@@ -214,8 +214,9 @@ def done_gate(db: Session, issue: Issue, drift: Optional[list[dict]] = None) -> 
 
 def _spec_status(db: Session, issue: Issue) -> dict:
     from . import gate_checker as gc
+    from ..models.document import SPEC_CLAIMABLE_READINESS
     docs = gc.gate_checker._linked_docs(issue, db)
-    not_ready = [d for d in docs if (d.readiness or "draft") != "agent_ready" or not d.is_locked]
+    not_ready = [d for d in docs if (d.readiness or "draft") not in SPEC_CLAIMABLE_READINESS or not d.is_locked]
     return {"linked": [{"id": str(d.id), "title": d.title, "readiness": d.readiness or "draft", "locked": bool(d.is_locked)}
                        for d in docs],
             "ready": not not_ready, "not_ready": [d.title for d in not_ready]}
@@ -262,7 +263,8 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
         # A parent coordinated through subtasks: its stage is the team's.
         working = [l for l in lanes if l["state"] == "working"]
         if lane_states & {"waiting_on_people", "stuck", "blocked"}:
-            stage, stage_owner = "waiting", person
+            held = next(l for l in lanes if l["state"] in ("waiting_on_people", "stuck", "blocked"))
+            stage, stage_owner = "waiting", _lane_person(db, held, person)
         elif working:
             stage = "building"
             stage_owner = _agent_user(db, working[0]["agent"]) if len(working) == 1 else None
@@ -382,14 +384,18 @@ def next_view(db: Session, issue: Issue, repository, me) -> dict:
     for l in lanes:
         n, t, ag = l["issue_number"], l["title"], (l["agent"] or {}).get("username")
         goto = [{"key": "open_issue", "number": n}]
+        # Lines that need a person go to the subtask's own person (the one its question names, else
+        # its owner), not blanket to the parent's accountable person.
+        lp = _lane_person(db, l, person)
         if l["state"] == "waiting_on_people":
-            add(_owner("person", person, me), "child_answer", f"{ag or 'The agent'} is waiting on you — #{n}", t, goto)
+            who = "you" if (me is not None and lp is not None and lp.id == me.id) else (lp.username if lp else "someone")
+            add(_owner("person", lp, me), "child_answer", f"{ag or 'The agent'} is waiting on {who} — #{n}", t, goto)
         elif l["state"] == "stuck":
-            add(_owner("person", person, me), "child_stuck", f"No update from {ag} on #{n}", t, goto, updated_at=(l["latest"] or {}).get("at"))
+            add(_owner("person", lp, me), "child_stuck", f"No update from {ag} on #{n}", t, goto, updated_at=(l["latest"] or {}).get("at"))
         elif l["state"] == "blocked":
-            add(_owner("person", person, me), "child_blocked", f"#{n} is blocked", t, goto)
+            add(_owner("person", lp, me), "child_blocked", f"#{n} is blocked", t, goto)
         elif l["state"] == "dev_done":
-            add(_owner("person", person, me), "child_review", f"#{n} handed off — review it", t, goto)
+            add(_owner("person", lp, me), "child_review", f"#{n} handed off — review it", t, goto)
         elif l["state"] == "working":
             step = l["current_step"]
             add(_owner("agent", _agent_user(db, l["agent"]), me), "child_building", f"{ag} is building #{n}",
@@ -561,6 +567,16 @@ def _days(exp, now) -> Optional[int]:
 def _agent_user(db: Session, ref: Optional[dict]):
     from ..models.user import User
     return db.query(User).filter(User.username == ref["username"]).first() if ref and ref.get("username") else None
+
+
+def _lane_person(db: Session, lane: dict, fallback):
+    """The person a subtask lane needs: whoever its open question names (waiting on people), else the
+    subtask's own owner (its first human assignee), else ``fallback`` (the parent's accountable person)."""
+    if lane.get("state") == "waiting_on_people" and lane.get("waiting_on"):
+        u = _agent_user(db, {"username": lane["waiting_on"]})
+        if u is not None:
+            return u
+    return _agent_user(db, lane.get("owner")) or fallback
 
 
 class _many_agents:

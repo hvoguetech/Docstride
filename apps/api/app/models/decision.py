@@ -37,7 +37,8 @@ from ..core.database import Base
 
 # Where a decision came from (validated at the API/service layer; no DB enum).
 # ``manual`` — a human authored a decision-to-make directly in the workspace (decision-graph plan).
-DECISION_SOURCES = ("askuserquestion", "spec_mcq", "proposal", "steer", "manual")
+# ``issue_question`` — a person answered an agent's question on an issue (the answer is the choice).
+DECISION_SOURCES = ("askuserquestion", "spec_mcq", "proposal", "steer", "manual", "issue_question")
 
 # A stakeholder's verdict on a decision (decision_approvals.status).
 APPROVAL_STATUSES = ("pending", "approved", "changes_requested")
@@ -69,6 +70,12 @@ class Decision(Base):
     # purged run doesn't cascade-delete the decision record.
     run_id = Column(
         UUID(as_uuid=True), ForeignKey("agent_runs.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    # The issue this decision was made on (migration 0192). SET NULL so deleting an issue keeps
+    # the decision record.
+    issue_id = Column(
+        UUID(as_uuid=True), ForeignKey("issues.id", ondelete="SET NULL", name="fk_decisions_issue_id"),
         nullable=True, index=True,
     )
 

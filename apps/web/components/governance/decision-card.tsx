@@ -8,7 +8,7 @@ import { Check } from 'lucide-react';
  *  API's DecisionResponse. Shared by the Governance surface and the per-run Decisions panel. */
 export type Decision = {
   id: string;
-  source: 'askuserquestion' | 'spec_mcq' | 'proposal' | 'steer' | string;
+  source: 'askuserquestion' | 'spec_mcq' | 'proposal' | 'steer' | 'manual' | 'issue_question' | string;
   source_ref: string | null;
   header: string | null;
   prompt: string;
@@ -18,6 +18,7 @@ export type Decision = {
   rationale: string | null;
   status: 'pending' | 'decided' | 'superseded' | string;
   run_id: string | null;
+  issue_id?: string | null;
   decided_at: string | null;
   created_at: string;
 };
@@ -27,6 +28,7 @@ const SOURCE_LABEL: Record<string, string> = {
   spec_mcq: 'Spec question',
   proposal: 'Proposal',
   steer: 'Direction',
+  issue_question: 'Issue question',
 };
 
 function fmt(ts: string | null): string {

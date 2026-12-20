@@ -3,7 +3,9 @@
 from sqlalchemy.orm import Session
 
 from ..models.issue import Issue
-from ..models.document import Document, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus
+from ..models.document import (
+    Document, DocumentComment, SpecSection, AcceptanceCriterion, ACStatus, SPEC_CLAIMABLE_READINESS,
+)
 from ..models.linked_pr import LinkedPullRequest
 from ..models.reference import issue_document_table
 
@@ -400,13 +402,14 @@ class GateChecker:
         return {"passed": True, "message": ""}
 
     def _check_spec_ready(self, issue: Issue, db: Session) -> dict:
-        """All linked spec docs must be in readiness 'agent_ready'. Requires at
-        least one linked doc (you cannot be ready without a spec)."""
+        """All linked spec docs must be approved: readiness 'agent_ready', or 'in_progress'
+        because another issue sharing the spec already started (SPEC_CLAIMABLE_READINESS).
+        Requires at least one linked doc (you cannot be ready without a spec)."""
         docs = self._linked_docs(issue, db)
         if not docs:
             return {"passed": False, "message": "No spec document linked to this issue"}
 
-        not_ready = [d for d in docs if (d.readiness or "draft") != "agent_ready"]
+        not_ready = [d for d in docs if (d.readiness or "draft") not in SPEC_CLAIMABLE_READINESS]
         if not_ready:
             names = ", ".join(f"{d.title} ({d.readiness or 'draft'})" for d in not_ready[:3])
             return {
@@ -446,14 +449,30 @@ class GateChecker:
         is normalised through 'in_progress' first so a close that skipped the claim
         step still lands cleanly on 'done' without violating the transition table.
 
+        A spec shared with OTHER still-open issues (e.g. sibling subtasks of one PRD)
+        is left as it is: it is only done when the last open issue linked to it closes.
+        Otherwise closing the first sibling would mark the spec done and lock every
+        remaining sibling out of the claim gate.
+
         Mutates Document.readiness in the session but does NOT commit — the caller
         owns the transaction so readiness lands atomically with the state change.
         Returns the list of documents advanced (for logging / handoff).
         """
         from ..models.document import SPEC_READINESS_TRANSITIONS
+        from ..models.issue import IssueState
 
         advanced = []
         for doc in self._linked_docs(issue, db):
+            others_open = (
+                db.query(Issue.id)
+                .join(issue_document_table, issue_document_table.c.issue_id == Issue.id)
+                .filter(issue_document_table.c.document_id == doc.id,
+                        Issue.id != issue.id,
+                        Issue.state != IssueState.CLOSED)
+                .first()
+            )
+            if others_open is not None:
+                continue
             current = doc.readiness or "draft"
             # Normalise agent_ready -> in_progress when 'done' isn't directly
             # reachable but is reachable via in_progress (close without a claim).

@@ -48,6 +48,12 @@ SPEC_READINESS_TRANSITIONS = {
     "done": {"in_progress"},  # reopen
 }
 
+# Readiness states in which a (locked) spec may be claimed: approved and nobody has started
+# (agent_ready), or approved and another issue linked to the same spec has already started
+# (in_progress). A spec shared by sibling subtasks moves to in_progress on the FIRST claim, so
+# the claim gate must not treat that as "not approved" for the remaining siblings.
+SPEC_CLAIMABLE_READINESS = frozenset({"agent_ready", "in_progress"})
+
 
 class ContextType(str, enum.Enum):
     """Canonical taxonomy of agent context (context supply chain, Phase 0)."""

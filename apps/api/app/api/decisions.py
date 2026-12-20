@@ -96,6 +96,7 @@ async def list_decisions(
     repository_id: Optional[uuid.UUID] = Query(None),
     workspace_id: Optional[uuid.UUID] = Query(None),
     run_id: Optional[uuid.UUID] = Query(None),
+    issue_id: Optional[uuid.UUID] = Query(None),
     source: Optional[str] = Query(None),
     status_filter: Optional[str] = Query(None, alias="status"),
     limit: int = Query(100, ge=1, le=500),
@@ -131,6 +132,8 @@ async def list_decisions(
                          Decision.repository_id.in_(repo_ids_in_ws)))
     if run_id is not None:
         q = q.filter(Decision.run_id == run_id)
+    if issue_id is not None:
+        q = q.filter(Decision.issue_id == issue_id)
     if source is not None:
         q = q.filter(Decision.source == source)
     if status_filter is not None:
