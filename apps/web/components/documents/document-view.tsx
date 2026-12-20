@@ -139,6 +139,7 @@ interface DocComment {
   revision_number?: number | null;   // the version this comment belongs to (set on create)
   created_at?: string; edited_at?: string | null; reactions?: Reactions;
   attachments?: CommentFileItem[];   // files on the comment
+  pending?: boolean;   // an unsubmitted batch-review draft (the API only returns your own)
 }
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
 interface ParticipantsResp { me?: { username?: string; capabilities?: string[] }; participants?: Participant[] }
@@ -229,7 +230,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   }, [commentList, currentRevNumber]);
   // Unresolved top-level threads (current version) — the badge on the Comments rail toggle.
   const openCommentCount = useMemo(
-    () => visibleComments.filter((c) => !c.parent_comment_id && !c.resolved).length,
+    () => visibleComments.filter((c) => !c.parent_comment_id && !c.resolved && !c.pending).length,
     [visibleComments],
   );
   const outline: OutlineItem[] = useMemo(() => {
@@ -954,6 +955,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   canComment={canComment} canEdit={canEdit} readOnly={approved}
                   revisionNumber={currentRevNumber}
                   onDocChanged={refetch}
+                  onCommentsChanged={refetchComments}
                   onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
               ) : html ? (
@@ -1782,7 +1784,11 @@ function CommentThread({
           {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
           {c.edited_at && <span title={`Edited ${when(c.edited_at).abs}`}>· edited</span>}
           {c.resolved && <span className="text-success">· resolved</span>}
-          {canComment && (
+          {c.pending && (
+            <span title="Only you can see this until you submit your review"
+              className="rounded-full border border-dashed border-primary/60 px-1.5 text-[10.5px] font-medium text-primary">Pending</span>
+          )}
+          {canComment && !c.pending && (
             <button type="button" className="ml-auto hover:text-foreground" onClick={() => onToggleResolve(c.id)}>
               {c.resolved ? 'Reopen' : 'Resolve'}
             </button>

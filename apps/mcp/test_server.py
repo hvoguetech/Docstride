@@ -922,3 +922,44 @@ def test_async_tool_is_registered_as_is(monkeypatch):
 
     assert server._tool()(native) is native
     assert registered == [native]
+
+
+# ── batch review ────────────────────────────────────────────────────────────────
+
+
+def _cmt(id, batch=None, parent=None, created="2026-12-01", **extra):
+    return {"id": id, "batch_id": batch, "parent_comment_id": parent, "created_at": created,
+            "author_username": "pm", "resolved": False, "pending": False, "body": id, **extra}
+
+
+def test_get_document_review_returns_latest_batch_with_replies(api):
+    api.respond(json=[
+        _cmt("old", batch="b1", created="2026-11-01"),
+        _cmt("a", batch="b2", created="2026-12-01", anchor_text="the login flow"),
+        _cmt("b", batch="b2", created="2026-12-01", resolved=True),
+        _cmt("reply", parent="a", created="2026-12-02", author_username="agent"),
+        _cmt("loose"),                              # posted on its own, not in any batch
+    ])
+    out = server.get_document_review("d1")
+    req = api.requests[-1]
+    assert req.method == "GET" and req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert "open_only" not in req.url.params        # resolved threads in the batch still count
+    assert out["batch_id"] == "b2" and out["open"] == 1 and out["reviewer"] == "pm"
+    assert [t["id"] for t in out["threads"]] == ["a", "b"]
+    assert [r["id"] for r in out["threads"][0]["replies"]] == ["reply"]
+    assert [b["batch_id"] for b in out["other_batches"]] == ["b1"]
+
+
+def test_get_document_review_by_id_on_workspace_doc(api):
+    api.respond(json=[_cmt("old", batch="b1", created="2026-11-01"), _cmt("a", batch="b2")])
+    out = server.get_document_review("d1", batch_id="b1", workspace="acme")
+    assert api.requests[-1].url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert out["batch_id"] == "b1" and [t["id"] for t in out["threads"]] == ["old"]
+    with pytest.raises(ValueError):
+        server.get_document_review("d1", batch_id="nope", workspace="acme")
+
+
+def test_get_document_review_when_nothing_submitted(api):
+    api.respond(json=[_cmt("loose")])
+    out = server.get_document_review("d1")
+    assert out["batch_id"] is None and out["threads"] == []

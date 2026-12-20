@@ -45,6 +45,7 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentReviewBatchSubmit,
     DocumentCommentUpdate,
     DocumentSuggestionCreate,
     FolderCreate,
@@ -3067,6 +3068,7 @@ async def add_workspace_document_comment(
         body=data.body, section_ref=data.section_ref,
         line_start=data.line_start, line_end=data.line_end, anchor_text=data.anchor_text,
         revision_number=data.revision_number, parent_comment_id=data.parent_comment_id,
+        pending=data.pending,
     )
     db.add(comment)
     db.flush()
@@ -3079,11 +3081,13 @@ async def add_workspace_document_comment(
     db.commit()
     db.refresh(comment)
     # @mentions in the comment → inbox + best-effort Slack (workspace-scoped, repo-independent).
+    # A pending (unsubmitted review) comment notifies nobody until the review is submitted.
     from ..services import mentions
-    mentions.sync_workspace_mentions_safe(
-        db, source_type="doc_comment", source_id=comment.id,
-        text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
-    )
+    if not comment.pending:
+        mentions.sync_workspace_mentions_safe(
+            db, source_type="doc_comment", source_id=comment.id,
+            text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+        )
     return {
         "id": str(comment.id),
         "body": comment.body,
@@ -3097,12 +3101,40 @@ async def add_workspace_document_comment(
         "resolved_at": None,
         "revision_number": comment.revision_number,
         "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
+        "pending": comment.pending,
+        "batch_id": None,
         "reactions": {},
         "created_at": str(comment.created_at),
         "edited_at": None,
         "attachments": attachments_service.workspace_serialized_by_comment(
             db, [comment.id], slug, document.id).get(str(comment.id), []),
     }
+
+
+@router.post("/documents/{doc_id}/comments/submit-review")
+async def submit_workspace_document_comment_review(
+    slug: str, doc_id: str, data: DocumentReviewBatchSubmit,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Submit the caller's pending comments on this workspace spec as ONE review (batch review): they
+    become visible to everyone, share a ``batch_id`` and notify their @mentions. An optional
+    ``summary`` is posted as a document-level comment in the same batch. An agent fetches the batch
+    with the ros MCP ``get_document_review`` tool. 400 if there is nothing pending and no summary."""
+    from ..services.comment_threads import submit_review_batch
+    from ..services import mentions
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    try:
+        batch_id, comments = submit_review_batch(
+            db, document, current_user, summary=data.summary, revision_number=data.revision_number)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+    for c in comments:
+        mentions.sync_workspace_mentions_safe(
+            db, source_type="doc_comment", source_id=c.id,
+            text=c.body, author_id=current_user.id, workspace_id=workspace.id,
+        )
+    return {"batch_id": str(batch_id), "count": len(comments), "comment_ids": [str(c.id) for c in comments]}
 
 
 @router.post("/documents/{doc_id}/attachments")
@@ -3164,10 +3196,11 @@ async def list_workspace_document_comments(
     """List all comments on a workspace spec, with per-comment emoji reactions. ``open_only=true``
     keeps only the threads that block approval (services/comment_threads) plus their replies."""
     from .documents import _in_open_threads, _reactions_map
+    from ..services.comment_threads import visible_to
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
-    comments = db.query(DocumentComment).filter(
+    comments = visible_to(db.query(DocumentComment).filter(
         DocumentComment.document_id == document.id,
-    ).order_by(DocumentComment.created_at).all()
+    ), current_user).order_by(DocumentComment.created_at).all()
     if open_only:
         from ..services.comment_threads import open_thread_ids
         comments = _in_open_threads(comments, open_thread_ids(db, document))
@@ -3191,6 +3224,8 @@ async def list_workspace_document_comments(
             "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
             "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
+            "pending": bool(c.pending),
+            "batch_id": str(c.batch_id) if c.batch_id else None,
             "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
             "edited_at": str(c.edited_at) if c.edited_at else None,
@@ -3230,11 +3265,12 @@ async def edit_workspace_document_comment(
         comment.edited_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(comment)
-        from ..services import mentions
-        mentions.sync_workspace_mentions_safe(
-            db, source_type="doc_comment", source_id=comment.id,
-            text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
-        )
+        if not comment.pending:   # a pending review comment's mentions sync when it's submitted
+            from ..services import mentions
+            mentions.sync_workspace_mentions_safe(
+                db, source_type="doc_comment", source_id=comment.id,
+                text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+            )
     return {"id": str(comment.id), "body": comment.body,
             "edited_at": str(comment.edited_at) if comment.edited_at else None}
 

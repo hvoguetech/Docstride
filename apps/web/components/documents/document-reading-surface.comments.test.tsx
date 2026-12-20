@@ -95,6 +95,7 @@ describe('commenting on a line', () => {
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toEqual({
       body: 'Which team?', anchor_text: 'This workspace is where your team writes specs.', attachment_ids: [], revision_number: 3,
+      pending: false,   // "Comment" posts it right away; "Add to review" would send pending: true
     });
     expect(boxHost()).toBeNull();
     expect(m.refetch).toHaveBeenCalled();
@@ -225,5 +226,57 @@ describe('opening a comment thread from a highlight', () => {
     act(() => { mark().click(); });
     act(() => { (threadHost()!.querySelector('button[aria-label="Close thread"]') as HTMLButtonElement).click(); });
     expect(threadHost()).toBeNull();
+  });
+});
+
+describe('batch review', () => {
+  const openBox = () => {
+    hoverOver(host.querySelector('p')!);
+    act(() => { gutterButton()!.click(); });
+    return boxHost()!;
+  };
+  const reviewBar = () => host.querySelector('[aria-label="Your review"]') as HTMLElement | null;
+
+  it('"Add to review" saves the comment as a pending draft instead of posting it', async () => {
+    render();
+    const box = openBox();
+    type(box.querySelector('textarea')!, 'tighten this');
+    await act(async () => { byText(box, 'Add to review').click(); });
+    const [url, init] = m.apiFetch.mock.calls[0] as [string, { method: string; body: string }];
+    expect(url).toBe(COMMENTS_URL);
+    expect(JSON.parse(init.body)).toMatchObject({ body: 'tighten this', pending: true, revision_number: 3 });
+    expect(m.toast.success).not.toHaveBeenCalled();   // nothing was published
+  });
+
+  it('with drafts: the review bar shows the count, "Add to review" becomes the primary action', () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace', pending: true }];
+    render();
+    expect(reviewBar()!.textContent).toContain('1 pending comment');
+    expect(host.querySelector('mark.doc-cmt--pending')).not.toBeNull();
+    const box = openBox();
+    expect(byText(box, 'Comment now')).toBeTruthy();
+    const buttons = Array.from(box.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons[buttons.length - 1]).toBe('Add to review');   // the primary (last) button
+  });
+
+  it('"Submit review" sends the drafts with the summary', async () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace', pending: true }];
+    m.apiFetch.mockResolvedValue({ count: 2 });
+    const onCommentsChanged = vi.fn();
+    render({ onCommentsChanged });
+    act(() => { byText(reviewBar()!, 'Finish review').click(); });
+    type(reviewBar()!.querySelector('textarea')!, 'Overall: close');
+    await act(async () => { byText(reviewBar()!, 'Submit review').click(); });
+    const [url, init] = m.apiFetch.mock.calls[0] as [string, { method: string; body: string }];
+    expect(url).toBe(`${COMMENTS_URL}/submit-review`);
+    expect(JSON.parse(init.body)).toEqual({ summary: 'Overall: close', revision_number: 3 });
+    expect(onCommentsChanged).toHaveBeenCalled();
+    expect(m.toast.success).toHaveBeenCalledWith('Review submitted · 2 comments');
+  });
+
+  it('no review bar without drafts', () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace' }];
+    render();
+    expect(reviewBar()).toBeNull();
   });
 });
