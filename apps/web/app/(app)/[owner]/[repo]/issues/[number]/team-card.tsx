@@ -18,6 +18,10 @@ interface Lane {
   title: string;
   state: 'working' | 'waiting_on_people' | 'blocked' | 'stuck' | 'dev_done' | 'closed' | 'assigned' | 'unclaimed';
   agent: { username: string; type: string } | null;
+  // The subtask's own person (first human assignee) and who its open question is waiting on.
+  owner?: { username: string; type: string } | null;
+  waiting_on?: string | null;
+  claimed?: boolean;
   plan: { total: number; done: number } | null;
   current_step: { title: string; position: number } | null;
   latest: { summary: string; percent?: number | null; at?: string | null; run_status?: string | null } | null;
@@ -36,7 +40,7 @@ interface Team {
 
 const STATE: Record<Lane['state'], { label: string; tone: string; icon: JSX.Element }> = {
   working: { label: 'Working', tone: 'text-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-300', icon: <CircleDot className="h-3 w-3" /> },
-  waiting_on_people: { label: 'Waiting on you', tone: 'text-amber-800 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300', icon: <HelpCircle className="h-3 w-3" /> },
+  waiting_on_people: { label: 'Waiting on a person', tone: 'text-amber-800 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-300', icon: <HelpCircle className="h-3 w-3" /> },
   blocked: { label: 'Blocked', tone: 'text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300', icon: <Pause className="h-3 w-3" /> },
   stuck: { label: 'No update 30m+', tone: 'text-red-700 bg-red-50 dark:bg-red-950/40 dark:text-red-300', icon: <AlertTriangle className="h-3 w-3" /> },
   dev_done: { label: 'Dev done', tone: 'text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-300', icon: <CheckCircle2 className="h-3 w-3" /> },
@@ -105,14 +109,25 @@ export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
                 <Link href={`/${owner}/${repo}/issues/${l.issue_number}`} className="font-medium hover:underline">
                   {issueKeyOf(l.issue_number)} {l.title}
                 </Link>
-                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${st.tone}`}>{st.icon}{st.label}</span>
+                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${st.tone}`}>
+                  {st.icon}{l.state === 'waiting_on_people' && l.waiting_on ? `Waiting on ${l.waiting_on}` : st.label}
+                </span>
                 <span className="ml-auto inline-flex items-center gap-2 text-[12px] text-muted-foreground">
-                  {l.agent ? (
-                    <>{l.agent.type === 'agent' ? <Bot className="h-3.5 w-3.5" /> : <User className="h-3.5 w-3.5" />}{l.agent.username}</>
-                  ) : 'no one yet'}
+                  {l.owner && (
+                    <span className="inline-flex items-center gap-1" title="Owner of this subtask">
+                      <User className="h-3.5 w-3.5" />{l.owner.username}
+                    </span>
+                  )}
+                  {l.agent && !(l.owner && l.agent.username === l.owner.username) && (
+                    <span className="inline-flex items-center gap-1" title={l.claimed ? 'Claimed by' : 'Routed to'}>
+                      {l.agent.type === 'agent' ? <Bot className="h-3.5 w-3.5" /> : <User className="h-3.5 w-3.5" />}{l.agent.username}
+                    </span>
+                  )}
+                  {!l.owner && !l.agent && 'no one yet'}
                   {targets && !['closed', 'dev_done'].includes(l.state) && (
                     <HandTo owner={owner} repo={repo} issueNumber={l.issue_number} targets={targets}
-                      current={{ agent: l.agent?.type === 'agent' ? l.agent.username : null, person: l.agent?.type === 'human' ? l.agent.username : null }}
+                      current={{ agent: l.agent?.type === 'agent' ? l.agent.username : null,
+                                 person: l.owner?.username ?? (l.agent?.type === 'human' ? l.agent.username : null) }}
                       onChanged={() => { load(); onChanged?.(); }} placeholder={l.agent ? 'Hand to…' : 'Hand to…'} />
                   )}
                 </span>
@@ -128,7 +143,7 @@ export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
                 )}
                 {!l.latest && l.state !== 'unclaimed' && l.state !== 'assigned' && <span>no progress posted yet</span>}
                 {l.questions_waiting_on_people > 0 && (
-                  <span className="text-amber-700 dark:text-amber-400">{l.questions_waiting_on_people} question{l.questions_waiting_on_people === 1 ? '' : 's'} for you</span>
+                  <span className="text-amber-700 dark:text-amber-400">{l.questions_waiting_on_people} question{l.questions_waiting_on_people === 1 ? '' : 's'} for {l.waiting_on ?? l.owner?.username ?? 'a person'}</span>
                 )}
                 {l.questions_for_agent > 0 && <span>{l.questions_for_agent} for the agent</span>}
                 {l.prs.map((p) => (

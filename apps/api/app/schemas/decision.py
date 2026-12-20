@@ -19,6 +19,7 @@ class DecisionResponse(BaseModel):
     repository_id: Optional[uuid.UUID] = None
     workspace_id: Optional[uuid.UUID] = None
     run_id: Optional[uuid.UUID] = None
+    issue_id: Optional[uuid.UUID] = None      # the issue it was made on (issue_question decisions)
     source: str
     source_ref: Optional[str] = None
     header: Optional[str] = None
