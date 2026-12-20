@@ -217,7 +217,8 @@ class GateChecker:
 
         unresolved = db.query(DocumentComment).filter(
             DocumentComment.document_id.in_(doc_ids),
-            DocumentComment.resolved == False
+            DocumentComment.resolved == False,
+            DocumentComment.pending.is_(False),   # an unsubmitted review draft doesn't block
         ).count()
 
         if unresolved > 0:

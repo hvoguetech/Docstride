@@ -473,6 +473,15 @@ class DocumentCommentCreate(BaseModel):
     revision_number: Optional[int] = None
     parent_comment_id: Optional[uuid.UUID] = None   # set → this comment is a reply (atlas #599)
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to this comment
+    # Batch review: hold the comment as a private draft until the author submits the review
+    # (POST …/comments/submit-review). Pending comments notify nobody and don't block approval.
+    pending: bool = False
+
+
+class DocumentReviewBatchSubmit(BaseModel):
+    """Submit the caller's pending comments on a document as one review."""
+    summary: Optional[str] = None          # overall note, posted as a document-level comment
+    revision_number: Optional[int] = None  # the version the summary is about (defaults to current)
 
 
 class DocumentCommentUpdate(BaseModel):

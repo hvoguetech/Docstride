@@ -1829,6 +1829,83 @@ def resolve_document_comment(doc_id: str, comment_id: str, resolved: bool = True
                     params=params)
 
 
+def _review_batches(comments: list) -> dict:
+    """Group a document's comments into submitted review batches: ``{batch_id: [root threads]}``.
+    A thread belongs to the batch of its ROOT comment; replies (an agent's answers included) travel
+    with it whatever their own batch."""
+    by_id = {c.get("id"): c for c in comments}
+
+    def root_of(c):
+        seen = set()
+        while c.get("parent_comment_id") and c["parent_comment_id"] in by_id and c["id"] not in seen:
+            seen.add(c["id"])
+            c = by_id[c["parent_comment_id"]]
+        return c
+
+    replies: dict = {}
+    for c in comments:
+        if c.get("parent_comment_id"):
+            replies.setdefault(root_of(c)["id"], []).append(c)
+    batches: dict = {}
+    for c in comments:
+        if c.get("parent_comment_id") or not c.get("batch_id") or c.get("pending"):
+            continue
+        batches.setdefault(c["batch_id"], []).append({**c, "replies": replies.get(c["id"], [])})
+    return batches
+
+
+@mcp.tool()
+def get_document_review(doc_id: str, batch_id: str = "", workspace: str = "",
+                        owner: str = "", repo: str = "") -> Any:
+    """The feedback a reviewer SUBMITTED AS ONE BATCH on a document (they annotated many passages with
+    "Add to review", then "Submit review"). Returns the latest batch by default, or ``batch_id``'s.
+
+    Apply the whole batch in ONE revision: read the document (get_document), make every change, save
+    it with update_document (``draft=True`` for a larger rewrite, so a human sees the diff before it
+    lands), then for EACH thread reply with add_document_comment(parent_comment_id=<thread id>) saying
+    what you changed (or why not) and resolve_document_comment it.
+
+    Returns ``{batch_id, reviewer, submitted_at, open, threads, other_batches}``. Each thread is the
+    reviewer's comment (``body``; where it points: ``anchor_text`` = the quoted passage, ``section_ref``,
+    ``line_start``/``line_end``; ``resolved``) with its ``replies``. A thread with no anchor is the
+    review's overall note. ``open`` counts the unresolved threads. ``other_batches`` lists earlier
+    batches (id, reviewer, size, when). ``batch_id`` is null when nothing has been submitted yet.
+    Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    if workspace:
+        comments = _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments")
+    else:
+        o, r = _repo(owner, repo)
+        comments = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/comments")
+    batches = _review_batches(comments if isinstance(comments, list) else [])
+
+    def submitted_at(threads):
+        return max(t.get("created_at") or "" for t in threads)
+
+    ordered = sorted(batches.items(), key=lambda kv: submitted_at(kv[1]), reverse=True)
+    if batch_id:
+        if batch_id not in batches:
+            raise ValueError(f"No submitted review batch {batch_id} on this document")
+        chosen = batch_id
+    elif ordered:
+        chosen = ordered[0][0]
+    else:
+        return {"batch_id": None, "reviewer": None, "submitted_at": None, "open": 0, "threads": [],
+                "other_batches": [], "note": "No review has been submitted on this document yet."}
+    threads = batches[chosen]
+    return {
+        "batch_id": chosen,
+        "reviewer": threads[0].get("author_username"),
+        "submitted_at": submitted_at(threads),
+        "open": sum(1 for t in threads if not t.get("resolved")),
+        "threads": threads,
+        "other_batches": [
+            {"batch_id": b, "reviewer": ts[0].get("author_username"), "threads": len(ts),
+             "submitted_at": submitted_at(ts)}
+            for b, ts in ordered if b != chosen
+        ],
+    }
+
+
 @mcp.tool()
 def update_document(doc_id: str, content: str, summary: str = "", draft: bool = False,
                     owner: str = "", repo: str = "") -> Any:

@@ -12,6 +12,11 @@
  *     diff card in place of the line it edits — the same card an AI edit uses, attributed to its
  *     author (e.g. Bob). Approve calls the human-gated accept endpoint (splices a new revision).
  *
+ *   • batch review: "Add to review" keeps a comment as a private draft (dashed highlight) instead of
+ *     posting it. A bar at the bottom counts the drafts; "Submit review" sends them all at once with an
+ *     optional summary (POST …/comments/submit-review), so an agent gets one batch of feedback
+ *     (ros MCP get_document_review) and revises the document once.
+ *
  * All writes hit the existing workspace document APIs (comments / suggestions); after each we refetch.
  * The markdown is split into segments so a suggestion card can sit exactly at its anchored line.
  */
@@ -29,12 +34,14 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { relativeTime as when } from '@/lib/relative-time';
 import { slugifyHeading } from '@/components/documents/doc-outline-rail';
-import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight, ListChecks, Loader2 } from 'lucide-react';
 
 interface DocComment {
   id: string; parent_comment_id: string | null; body: string;
   author_username?: string; resolved?: boolean; anchor_text?: string | null; created_at?: string;
   attachments?: CommentFileItem[];
+  /** An unsubmitted batch-review draft. The API only returns the caller's own drafts. */
+  pending?: boolean;
 }
 interface Suggestion {
   id: string; author_username?: string; status: string;
@@ -54,19 +61,23 @@ function Avatar({ name, size = 22 }: { name: string; size?: number }) {
 }
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-interface Thread { topId: string; anchor: string; count: number; resolved: boolean }
+interface Thread { topId: string; anchor: string; count: number; resolved: boolean; pending: boolean }
 
 export function DocumentReadingSurface({
-  slug, docId, md, canComment, canEdit, readOnly, onDocChanged, onAddToChat, revisionNumber,
+  slug, docId, md, canComment, canEdit, readOnly, onDocChanged, onAddToChat, revisionNumber, onCommentsChanged,
 }: {
   slug: string; docId: string; md: string;
   canComment: boolean; canEdit: boolean; readOnly: boolean;
   onDocChanged: () => void; onAddToChat?: (quote: string) => void;
   /** The version being read — recorded on each new comment so it stays with that version. */
   revisionNumber?: number | null;
+  /** Called after this surface changes comments, so other views of them (the Comments rail) refresh. */
+  onCommentsChanged?: () => void;
 }) {
   const base = `/workspaces/${slug}/documents/${docId}`;
-  const { data: commentsRaw, refetch: refetchComments } = useApi<DocComment[]>(`${base}/comments`);
+  const { data: commentsRaw, refetch: refetchOwnComments } = useApi<DocComment[]>(`${base}/comments`);
+  const refetchComments = useCallback(() => { refetchOwnComments(); onCommentsChanged?.(); },
+    [refetchOwnComments, onCommentsChanged]);
   const { data: suggRaw, refetch: refetchSugg } = useApi<Suggestion[]>(`${base}/suggestions?status_filter=pending`);
   const comments = useMemo(() => (Array.isArray(commentsRaw) ? commentsRaw : []), [commentsRaw]);
   const suggestions = useMemo(() => (Array.isArray(suggRaw) ? suggRaw : []).filter((s) => s.status === 'pending'), [suggRaw]);
@@ -90,7 +101,7 @@ export function DocumentReadingSurface({
   // not on every hover or menu state change.
   const threads = useMemo<Thread[]>(() => comments
     .filter((c) => !c.parent_comment_id && c.anchor_text)
-    .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, count: 1 + comments.filter((r) => r.parent_comment_id === c.id).length, resolved: !!c.resolved }))
+    .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, count: 1 + comments.filter((r) => r.parent_comment_id === c.id).length, resolved: !!c.resolved, pending: !!c.pending }))
     .sort((a, b) => b.anchor.length - a.anchor.length), // longer anchors first, so a shorter one can't pre-empt
   [comments]);
 
@@ -173,22 +184,43 @@ export function DocumentReadingSurface({
   useEffect(() => () => { boxRef.current?.host.remove(); }, []);
   useEffect(() => { if (box && !box.host.isConnected) closeBox(); }, [segments, box, closeBox]);
 
-  const addLineComment = async (body: string, attachmentIds: string[] = []) => {
+  const addLineComment = async (body: string, attachmentIds: string[] = [], pending = false) => {
     const quote = boxRef.current?.quote;
     if (!quote) return;
     try {
       await apiFetch(`${base}/comments`, {
         method: 'POST',
         body: JSON.stringify({
-          body, anchor_text: quote, attachment_ids: attachmentIds,
+          body, anchor_text: quote, attachment_ids: attachmentIds, pending,
           ...(revisionNumber != null ? { revision_number: revisionNumber } : {}),
         }),
       });
       window.getSelection()?.removeAllRanges();
       closeBox();
       refetchComments();
-      toast.success('Comment added to the document');
+      if (!pending) toast.success('Comment added to the document');
     } catch (err: any) { toast.error(err?.message || 'Failed to add comment'); }   // the box stays open with the draft
+  };
+
+  // — batch review: the caller's pending drafts (top-level), sent together by "Submit review" —
+  const drafts = useMemo(() => comments.filter((c) => c.pending && !c.parent_comment_id), [comments]);
+  const submitReview = async (summary: string): Promise<boolean> => {
+    try {
+      const out = await apiFetch<{ count: number }>(`${base}/comments/submit-review`, {
+        method: 'POST',
+        body: JSON.stringify({ summary: summary.trim() || null, ...(revisionNumber != null ? { revision_number: revisionNumber } : {}) }),
+      });
+      refetchComments();
+      toast.success(`Review submitted · ${out.count} comment${out.count === 1 ? '' : 's'}`);
+      return true;
+    } catch (err: any) { toast.error(err?.message || 'Failed to submit the review'); return false; }
+  };
+  const discardReview = async () => {
+    try {
+      for (const d of drafts) await apiFetch(`${base}/comments/${d.id}`, { method: 'DELETE' });
+      toast('Review discarded');
+    } catch (err: any) { toast.error(err?.message || 'Failed to discard the review'); }
+    finally { refetchComments(); }
   };
 
   // — hovering a line → the gutter comment button —
@@ -257,7 +289,9 @@ export function DocumentReadingSurface({
 
       {/* the comment box, rendered into its host under the line */}
       {box && createPortal(
-        <CommentComposer slug={slug} uploadPath={`${base}/attachments`} quote={box.quote} onCancel={closeBox} onSubmit={addLineComment} />,
+        <CommentComposer slug={slug} uploadPath={`${base}/attachments`} quote={box.quote} onCancel={closeBox}
+          onSubmit={(b, ids) => addLineComment(b, ids)}
+          onAddToReview={(b, ids) => addLineComment(b, ids, true)} reviewing={drafts.length > 0} />,
         box.host,
       )}
 
@@ -278,6 +312,10 @@ export function DocumentReadingSurface({
             </button>
           </div>
         </>
+      )}
+
+      {canComment && !readOnly && drafts.length > 0 && (
+        <ReviewBar count={drafts.length} onSubmit={submitReview} onDiscard={discardReview} />
       )}
 
       {/* thread popover */}
@@ -329,7 +367,7 @@ function annotate(html: string, threads: Thread[]): string {
     for (const part of parts) {
       const needle = esc(part);
       const idx = out.indexOf(needle);
-      const open = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}" data-thread="${t.topId}" data-count="${t.count}">`;
+      const open = `<mark class="doc-cmt${t.resolved ? ' doc-cmt--resolved' : ''}${t.pending ? ' doc-cmt--pending' : ''}" data-thread="${t.topId}" data-count="${t.count}">`;
       if (idx === -1) {
         // The text may be split by inline formatting (bold, links…): highlight each piece of it.
         const wrapped = markAcrossTags(out, part, open);
@@ -427,8 +465,13 @@ function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, 
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); onClose(); } }}>
       <div className="flex items-center gap-2 border-b border-border bg-muted/40 px-3 py-2">
         <MessageSquare className="h-3.5 w-3.5 text-muted-foreground" />
-        <span className="flex-1 text-[12px] font-semibold">{all.length} comment{all.length === 1 ? '' : 's'}</span>
-        {canComment && <button onClick={onToggleResolve} className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground">{top_comment.resolved ? 'Reopen' : 'Resolve conversation'}</button>}
+        <span className="flex-1 text-[12px] font-semibold">{all.length} comment{all.length === 1 ? '' : 's'}
+          {top_comment.pending && (
+            <span title="Only you can see this until you submit your review"
+              className="ml-2 rounded-full border border-dashed border-primary/60 px-1.5 py-px text-[10.5px] font-medium text-primary">Pending</span>
+          )}
+        </span>
+        {canComment && !top_comment.pending && <button onClick={onToggleResolve} className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground">{top_comment.resolved ? 'Reopen' : 'Resolve conversation'}</button>}
         <button onClick={onClose} aria-label="Close thread" title="Close (Esc)" className="text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
       </div>
       <div className="space-y-3 p-3">
@@ -465,6 +508,75 @@ function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, 
   );
 }
 
+// —— batch review bar ————————————————————————————————————————————————————————
+// Sticks to the bottom of the document while the reader has drafts: how many, then "Submit review"
+// (with an optional overall summary) or discard them all. Drafts stay private until submitted.
+function ReviewBar({ count, onSubmit, onDiscard }: {
+  count: number; onSubmit: (summary: string) => Promise<boolean>; onDiscard: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [summary, setSummary] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try { if (await onSubmit(summary)) { setOpen(false); setSummary(''); } } finally { setBusy(false); }
+  };
+  return (
+    <div role="region" aria-label="Your review"
+      className="sticky bottom-3 z-30 mt-6 rounded-xl border border-primary/40 bg-card/95 p-3 shadow-lg backdrop-blur">
+      <div className="flex flex-wrap items-center gap-2">
+        <ListChecks aria-hidden className="h-4 w-4 text-primary" />
+        <span className="text-[13px] font-semibold">Your review</span>
+        <span className="text-[12.5px] text-muted-foreground">
+          {count} pending comment{count === 1 ? '' : 's'} · only you can see {count === 1 ? 'it' : 'them'} until you submit
+        </span>
+        <div className="ml-auto flex gap-2">
+          {confirmDiscard ? (
+            <>
+              <span className="self-center text-[12px] text-muted-foreground">Delete all {count}?</span>
+              <button type="button" onClick={() => setConfirmDiscard(false)}
+                className="rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px] font-medium hover:bg-muted">Keep</button>
+              <button type="button" onClick={async () => { setBusy(true); try { await onDiscard(); } finally { setBusy(false); setConfirmDiscard(false); } }}
+                disabled={busy}
+                className="rounded-md bg-destructive px-3 py-1.5 text-[12.5px] font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50">Discard</button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={() => setConfirmDiscard(true)} disabled={busy}
+                className="rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px] font-medium hover:bg-muted disabled:opacity-50">Discard</button>
+              {!open && (
+                <button type="button" onClick={() => setOpen(true)}
+                  className="rounded-md bg-primary px-3 py-1.5 text-[12.5px] font-semibold text-primary-foreground hover:opacity-90">Finish review</button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+      {open && (
+        <div className="mt-3 space-y-2">
+          <textarea autoFocus rows={3} value={summary} onChange={(e) => setSummary(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); }
+              else if (e.key === 'Escape') { e.preventDefault(); setOpen(false); }
+            }}
+            placeholder="Overall summary (optional) — e.g. the direction you want the next revision to take"
+            aria-label="Review summary"
+            className="w-full resize-y rounded-md border border-border bg-background px-2.5 py-2 text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setOpen(false)}
+              className="rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px] font-medium hover:bg-muted">Cancel</button>
+            <button type="button" onClick={() => void submit()} disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-[12.5px] font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50">
+              {busy && <Loader2 aria-hidden className="h-3 w-3 animate-spin" />} Submit review
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CmtStyles() {
   return (
     <style>{`
@@ -472,6 +584,8 @@ function CmtStyles() {
         -webkit-box-decoration-break: clone; box-decoration-break: clone; transition: background .12s ease; }
       mark.doc-cmt:hover { background: hsl(var(--warning) / 0.4); }
       mark.doc-cmt--resolved { background: hsl(var(--muted)); color: hsl(var(--muted-foreground)); }
+      mark.doc-cmt--pending { background: hsl(var(--primary) / 0.1); outline: 1.5px dashed hsl(var(--primary) / 0.55); outline-offset: 1px; }
+      mark.doc-cmt--pending:hover { background: hsl(var(--primary) / 0.18); }
       /* To-do lists: the tick box is the marker, so no bullet in front of it. */
       .contains-task-list { list-style: none; padding-left: 0.2rem; }
       .contains-task-list .task-list-item { list-style: none; }

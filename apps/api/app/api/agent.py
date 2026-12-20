@@ -141,6 +141,7 @@ async def get_agent_context(
                 DocumentComment.document_id == doc.id,
                 DocumentComment.section_ref == sec.title,
                 DocumentComment.resolved == False,
+                DocumentComment.pending.is_(False),   # unsubmitted review drafts aren't feedback yet
             ).all()
             criteria = db.query(AcceptanceCriterion).filter(
                 AcceptanceCriterion.section_id == sec.id,

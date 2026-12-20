@@ -57,6 +57,7 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentReviewBatchSubmit,
     DocumentSuggestionCreate,
     RequestReviewInput,
     SpecSectionCreate,
@@ -3349,16 +3350,19 @@ async def add_document_comment(
         anchor_text=data.anchor_text,
         revision_number=data.revision_number,
         parent_comment_id=data.parent_comment_id,
+        pending=data.pending,
     )
     db.add(comment)
     db.commit()
     db.refresh(comment)
 
-    # @mentions in the document comment.
-    mentions.sync_mentions_safe(
-        db, source_type="doc_comment", source_id=comment.id,
-        text=comment.body, author_id=current_user.id, repository=repository,
-    )
+    # @mentions in the document comment. A pending (unsubmitted review) comment notifies nobody yet;
+    # its mentions are synced when the review is submitted.
+    if not comment.pending:
+        mentions.sync_mentions_safe(
+            db, source_type="doc_comment", source_id=comment.id,
+            text=comment.body, author_id=current_user.id, repository=repository,
+        )
     # Link any uploaded attachments to this comment.
     attachments.link_attachments_safe(
         db, source_type="doc_comment", source_id=comment.id,
@@ -3378,10 +3382,47 @@ async def add_document_comment(
         "resolved_at": None,
         "revision_number": comment.revision_number,
         "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
+        "pending": comment.pending,
+        "batch_id": None,
         "reactions": {},
         "created_at": str(comment.created_at),
         "attachments": attachments.serialized_for(db, "doc_comment", comment.id, owner, repo),
     }
+
+
+@router.post("/{doc_id}/comments/submit-review")
+async def submit_document_comment_review(
+    owner: str,
+    repo: str,
+    doc_id: str,
+    data: DocumentReviewBatchSubmit,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Submit the caller's pending comments on this document as ONE review (batch review): they
+    become visible to everyone, share a ``batch_id`` and notify their @mentions. An optional
+    ``summary`` is posted as a document-level comment in the same batch. An agent fetches the batch
+    with the ros MCP ``get_document_review`` tool and applies it in one revision. 400 if there is
+    nothing pending and no summary."""
+    from ..services.comment_threads import submit_review_batch
+    repository = get_repo_for_reviewer(owner, repo, doc_id, db, current_user)
+    document = db.query(Document).filter(
+        Document.id == doc_id, Document.repository_id == repository.id,
+    ).first()
+    if not document:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    try:
+        batch_id, comments = submit_review_batch(
+            db, document, current_user, summary=data.summary, revision_number=data.revision_number)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+    for c in comments:
+        mentions.sync_mentions_safe(
+            db, source_type="doc_comment", source_id=c.id,
+            text=c.body, author_id=current_user.id, repository=repository,
+        )
+    return {"batch_id": str(batch_id), "count": len(comments), "comment_ids": [str(c.id) for c in comments]}
 
 
 @router.get("/{doc_id}/comments")
@@ -3410,9 +3451,10 @@ async def list_document_comments(
             detail="Document not found",
         )
 
-    comments = db.query(DocumentComment).filter(
+    from ..services.comment_threads import visible_to
+    comments = visible_to(db.query(DocumentComment).filter(
         DocumentComment.document_id == doc_id,
-    ).order_by(DocumentComment.created_at).all()
+    ), current_user).order_by(DocumentComment.created_at).all()
     if open_only:
         from ..services.comment_threads import open_thread_ids
         comments = _in_open_threads(comments, open_thread_ids(db, document))
@@ -3436,6 +3478,8 @@ async def list_document_comments(
             "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
             "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
+            "pending": bool(c.pending),
+            "batch_id": str(c.batch_id) if c.batch_id else None,
             "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
             "attachments": attachments.serialized_for(db, "doc_comment", c.id, owner, repo),
