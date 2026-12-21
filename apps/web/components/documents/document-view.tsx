@@ -149,7 +149,48 @@ interface DocComment {
   created_at?: string; edited_at?: string | null; reactions?: Reactions;
   attachments?: CommentFileItem[];   // files on the comment
   pending?: boolean;   // an unsubmitted batch-review draft (the API only returns your own)
+  batch_id?: string | null;       // the submitted review this comment went out with
+  submitted_at?: string | null;
+  resolved_by_username?: string | null;
 }
+
+/** A submitted review, for the Resolved tab: its comments, numbered in the order reviews were submitted. */
+export interface ReviewRound<C> {
+  key: string; n: number | null; author: string | null; version: number | null; submittedAt: string | null;
+  comments: C[]; resolvedBy: string[];
+}
+
+/**
+ * Group resolved top-level comments by the review they were submitted in. Rounds are numbered over ALL
+ * of the document's submitted reviews (open ones included, so a round keeps its number), newest first;
+ * comments that weren't part of a review come last, as one group with no number.
+ */
+export function groupByRound<C extends { batch_id?: string | null; submitted_at?: string | null; author_username?: string;
+  revision_number?: number | null; resolved_by_username?: string | null; created_at?: string }>(allTop: C[], resolved: C[]): ReviewRound<C>[] {
+  const first = new Map<string, C>();
+  for (const c of allTop) {
+    if (!c.batch_id) continue;
+    const cur = first.get(c.batch_id);
+    if (!cur || (c.submitted_at ?? '') < (cur.submitted_at ?? '')) first.set(c.batch_id, c);
+  }
+  const order = [...first.entries()].sort((a, b) => (a[1].submitted_at ?? a[1].created_at ?? '').localeCompare(b[1].submitted_at ?? b[1].created_at ?? ''));
+  const num = new Map(order.map(([id], i) => [id, i + 1]));
+  const groups = new Map<string, ReviewRound<C>>();
+  for (const c of resolved) {
+    const key = c.batch_id && num.has(c.batch_id) ? c.batch_id : '';
+    let g = groups.get(key);
+    if (!g) {
+      const head = key ? first.get(key)! : null;
+      g = { key, n: key ? num.get(key)! : null, author: head?.author_username ?? null,
+        version: head?.revision_number ?? null, submittedAt: head?.submitted_at ?? null, comments: [], resolvedBy: [] };
+      groups.set(key, g);
+    }
+    g.comments.push(c);
+    if (c.resolved_by_username && !g.resolvedBy.includes(c.resolved_by_username)) g.resolvedBy.push(c.resolved_by_username);
+  }
+  return [...groups.values()].sort((a, b) => (b.n ?? 0) - (a.n ?? 0));   // newest first; no round (0) last
+}
+
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
 interface ParticipantsResp { me?: { username?: string; capabilities?: string[] }; participants?: Participant[] }
 // A per-reviewer review (the review model behind "Request review" → approve / request changes).
@@ -1136,7 +1177,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <CommentsList slug={slug} uploadPath={commentFilesPath} canComment={canComment}
-                  comments={visibleComments}
+                  comments={visibleComments} everyComment={commentList}
                   onReply={replyComment} onReact={reactComment}
                   onToggleResolve={toggleResolveComment} onAddTopLevel={addTopLevelComment}
                   focus={focused} onFocusComment={focusFromRail} />
@@ -1699,10 +1740,12 @@ function EditableTitle({ title, editBasePath, canEdit, onRenamed }: {
 // highlight) switches to the tab holding it and scrolls its card into view + flashes it; clicking a
 // card's anchor calls `onFocusComment` to reveal it back in the document.
 function CommentsList({
-  slug, uploadPath, canComment, comments, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
+  slug, uploadPath, canComment, comments, everyComment, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
 }: {
   slug: string; uploadPath: string; canComment: boolean;
   comments: DocComment[];
+  /** Every version's comments: the Resolved tab is the review history, so it includes earlier versions' rounds. */
+  everyComment?: DocComment[];
   onReply: (parentId: string, body: string, attachmentIds: string[]) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
@@ -1713,9 +1756,14 @@ function CommentsList({
   const all = comments;
   const top = all.filter((c) => !c.parent_comment_id);
   const open = top.filter((c) => !c.resolved);
-  const resolved = top.filter((c) => c.resolved);
-  const childrenOf = (id: string) => all.filter((c) => c.parent_comment_id === id);
+  // Resolved = this version's resolved threads + earlier versions' (their review rounds), never drafts.
+  const here = new Set(all.map((c) => c.id));
+  const history = everyComment ?? all;
+  const historyTop = history.filter((c) => !c.parent_comment_id && !c.pending);
+  const resolved = historyTop.filter((c) => c.resolved);
+  const childrenOf = (id: string) => history.filter((c) => c.parent_comment_id === id);
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
+  const [openRounds, setOpenRounds] = useState<Set<string>>(() => new Set());   // older rounds the reader unfolded
   const listRef = useRef<HTMLDivElement>(null);
   const handledNonce = useRef<number | null>(null);
 
@@ -1727,6 +1775,7 @@ function CommentsList({
     if (!c) return;   // data not loaded yet — try again when `all` updates
     handledNonce.current = focus.nonce;
     setTab(c.resolved ? 'resolved' : 'open');
+    if (c.resolved && c.batch_id) setOpenRounds((cur) => new Set(cur).add(c.batch_id!));   // unfold its round
     const t = window.setTimeout(() => {
       const el = listRef.current?.querySelector<HTMLElement>(`[data-comment-id="${focus.id}"]`);
       if (!el) return;
@@ -1738,6 +1787,7 @@ function CommentsList({
   }, [focus, all]);
 
   const shown = tab === 'open' ? open : resolved;
+  const rounds = groupByRound(historyTop, resolved);
 
   return (
     <div className="space-y-2.5" ref={listRef}>
@@ -1759,10 +1809,42 @@ function CommentsList({
           {tab === 'open' ? 'No open comments.' : 'Nothing resolved yet.'}
         </p>
       )}
-      {shown.map((c) => (
+      {tab === 'open' && shown.map((c) => (
         <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} uploadPath={uploadPath} canComment={canComment}
           onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
           onFocus={c.anchor_text ? () => onFocusComment(c.id) : undefined} />
+      ))}
+      {/* Resolved, grouped by the review each comment went out in: newest round open, older ones folded. */}
+      {tab === 'resolved' && rounds.map((g, i) => (
+        <details key={g.key || 'other'} open={i === 0 || rounds.length === 1 || openRounds.has(g.key)} data-review-round={g.n ?? 'other'}
+          onToggle={(e) => { const isOpen = (e.currentTarget as HTMLDetailsElement).open; setOpenRounds((cur) => {
+            const next = new Set(cur); if (isOpen) next.add(g.key); else next.delete(g.key); return next; }); }}
+          className="group rounded-[10px] border border-border/70">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-2 [&::-webkit-details-marker]:hidden">
+            <ChevronRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12px] font-semibold">
+                {g.n != null ? `Round ${g.n}` : 'Other comments'}
+                {g.author && <span className="font-normal text-muted-foreground"> · {g.author}</span>}
+                {g.version != null && <span className="font-normal text-muted-foreground"> · on v{g.version}</span>}
+              </span>
+              <span className="block truncate text-[11px] text-muted-foreground">
+                {g.comments.length} comment{g.comments.length === 1 ? '' : 's'}
+                {g.resolvedBy.length > 0 && ` · resolved by ${g.resolvedBy.join(', ')}`}
+                {g.submittedAt && ` · ${when(g.submittedAt).rel}`}
+              </span>
+            </span>
+          </summary>
+          <div className="space-y-2.5 px-1 pb-1">
+            {g.comments.map((c) => (
+              // A thread from an earlier version is history: no highlight here to jump to, and reopening it
+              // would send it to a version nobody is reading — so it's read-only.
+              <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} uploadPath={uploadPath} canComment={canComment && here.has(c.id)}
+                onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
+                onFocus={c.anchor_text && here.has(c.id) ? () => onFocusComment(c.id) : undefined} />
+            ))}
+          </div>
+        </details>
       ))}
 
       {/* New comments are always "open", so the composer lives on the Comments tab. */}
