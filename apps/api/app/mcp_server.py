@@ -1,17 +1,19 @@
-"""MCP server for AI-Enabled Git Project Management.
+"""The Docstride MCP server (the `ros` server agents connect to).
 
 Exposes the agent development loop as typed MCP tools so any MCP-capable agent can
 drive spec work without hand-rolling HTTP. Each tool is a thin, typed wrapper over an
 existing FastAPI endpoint (auth + gates + enforcement all stay server-side).
 
-Run as stdio (local agents / Claude Code via .mcp.json):
-    python apps/mcp/server.py
+Served by the API itself at ``/mcp`` (streamable HTTP; see ``mount_on`` and app/main.py), so a
+running API is all an agent needs: ``http://localhost:4000/mcp`` locally.
 
-Run as streamable-HTTP (hosted, for remote agents):
-    MCP_TRANSPORT=streamable-http python apps/mcp/server.py
+It can still run on its own, e.g. as stdio for a local agent, from apps/api:
+    python -m app.mcp_server
+or as a separate streamable-HTTP server:
+    MCP_TRANSPORT=streamable-http python -m app.mcp_server
 
 Config (env):
-    GPM_API_URL   base API URL                      (default http://localhost:4000)
+    GPM_API_URL   base API URL                      (default: this API, http://127.0.0.1:$PORT)
     GPM_API_KEY   agent API key (gpc_...)            fallback credential (stdio/local)
     GPM_OWNER     default repository owner           (optional; tools/headers override)
     GPM_REPO      default repository name            (optional; tools/headers override)
@@ -45,7 +47,9 @@ import anyio.to_thread
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-API_URL = os.environ.get("GPM_API_URL", "http://localhost:4000").rstrip("/")
+# Served from inside the API, the tools call that same API over loopback (on its own port), so each
+# call goes through the normal auth, gates and enforcement with the caller's own key.
+API_URL = (os.environ.get("GPM_API_URL") or f"http://127.0.0.1:{os.environ.get('PORT', '4000')}").rstrip("/")
 API_KEY = os.environ.get("GPM_API_KEY", "")
 DEFAULT_OWNER = os.environ.get("GPM_OWNER", "")
 DEFAULT_REPO = os.environ.get("GPM_REPO", "")
@@ -2464,7 +2468,9 @@ class InboundGuard:
         self._hits: dict[str, tuple[float, int]] = {}
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not scope.get("path", "").startswith(self.mount):
+        path = scope.get("path", "")
+        guarded = self.mount in ("", "/") or path == self.mount or path.startswith(self.mount.rstrip("/") + "/")
+        if scope.get("type") != "http" or not guarded:
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         cred = headers.get("x-api-key") or headers.get("authorization")
@@ -2519,6 +2525,26 @@ def _hosted_app(transport: str) -> "InboundGuard":
         rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
         burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
     )
+
+
+def mount_on(app) -> Any:
+    """Serve the MCP endpoint from an existing Starlette/FastAPI app at ``/mcp`` (streamable HTTP),
+    behind the same :class:`InboundGuard` as the standalone server.
+
+    Returns the SDK's session manager: the host app must run it for its lifetime
+    (``async with mcp_server.mount_on(app).run(): ...`` in its lifespan), because a mounted app's
+    own lifespan isn't run by the host."""
+    inner = mcp.streamable_http_app()
+    path = getattr(getattr(mcp, "settings", None), "streamable_http_path", "/mcp") or "/mcp"
+    for route in inner.routes:
+        app.router.routes.append(route)
+    app.add_middleware(
+        InboundGuard, mount=path,
+        shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
+        rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
+        burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
+    )
+    return mcp.session_manager
 
 
 def main() -> None:

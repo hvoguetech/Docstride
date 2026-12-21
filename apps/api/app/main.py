@@ -1,6 +1,7 @@
 """Main FastAPI application."""
 
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -21,13 +22,25 @@ from .middleware.rate_limit import limiter
 from .services import run_stream
 
 
+# The MCP server agents connect to is served by this app at /mcp (app/mcp_server.py). Built with the
+# hosted-transport settings (stateless HTTP, no localhost-only Host check); MCP_ENABLED=false turns it off.
+_MCP_ENABLED = os.environ.get("MCP_ENABLED", "true").lower() not in ("0", "false", "no")
+if _MCP_ENABLED:
+    os.environ.setdefault("MCP_TRANSPORT", "streamable-http")
+    from . import mcp_server
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Live run/fleet SSE fan-out: in redis mode, start this process's pub/sub listener
     # so SSE clients here see publishes from other replicas (no-op in memory mode).
     await run_stream.start_listener()
     try:
-        yield
+        if _mcp_sessions is not None:
+            async with _mcp_sessions.run():
+                yield
+        else:
+            yield
     finally:
         await run_stream.stop_listener()
 
@@ -410,3 +423,7 @@ app.include_router(repo_doc_lifecycle_router, prefix=f"{settings.API_V1_STR}/rep
 from .services import inngest_runtime  # noqa: E402
 inngest_runtime.register_if_enabled()
 inngest_runtime.mount(app)
+
+
+# Agents' MCP endpoint (/mcp). Mounted last so its InboundGuard is the outermost middleware for /mcp.
+_mcp_sessions = mcp_server.mount_on(app) if _MCP_ENABLED else None

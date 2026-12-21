@@ -322,7 +322,7 @@
 /plugin install docstride@docstride</code></pre>
     <p>It reads <code>DOCSTRIDE_API_KEY</code>, <code>DOCSTRIDE_OWNER</code>, <code>DOCSTRIDE_REPO</code> and
       (optionally) <code>DOCSTRIDE_MCP_URL</code> from the environment; the URL defaults to the local
-      Docker stack, <code>http://localhost:8765/mcp</code>. For an agent with its own identity, create one on
+      Docker stack, <code>http://localhost:4000/mcp</code>. For an agent with its own identity, create one on
       your workspace's <strong>Team</strong> page (<strong>Create agent</strong>) and use its key.</p>
 
     <h3>Antigravity</h3>
@@ -339,7 +339,7 @@
 <pre><code>{
   "mcpServers": {
     "ros": {
-      "serverUrl": "http://localhost:8765/mcp",
+      "serverUrl": "http://localhost:4000/mcp",
       "headers": { "X-API-Key": "gpc_...", "X-GPM-Owner": "&lt;owner&gt;", "X-GPM-Repo": "&lt;project&gt;" }
     }
   }
@@ -352,7 +352,7 @@
 
     <h3>Connect (<code>.mcp.json</code>)</h3>
     <p>Add the <code>ros</code> server to your project's <code>.mcp.json</code> (use
-      <code>http://localhost:8765/mcp</code> for the local Docker stack):</p>
+      <code>http://localhost:4000/mcp</code> for the local Docker stack):</p>
 <pre><code>{
   "mcpServers": {
     "ros": {

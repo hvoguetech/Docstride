@@ -1,4 +1,4 @@
-"""The MCP README's "All tools" list matches the tools apps/mcp/server.py registers (agent-safety
+"""The MCP README's "All tools" list matches the tools apps/api/app/mcp_server.py registers (agent-safety
 hardening E6) — so agent docs can't drift from the real catalogue again."""
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 
 def test_readme_lists_every_mcp_tool():
     root = pathlib.Path(__file__).resolve().parents[3]
-    server, readme = root / "apps/mcp/server.py", root / "apps/mcp/README.md"
+    server, readme = root / "apps/api/app/mcp_server.py", root / "docs/MCP.md"
     if not server.exists() or not readme.exists():
         pytest.skip("MCP sources not mounted")
     tools = set(re.findall(r'@mcp\.tool\(\)\s*\n(?:async )?def (\w+)\(', server.read_text()))

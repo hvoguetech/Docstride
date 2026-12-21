@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-import server
+from app import mcp_server as server  # noqa: E402
 
 
 # ── transport mock ─────────────────────────────────────────────────────────────
