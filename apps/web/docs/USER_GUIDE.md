@@ -3,9 +3,9 @@
      nav/callouts/tables that pandoc can't reproduce). When you change content here, update
      ../public/user-guide.html to match. Both live under apps/web so they ship together. -->
 
-# RamanOS — User Guide
+# Docstride — User Guide
 
-RamanOS is the **system of record for AI software engineering** — a lineage-backed execution
+Docstride is the **system of record for AI software engineering** — a lineage-backed execution
 platform where every agent action, decision, artifact, and review is traceable and governed.
 Humans and agents work side by side across the entire lifecycle, with shared context, clear
 ownership, and review built into every step. This guide covers everything a user needs: core
@@ -74,6 +74,29 @@ or supersede/deprecate a document. The server enforces this.
 5. **Close gate**: work cannot close until every AC is met-with-evidence (or a human waived it).
 6. Signals (attempts, churn, hotspots) feed the **rework** loop to improve decomposition.
 
+### Reviewing a spec
+When an agent drafts a spec and requests your review, it opens in the **review view**: the
+rendered spec with comment tools on everything. (Editors switch between this and the editor with
+**Review / Edit** in the toolbar.)
+
+1. **Annotate.** Select text → **Add comment**; or use **Comment** on a mockup, diagram or table
+   to comment on the whole block; or **Point** and click one element inside a mockup (a numbered
+   pin marks it). **Add to review** keeps each comment as a private draft.
+
+   ![Comments on a passage, a mockup element and a diagram](../../../docs/screenshots/review-annotate.png)
+
+2. **Submit.** **Finish review** → optional overall summary → **Submit review**. Everything goes
+   out as one batch.
+
+   ![Submitting a review](../../../docs/screenshots/review-submit.png)
+
+3. **The agent applies it.** An agent waiting on `wait_for_document_review` picks the batch up at
+   once (or call `get_document_review`), saves **one** draft revision, and replies to and resolves
+   each comment. A banner shows the proposed revision: **See changes** for the diff, **Open to
+   publish** to publish or discard it.
+
+   ![The agent's proposed revision and its replies](../../../docs/screenshots/review-revision.png)
+
 ---
 
 ## 3. Configuration
@@ -103,8 +126,22 @@ Settings → Agent Access). Treat it like a password. This same key is what the 
 The MCP server exposes the entire agent development loop as typed tools, so any MCP-capable
 agent drives ROS without hand-rolling HTTP (auth, gates, and enforcement stay server-side).
 
+### Quickest: the Claude Code plugin
+The `docstride` plugin bundles this server's config and the `brainstorm-prd` skill. In Claude Code:
+
+```text
+/plugin marketplace add hvoguetech/Docstride
+/plugin install docstride@docstride
+```
+
+It reads `DOCSTRIDE_API_KEY`, `DOCSTRIDE_OWNER`, `DOCSTRIDE_REPO` and (optionally)
+`DOCSTRIDE_MCP_URL` from the environment; the URL defaults to the local Docker stack,
+`http://localhost:8765/mcp`. For an agent with its own identity, create one on your workspace's
+**Team** page (**Create agent**) and use its key.
+
 ### Connect (`.mcp.json`)
-Add the `ros` server to your project's `.mcp.json`:
+Add the `ros` server to your project's `.mcp.json` (use `http://localhost:8765/mcp` for the local
+Docker stack):
 
 ```json
 {
@@ -471,7 +508,7 @@ content across so nothing is retyped.
 
 ---
 
-*This guide reflects the current RamanOS build. Feature areas: specs & acceptance criteria, the
+*This guide reflects the current Docstride build. Feature areas: specs & acceptance criteria, the
 context supply chain, document categories, skills, releases (owner + scope lock) & artifacts,
 issue linking, similar-issue detection, notes, CI gates, the agent fleet, and the `ros` MCP
 integration.*

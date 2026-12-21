@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>RamanOS — User Guide</title>
+<title>Docstride — User Guide</title>
 <style>
   /* Matches the main product theme (shadcn light: white surface, slate text, navy primary). */
   :root {
@@ -97,6 +97,7 @@
     border-left: 3px solid var(--accent); background: #eff6ff;
     border-radius: 0 8px 8px 0; padding: 12px 16px; margin: 16px 0; color: #1e293b;
   }
+  .shot { display: block; max-width: 100%; margin: 12px 0 18px; border: 1px solid var(--line); border-radius: 10px; }
   .callout.warn { border-left-color: #d97706; background: #fffbeb; }
   .callout.rule { border-left-color: var(--yes); background: #f0fdf4; }
   .callout strong { color: var(--fg); }
@@ -145,12 +146,13 @@
 <div class="layout">
 
   <aside class="sidebar">
-    <a class="back" href="/">← Back to RamanOS</a>
-    <div class="brand"><span class="logo">R</span> RamanOS</div>
+    <a class="back" href="/">← Back to Docstride</a>
+    <div class="brand"><span class="logo">D</span> Docstride</div>
     <div class="kicker">User Guide</div>
     <nav class="nav">
       <a href="#concepts">Core concepts</a>
       <a href="#ui">Using the UI</a>
+      <a href="#review">Reviewing specs</a>
       <a href="#config">Configuration</a>
       <a href="#mcp">MCP server</a>
       <a href="#skills">Skills</a>
@@ -165,9 +167,9 @@
   <main class="content">
 
   <header class="hero">
-    <span class="badge">RamanOS · User Guide</span>
-    <h1>RamanOS — User Guide</h1>
-    <p>RamanOS is the system of record for AI software engineering — a lineage-backed execution
+    <span class="badge">Docstride · User Guide</span>
+    <h1>Docstride — User Guide</h1>
+    <p>Docstride is the system of record for AI software engineering — a lineage-backed execution
     platform where every agent action, decision, artifact, and review is traceable and governed.
     Humans and agents work side by side across the entire lifecycle, with shared context, clear
     ownership, and review built into every step.</p>
@@ -259,6 +261,26 @@
       <li><strong>Close gate</strong>: work cannot close until every AC is met-with-evidence (or a human waived it).</li>
       <li>Signals (attempts, churn, hotspots) feed the <strong>rework</strong> loop to improve decomposition.</li>
     </ol>
+
+    <h3 id="review">Reviewing a spec</h3>
+    <p>When an agent drafts a spec and requests your review, it opens in the <strong>review view</strong>:
+      the rendered spec with comment tools on everything. (Editors switch between this and the editor
+      with <strong>Review / Edit</strong> in the toolbar.)</p>
+    <ol>
+      <li><strong>Annotate.</strong> Select text → <strong>Add comment</strong>; or use <strong>Comment</strong>
+        on a mockup, diagram or table to comment on the whole block; or <strong>Point</strong> and click one
+        element inside a mockup (a numbered pin marks it). <strong>Add to review</strong> keeps each comment
+        as a private draft.
+        <img class="shot" src="/guide/review-annotate.png" alt="Comments on a passage, a mockup element and a diagram"></li>
+      <li><strong>Submit.</strong> <strong>Finish review</strong> → optional overall summary →
+        <strong>Submit review</strong>. Everything goes out as one batch.
+        <img class="shot" src="/guide/review-submit.png" alt="Submitting a review"></li>
+      <li><strong>The agent applies it.</strong> An agent waiting on <code>wait_for_document_review</code>
+        picks the batch up at once (or call <code>get_document_review</code>), saves <strong>one</strong>
+        draft revision, and replies to and resolves each comment. A banner shows the proposed revision:
+        <strong>See changes</strong> for the diff, <strong>Open to publish</strong> to publish or discard it.
+        <img class="shot" src="/guide/review-revision.png" alt="The agent's proposed revision and its replies"></li>
+    </ol>
   </section>
 
   <!-- ============ 3. CONFIGURATION ============ -->
@@ -293,8 +315,19 @@
     <p>The MCP server exposes the entire agent development loop as typed tools, so any MCP-capable
       agent drives ROS without hand-rolling HTTP (auth, gates, and enforcement stay server-side).</p>
 
+    <h3>Quickest: the Claude Code plugin</h3>
+    <p>The <code>docstride</code> plugin bundles this server's config and the <code>brainstorm-prd</code>
+      skill. In Claude Code:</p>
+<pre><code>/plugin marketplace add hvoguetech/Docstride
+/plugin install docstride@docstride</code></pre>
+    <p>It reads <code>DOCSTRIDE_API_KEY</code>, <code>DOCSTRIDE_OWNER</code>, <code>DOCSTRIDE_REPO</code> and
+      (optionally) <code>DOCSTRIDE_MCP_URL</code> from the environment; the URL defaults to the local
+      Docker stack, <code>http://localhost:8765/mcp</code>. For an agent with its own identity, create one on
+      your workspace's <strong>Team</strong> page (<strong>Create agent</strong>) and use its key.</p>
+
     <h3>Connect (<code>.mcp.json</code>)</h3>
-    <p>Add the <code>ros</code> server to your project's <code>.mcp.json</code>:</p>
+    <p>Add the <code>ros</code> server to your project's <code>.mcp.json</code> (use
+      <code>http://localhost:8765/mcp</code> for the local Docker stack):</p>
 <pre><code>{
   "mcpServers": {
     "ros": {
@@ -687,7 +720,7 @@ npx . init --offline --global      # ~/.claude · omit --global for ./.claude ·
   </section>
 
   <footer>
-    This guide reflects the current RamanOS build. Feature areas: specs &amp; acceptance criteria, the
+    This guide reflects the current Docstride build. Feature areas: specs &amp; acceptance criteria, the
     context supply chain, document categories, skills, releases (owner + scope lock) &amp; artifacts,
     issue linking, similar-issue detection, notes, telemetry capture, CI gates, the agent fleet, and
     the <code>ros</code> MCP integration.
