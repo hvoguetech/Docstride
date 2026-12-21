@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useState, type RefObject } from 'react';
 import { Crosshair, MessageSquarePlus, X } from 'lucide-react';
-import { blockHash, elementAnchor, parseVisualAnchor, tableLabel, visualAnchor, type VisualKind } from '@/lib/visual-anchor';
+import { MOCKUP_POINT_EVENT, blockHash, elementAnchor, parseVisualAnchor, tableLabel, visualAnchor, type VisualKind } from '@/lib/visual-anchor';
 
 export interface VisualThread { topId: string; anchor: string; resolved: boolean; pending: boolean }
 
@@ -116,6 +116,18 @@ export function VisualAnnotations({
     setPicking(b.el);
     frameOf(b)?.contentWindow?.postMessage({ target: 'docstride-mockup', type: 'pick' }, '*');
   };
+  // The full-size mockup view covers this layer's bar, so it asks for "Point" with an event instead.
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root || !canComment) return;
+    const onPoint = (e: Event) => {
+      const b = blocks.find((x) => x.kind === 'mockup' && x.el.contains(e.target as Node));
+      if (b) startPick(b);
+    };
+    root.addEventListener(MOCKUP_POINT_EVENT, onPoint);
+    root.dataset.visualCommentable = '';      // lets a mockup viewer know to offer "Point"
+    return () => { root.removeEventListener(MOCKUP_POINT_EVENT, onPoint); delete root.dataset.visualCommentable; };
+  });
   const cancelPick = useCallback(() => {
     const b = blocks.find((x) => x.el === picking);
     if (b) frameOf(b)?.contentWindow?.postMessage({ target: 'docstride-mockup', type: 'cancel' }, '*');

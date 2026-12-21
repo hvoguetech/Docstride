@@ -350,6 +350,21 @@ describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
       `[Mockup: Checkout] #${block.dataset.blockHash} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)`);
   });
 
+  it('the full-size mockup view asks for Point with an event, and the frame is told to pick', () => {
+    render({ md: VMD });
+    const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-mockup-frame', '');
+    const viewer = document.createElement('div');           // stands in for the hydrated viewer
+    viewer.appendChild(frame);
+    block.appendChild(viewer);
+    expect(block.closest('[data-visual-commentable]')).not.toBeNull();
+    const sent: unknown[] = [];
+    frame.contentWindow!.postMessage = ((d: unknown) => { sent.push(d); }) as typeof window.postMessage;
+    act(() => { viewer.dispatchEvent(new CustomEvent('docstride:mockup-point', { bubbles: true })); });
+    expect(sent).toContainEqual({ target: 'docstride-mockup', type: 'pick' });
+  });
+
   it('ignores picks from frames that are not this document\'s mockups', () => {
     render({ md: VMD });
     const stranger = document.createElement('iframe');
@@ -365,5 +380,6 @@ describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
   it('no Comment controls when the viewer cannot comment', () => {
     render({ md: VMD, canComment: false });
     expect(bar('mockup')).toBeNull();
+    expect(document.querySelector('[data-visual-commentable]')).toBeNull();
   });
 });

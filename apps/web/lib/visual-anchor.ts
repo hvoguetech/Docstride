@@ -101,3 +101,7 @@ export function describeVisualAnchor(anchor: string): string {
   if (!m) return anchor;
   return m[2] ? `${m[1]} › ${m[2]}` : m[1];
 }
+
+/** DOM event a mockup viewer fires (bubbling) to ask the reading surface to start point-and-comment
+ *  on it — used by its full-size view, which covers the block's own comment bar. */
+export const MOCKUP_POINT_EVENT = 'docstride:mockup-point';
