@@ -57,10 +57,10 @@ interface NavItem {
 
 const navigation: NavItem[] = [
   {
-    title: 'Repositories',
+    title: 'Projects',
     href: '/repositories',
     icon: FolderGit2,
-    description: 'Your repositories — issues, boards, releases & specs'
+    description: 'Your projects — issues, boards, releases & specs'
   },
   {
     title: 'Documents',

@@ -209,7 +209,7 @@ function AgentRow({
               disabled={run.issue_number == null || !parts}
               title={
                 run.issue_number == null || !parts
-                  ? 'Missing repository/issue for this run'
+                  ? 'Missing project/issue for this run'
                   : 'Force release the claim-lock'
               }
             >

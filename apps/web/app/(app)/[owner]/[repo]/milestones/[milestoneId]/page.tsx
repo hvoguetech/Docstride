@@ -162,7 +162,7 @@ export default function MilestoneDetailPage() {
   const dueDate = milestone.due_date ? new Date(milestone.due_date) : null;
 
   const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
+    { title: 'Projects', href: '/repositories' },
     { title: owner, href: `/${owner}` },
     { title: repo, href: `/${owner}/${repo}` },
     { title: 'Milestones', href: `/${owner}/${repo}/milestones` },

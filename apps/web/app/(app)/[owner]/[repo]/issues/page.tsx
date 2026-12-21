@@ -570,7 +570,7 @@ export default function IssuesPage() {
     const from = columnOf(issue, keys);
     const target = repoStatuses.statuses.find((s) => s.key === key);
     if (!target || from === key) return;
-    if (target.hidden) { toast.error(`${target.label} is hidden in this repository`); return; }
+    if (target.hidden) { toast.error(`${target.label} is hidden in this project`); return; }
     const before = {
       state: issue.state, status: issue.status, statusSource: issue.statusSource, statusSetBy: issue.statusSetBy,
       statusSetAt: issue.statusSetAt, statusNote: issue.statusNote,

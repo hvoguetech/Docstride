@@ -138,7 +138,7 @@ export function AppRail({
   const WORKSPACE_NAV: WsRow[] = [
     { key: 'dashboard', label: 'Dashboard', href: '/dashboard', Icon: Home, active: pathname === '/dashboard' },
     { key: 'inbox', label: 'Inbox', href: '/inbox', Icon: InboxIcon, active: pathname.startsWith('/inbox') || pathname.startsWith('/reviews') || pathname.startsWith('/fleet'), badge: unread },
-    { key: 'repositories', label: 'Repositories', href: '/repositories', Icon: FolderGit2, active: pathname === '/repositories' || pathname.startsWith('/repositories/') },
+    { key: 'repositories', label: 'Projects', href: '/repositories', Icon: FolderGit2, active: pathname === '/repositories' || pathname.startsWith('/repositories/') },
     { key: 'documents', label: 'Documents', href: docsHref, Icon: FileText, active: pathname.startsWith('/documents') || /^\/workspaces\/[^/]+\/docs/.test(pathname) },
     // Manage the workspace's people and teams (the workspace Team page).
     ...(activeWs ? [{ key: 'team', label: 'Members & teams', href: `/workspaces/${activeWs}/team`, Icon: Users, active: /^\/workspaces\/[^/]+\/(team|access)(\/|$)/.test(pathname) }] : []),
@@ -294,7 +294,7 @@ export function AppRail({
         <div className="flex items-center gap-1 px-1">
           <Link href="/repositories"
             className="flex-1 truncate rounded-md px-1 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:text-foreground">
-            Repositories <span className="ml-0.5 text-[8px]">▾</span>
+            Projects <span className="ml-0.5 text-[8px]">▾</span>
           </Link>
           <button type="button" onClick={openNewProject} title="New project" aria-label="New project"
             className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/[0.05] hover:text-foreground">
@@ -302,7 +302,7 @@ export function AppRail({
           </button>
         </div>
         {repos.length === 0 ? (
-          <p className="px-2.5 py-1 text-[11.5px] text-muted-foreground">No repositories yet.</p>
+          <p className="px-2.5 py-1 text-[11.5px] text-muted-foreground">No projects yet.</p>
         ) : repos.map((r) => {
           const owner = r.owner!.username;
           const key = `${owner}/${r.name}`;
