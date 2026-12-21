@@ -7,7 +7,7 @@
  * which own the data in their own phases.
  */
 
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import {

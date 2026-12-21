@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -21,6 +21,7 @@ import { PlanPanel } from '@/app/(app)/[owner]/[repo]/docs/[docId]/plan-panel';
 import {
   Loader2, LayoutGrid, CheckCircle2, AlertTriangle, Hammer, Lock, Sparkles,
 } from 'lucide-react';
+import { issueHref } from '@/lib/issue-key';
 
 interface SpecSummary {
   id: string;
@@ -241,7 +242,7 @@ export function BuilderResume({
               {/* Plan header + dev rollup */}
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {epic && (
-                  <Link href={`/${owner}/${repo}/issues/${epic.number}`} className="font-medium text-foreground hover:underline">
+                  <Link href={issueHref(owner, repo, epic.number, epic.title)} className="font-medium text-foreground hover:underline">
                     Epic #{epic.number}: {epic.title}
                   </Link>
                 )}
@@ -291,7 +292,7 @@ export function BuilderResume({
                       <span className={cn('shrink-0 text-[11px]', m.cls)}>{m.label}</span>
                       {m.done && (
                         <Link
-                          href={`/${owner}/${repo}/issues/${s.number}`}
+                          href={issueHref(owner, repo, s.number, s.title)}
                           className="shrink-0 text-[11px] text-primary hover:underline"
                           onClick={(e) => e.stopPropagation()}
                         >

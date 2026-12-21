@@ -9,7 +9,7 @@
  */
 
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useApiQuery } from '@/lib/api-query';
 import { apiFetch } from '@/lib/use-api';
 import { Badge } from '@/components/ui/badge';

@@ -11,7 +11,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
+import { useRoutePath } from '@/lib/route-path';
 import { useQuery } from '@tanstack/react-query';
 import { Search, Sparkles } from 'lucide-react';
 import { apiFetch } from '@/lib/use-api';
@@ -45,7 +46,7 @@ function panelSection(_pathname: string): RailSection {
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const pathname = usePathname();
+  const pathname = useRoutePath();
   const router = useRouter();
   const { user } = useCurrentUser();
 

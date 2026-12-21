@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { SideAction, SideSection } from './side-section';
 import { Plus, Folder as FolderIcon, FileText, X, Loader2, ChevronRight, ChevronDown } from 'lucide-react';

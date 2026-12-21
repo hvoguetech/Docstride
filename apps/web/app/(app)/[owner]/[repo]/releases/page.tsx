@@ -40,7 +40,7 @@ import {
   Loader2,
   Plus,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 interface DoltRelease {
   id: string;

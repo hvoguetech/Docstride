@@ -32,7 +32,7 @@ import {
   Eye,
   Download,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { toast } from 'sonner';
 import { FileViewerDialog } from '../../documents-tree-view';
 

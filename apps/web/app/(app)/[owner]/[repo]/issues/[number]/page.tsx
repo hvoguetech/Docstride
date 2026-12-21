@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useDialogs } from '@/components/ui/prompt-dialog';
-import { useRepoIdentifier, issueKey, branchNameFor } from '@/lib/issue-key';
+import { useRepoIdentifier, issueKey, branchNameFor, issueHref, issuePath } from '@/lib/issue-key';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 // The same renderer as documents: tables, checklists, callouts, collapsible sections, diagrams, images.
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -87,7 +87,7 @@ import {
   FileText,
   Plus,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import {
   CheckCircle2 as ActCheck, CircleDot as ActOpen, PlusCircle as ActCreated, Pencil as ActEdit, Shapes as ActType,
   Route as ActRoute, FileText as ActDoc, Tag as ActTag, UserPlus as ActAssign, ArrowRightLeft as ActHandOff,
@@ -1203,7 +1203,18 @@ export default function IssuePage() {
       toast.error(`Could not copy the ${what}`);
     }
   };
-  const copyLink = () => copyText(window.location.href, 'link', 'Link copied to clipboard.');
+  // The issue's address: /demo-project/issue/DP-9.
+  const copyLink = () => copyText(`${window.location.origin}${issuePath(repoIdent, owner, repo, issueNumber, title)}`, 'link', 'Link copied to clipboard.');
+  // Keep the address's title part current (/demo-project/issue/DP-9/<title>): after a rename, or when the issue
+  // was opened by an older link. Only the address bar changes — no reload, no new history entry.
+  useEffect(() => {
+    if (!repoIdent || !title) return;
+    const want = issuePath(repoIdent, owner, repo, issueNumber, title);
+    const here = window.location.pathname;
+    if (want !== here && /\/issue\/[^/]+(\/[^/]*)?$/.test(here) && !want.includes('/issues/')) {
+      window.history.replaceState(window.history.state, '', want + window.location.search + window.location.hash);
+    }
+  }, [repoIdent, owner, repo, issueNumber, title]);
   // A GitHub-style reference: works in commit messages, PRs and chat.
   // The issue ID (DP-9) — works in commit messages, branch names, search and chat.
   const issueRef = repoIdent ? issueKeyOf(issueNumber) : `${owner}/${repo}#${issueNumber}`;
@@ -1688,7 +1699,7 @@ export default function IssuePage() {
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                   {issue.parent && (
                     <Link
-                      href={`/${owner}/${repo}/issues/${issue.parent.number}`}
+                      href={issueHref(owner, repo, issue.parent.number, issue.parent.title)}
                       title={issue.parent.title}
                       className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                     >

@@ -19,8 +19,9 @@
  * unread count are owned by AppShell and passed in.
  */
 
-import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import Link from '@/components/app-link';
+
+import { useRoutePath } from '@/lib/route-path';
 import {
   Home, Inbox as InboxIcon, FileText, LayoutTemplate, Settings,
   ChevronsUpDown, PanelLeftClose, LogOut, Check, Plus, ArrowLeftRight, FolderGit2, ChevronRight, Users,
@@ -86,7 +87,7 @@ export function AppRail({
   onSwitchWs: (slug: string) => void;
   unread?: number;   // unread Inbox count → badge on the Inbox row (shell owns the source)
 }) {
-  const pathname = usePathname();
+  const pathname = useRoutePath();
 
   // ── repositories (Linear-style "Your teams") ──────────────────────────────
   // Each repo is a collapsible row whose children are its project-management surfaces (Issues, Board,

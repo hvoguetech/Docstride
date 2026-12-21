@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams, useSearchParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { Loader2, ShieldCheck, Ban, GitBranch, MessageSquare, FileText } from 'lucide-react';
 import { Button } from '@/components/ui/button';

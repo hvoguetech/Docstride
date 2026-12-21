@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { Loader2, MessageSquare, Clock, FileText, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
 import { reviewsApi, type ReviewInboxItem } from '@/lib/api-client';
 import { cn } from '@/lib/utils';

@@ -7,12 +7,13 @@
 // The input shape decides which — no "which box do I use?" confusion.
 
 import { useState, type ReactNode } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import {
   Search, FileText, CircleDot, Code2, GitPullRequest, GitCommit,
   Loader2, CornerDownLeft, ArrowRight,
 } from 'lucide-react';
+import { issueHref } from '@/lib/issue-key';
 
 interface LocateResult {
   query: string;
@@ -175,7 +176,7 @@ function LocateView({ owner, repo, res }: { owner: string; repo: string; res: Lo
         <Section label="In issues" count={res.issues.length}>
           {res.issues.map((i) => (
             <div key={i.number} className="rounded-md px-2 py-1.5 hover:bg-muted/50">
-              <Link href={`/${owner}/${repo}/issues/${i.number}`} className="flex items-center gap-2 text-sm">
+              <Link href={issueHref(owner, repo, i.number, i.title)} className="flex items-center gap-2 text-sm">
                 <CircleDot className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="shrink-0 font-mono text-xs text-muted-foreground">#{i.number}</span>
                 <span className="min-w-0 flex-1 truncate">{i.title}</span>
@@ -238,7 +239,7 @@ export function TraceView({
           <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Implements</div>
           {res.issues.map((i) => (
             <div key={i.number} className="rounded-md border px-2.5 py-2">
-              <Link href={`/${owner}/${repo}/issues/${i.number}`} className="flex items-center gap-2 text-sm">
+              <Link href={issueHref(owner, repo, i.number, i.title)} className="flex items-center gap-2 text-sm">
                 <CircleDot className="h-4 w-4 shrink-0 text-muted-foreground" />
                 <span className="shrink-0 font-mono text-xs text-muted-foreground">#{i.number}</span>
                 <span className="min-w-0 flex-1 truncate">{i.title}</span>

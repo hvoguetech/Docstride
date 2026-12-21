@@ -6,9 +6,10 @@
 // Fail-open: any error / no embeddings → renders nothing (never blocks issue creation).
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { AlertTriangle } from 'lucide-react';
+import { issueHref } from '@/lib/issue-key';
 
 interface SimilarIssue {
   number: number;
@@ -69,7 +70,7 @@ export function SimilarIssuesHint({
         {matches.map((m) => (
           <li key={m.number} className="text-sm">
             <Link
-              href={`/${owner}/${repo}/issues/${m.number}`}
+              href={issueHref(owner, repo, m.number, m.title)}
               target="_blank"
               className="text-primary hover:underline"
             >

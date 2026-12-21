@@ -115,3 +115,32 @@ def find_repositories(db: Session, ident: str, *, workspace_id=None):
             aq = aq.filter(Repository.workspace_id == workspace_id)
         out = aq.all()
     return out
+
+
+def issue_path(issue, owner: Optional[str] = None, repo_name: Optional[str] = None) -> Optional[str]:
+    """The web address of an issue: /demo-project/issue/DP-9/fix-memory-leak. Falls back to /{owner}/{repo}/issues/{n} for a project without
+    an identifier (the web app redirects that to the short form once it has one)."""
+    repo = getattr(issue, "repository", None)
+    ident = getattr(repo, "identifier", None) if repo is not None else None
+    if ident and repo is not None:
+        slug = title_slug(getattr(issue, "title", ""))
+        return f"/{repo.name}/issue/{ident}-{issue.number}" + (f"/{slug}" if slug else "")
+    owner = owner or (repo.owner.username if repo is not None and getattr(repo, "owner", None) is not None else None)
+    repo_name = repo_name or (repo.name if repo is not None else None)
+    return f"/{owner}/{repo_name}/issues/{issue.number}" if owner and repo_name else None
+
+
+def title_slug(title: Optional[str]) -> str:
+    """The readable end of an issue's address: "Feature testing!" → "feature-testing" (lower-case letters and
+    digits joined by "-", at most ~60 characters, cut at a word). Keep in step with titleSlug() in the web app."""
+    import unicodedata
+    text = unicodedata.normalize("NFKD", (title or "").lower())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    words = [w for w in re.sub(r"[^a-z0-9]+", " ", text).split() if w]
+    slug = ""
+    for w in words:
+        nxt = f"{slug}-{w}" if slug else w
+        if len(nxt) > 60:
+            break
+        slug = nxt
+    return slug or (words[0][:60] if words else "")

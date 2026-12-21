@@ -17,6 +17,7 @@ import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { NewIssueSheet } from './new-issue-sheet';
 import { EditStatusesSheet } from './edit-statuses-sheet';
+import { BulkBar } from './bulk-bar';
 import { StatusTimeCard } from './status-time-card';
 import { PriorityBars, StatusGlyph } from '@/components/issues/status-glyph';
 import { StatusSourceIcon } from '@/components/issues/status-source';
@@ -76,12 +77,12 @@ import {
   Bell,
   Layers,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import {
   DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent,
 } from '@dnd-kit/core';
-import { useIssueKey } from '@/lib/issue-key';
+import { useIssueKey, issueHref as issueHrefOf } from '@/lib/issue-key';
 
 type Priority = 'critical' | 'high' | 'normal' | 'low';
 
@@ -100,9 +101,10 @@ interface Issue {
   statusNote: string | null;
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
-  assignees: { username: string; avatarUrl: string | null }[];
-  labels: { name: string; color: string; description?: string }[];
+  assignees: { id?: string; username: string; avatarUrl: string | null; userType?: string | null }[];
+  labels: { id?: string; name: string; color: string; description?: string }[];
   milestone: { title: string; dueOn: string | null } | null;
+  milestoneId: string | null;
   comments: number;
   createdVia: string | null;
   createdAt: string;
@@ -132,9 +134,10 @@ function mapIssue(iss: any): Issue {
     statusSetAt: iss.status_set_at ?? null,
     statusNote: iss.status_note ?? null,
     priority: iss.priority || 'normal',
-    labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
-    assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
+    labels: (iss.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
+    assignees: (iss.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url, userType: a.user_type ?? null })),
     milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
+    milestoneId: iss.milestone_id ?? iss.milestone?.id ?? null,
     comments: 0, // API doesn't return comment count yet
     createdVia: iss.created_via ?? null,
     author: iss.author
@@ -805,7 +808,7 @@ export default function IssuesPage() {
 
   // Rows and cards open their issue on click; the title inside is the real link (keyboard, new tab).
   // Clicks on the controls inside them — release menu, labels, expand — handle themselves.
-  const issueHref = (n: number) => `/${owner}/${repo}/issues/${n}`;
+  const issueHrefFor = (n: number, title?: string) => issueHrefOf(owner, repo, n, title);
   const openIssue = (e: React.MouseEvent, href: string) => {
     if (e.defaultPrevented || (e.target as HTMLElement).closest('a, button, [role="menuitem"]')) return;
     if (e.metaKey || e.ctrlKey) { window.open(href, '_blank', 'noopener'); return; }
@@ -924,17 +927,93 @@ export default function IssuesPage() {
     </DropdownMenu>
   );
 
+  // ── Select several issues and change them together (table view). Tick a row's box (or press X over it);
+  // Shift-click ticks the range from the last ticked row. The BulkBar floats at the bottom while any are ticked.
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const lastTicked = useRef<number | null>(null);
+  const hoveredRow = useRef<number | null>(null);
+  const rowOrder = useRef<number[]>([]);   // rows in the order shown, for Shift-click ranges
+  const selecting = selected.size > 0;
+  const toggleSelect = (n: number, range = false) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      const order = rowOrder.current;
+      if (range && lastTicked.current != null && order.includes(lastTicked.current) && order.includes(n)) {
+        const [a, b] = [order.indexOf(lastTicked.current), order.indexOf(n)].sort((x, y) => x - y);
+        for (const k of order.slice(a, b + 1)) next.add(k);
+      } else if (next.has(n)) next.delete(n);
+      else next.add(n);
+      return next;
+    });
+    lastTicked.current = n;
+  };
+  const setGroupSelected = (numbers: number[], on: boolean) =>
+    setSelected((cur) => { const next = new Set(cur); for (const k of numbers) (on ? next.add(k) : next.delete(k)); return next; });
+  const clearSelection = () => { setSelected(new Set()); lastTicked.current = null; };
+  // Only the table selects; switching layout clears it. Ticked issues that leave the list (filters, deletes) drop out.
+  useEffect(() => { if (view !== 'table') clearSelection(); }, [view]);
+  const shownNumbers = useMemo(() => new Set(filteredAndSorted.map((i) => i.number)), [filteredAndSorted]);
+  const selectedIssues = useMemo(
+    () => filteredAndSorted.filter((i) => selected.has(i.number)),
+    [filteredAndSorted, selected],
+  );
+  useEffect(() => {
+    if ([...selected].some((k) => !shownNumbers.has(k))) setSelected((cur) => new Set([...cur].filter((k) => shownNumbers.has(k))));
+  }, [shownNumbers, selected]);
+  // X ticks the row under the pointer (as in Linear).
+  useEffect(() => {
+    if (view !== 'table') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'x') return;
+      const t = e.target as HTMLElement | null;
+      if (t && t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return;
+      if (hoveredRow.current != null) { e.preventDefault(); toggleSelect(hoveredRow.current, e.shiftKey); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view]);
+  // The issue and its shown sub-issues, for a group's "select all".
+  const withShownKids = (list: Issue[]): number[] => {
+    const out: number[] = [];
+    const walk = (i: Issue) => { out.push(i.number); if (showSubIssues) (childrenByParent.get(i.number) ?? []).forEach(walk); };
+    list.forEach(walk);
+    return out;
+  };
+
   // A table row. `depth` indents nested children; a chevron toggles an epic/parent's children (that
   // column only shows when this page has epics). Children ride under their parent via renderNode.
   const renderIssueRow = (issue: Issue, depth: number, childCount: number) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
+    const isSel = selected.has(issue.number);
+    rowOrder.current.push(issue.number);
     return (
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
-        className="relative flex cursor-pointer items-center gap-3.5 overflow-hidden rounded-lg py-2.5 pr-6 transition-colors hover:bg-muted/70 [&:first-child_.row-line]:hidden"
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
+        aria-selected={selecting ? isSel : undefined}
+        className={cn(
+          'group/row relative flex cursor-pointer items-center gap-3.5 overflow-hidden rounded-lg py-2.5 pr-6 transition-colors [&:first-child_.row-line]:hidden',
+          isSel ? 'bg-primary/[0.07] hover:bg-primary/10' : 'hover:bg-muted/70',
+        )}
         style={{ paddingLeft: 44 + depth * 28 }}
       >
+        {/* Tick box: shows on hover, and on every row once any is ticked. Shift-click ticks a range. */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isSel}
+          aria-label={`Select ${issueKeyOf(issue.number)}`}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleSelect(issue.number, e.shiftKey); }}
+          className={cn(
+            'absolute left-3 top-1/2 z-[1] grid h-4 w-4 -translate-y-1/2 place-items-center rounded-[4.5px] border-[1.5px] outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
+            isSel ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/45 bg-card',
+            isSel || selecting ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100',
+          )}
+        >
+          {isSel && <Check aria-hidden className="h-3 w-3" strokeWidth={3} />}
+        </button>
         {/* A sub-issue hangs off its parent with a small elbow (└), one step in per level. */}
         {depth > 0 && (
           <span aria-hidden className="pointer-events-none absolute top-0 h-1/2 w-3 rounded-bl-md border-b border-l border-border"
@@ -1088,7 +1167,7 @@ export default function IssuesPage() {
 
   // Cards view: one card per issue.
   const renderCard = (issue: Issue) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
     const hasTags = issue.labels.length > 0 || issue.isLocked || issue.createdVia === 'agent' || (issue.type && issue.type !== 'task');
     return (
       <div
@@ -1134,7 +1213,7 @@ export default function IssuesPage() {
 
   // Board view: a compact card in its status column.
   const renderBoardCard = (issue: Issue) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
     const extra = issue.labels.length - 2;
     return (
       <div
@@ -1474,7 +1553,35 @@ export default function IssuesPage() {
       </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
+        {view === 'table' && selectedIssues.length > 0 && (
+          <BulkBar
+            owner={owner}
+            repo={repo}
+            me={me}
+            issues={selectedIssues.map((i) => ({
+              number: i.number,
+              statusKey: columnOf(i, repoStatuses.statuses.map((st) => st.key)),
+              priority: i.priority,
+              assignees: i.assignees,
+              labels: i.labels,
+              milestoneId: i.milestoneId,
+            }))}
+            statuses={repoStatuses.statuses}
+            statusIcon={statusIcon}
+            labels={(realLabels ?? []).map((l: any) => ({ id: l.id, name: l.name, color: l.color }))}
+            milestones={(realMilestones ?? []).map((m: any) => ({ id: m.id, title: m.title }))}
+            issueKeyOf={issueKeyOf}
+            onClear={clearSelection}
+            onChanged={() => { setReloadKey((x) => x + 1); void repoStatuses.reload(); }}
+            onDeleted={(nums) => {
+              const gone = new Set(nums);
+              setApiIssues((cur) => (cur ? cur.filter((i) => !gone.has(i.number)) : cur));
+              setReadyIssues((cur) => (cur ? cur.filter((i) => !gone.has(i.number)) : cur));
+              setSelected((cur) => new Set([...cur].filter((x) => !gone.has(x))));
+            }}
+          />
+        )}
         {/* The table runs edge to edge (no padding); cards and the board keep their margins. */}
         <div className={cn('relative min-w-0 flex-1', view === 'table' ? 'p-0' : 'px-4 pb-4 pt-3', view === 'board' && !isLoading ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
           {/* Notes: the Ready queue's rule, a capped list, a failed claim. */}
@@ -1542,6 +1649,7 @@ export default function IssuesPage() {
                 {/* Grouped by status, like Linear: a band per status (fold it with the arrow; + adds an issue
                     with that status), then its issues. Sub-issues stay under their parent. */}
                 {(() => {
+                  rowOrder.current = [];
                   const keys = repoStatuses.statuses.map((st) => st.key);
                   const groups = new Map<string, Issue[]>();
                   for (const r of paginatedRoots) {
@@ -1553,9 +1661,12 @@ export default function IssuesPage() {
                     const list = groups.get(k)!;
                     const folded = foldedGroups.has(k);
                     const label = repoStatuses.statuses.find((st) => st.key === k)?.label ?? k.replace(/_/g, ' ');
+                    const groupNums = withShownKids(list);
+                    const groupAll = groupNums.length > 0 && groupNums.every((x) => selected.has(x));
+                    const groupSome = !groupAll && groupNums.some((x) => selected.has(x));
                     return (
                       <section key={k} aria-label={`${label}: ${list.length}`}>
-                        <div className="sticky top-0 z-[1] mx-2 mt-1.5 flex h-10 items-center gap-2.5 rounded-lg bg-muted/70 px-3 backdrop-blur-sm">
+                        <div className="group/band sticky top-0 z-[2] mx-2 mt-1.5 flex h-10 items-center gap-2.5 rounded-lg bg-muted/70 px-3 backdrop-blur-sm">
                           <button type="button" aria-expanded={!folded}
                             aria-label={folded ? `Show ${label}` : `Hide ${label}`}
                             onClick={() => setFoldedGroups((cur) => { const n = new Set(cur); n.has(k) ? n.delete(k) : n.add(k); return n; })}
@@ -1564,6 +1675,18 @@ export default function IssuesPage() {
                             {statusIcon(k)}
                             <span className="truncate text-[13.5px] font-semibold text-foreground">{label}</span>
                             <span className="text-[13px] tabular-nums text-muted-foreground">{list.length}</span>
+                          </button>
+                          {/* Select every issue in this status (shows on hover, or while selecting). */}
+                          <button type="button" role="checkbox" aria-checked={groupAll ? true : groupSome ? 'mixed' : false}
+                            aria-label={`Select all ${label}`} title={groupAll ? `Unselect all ${label}` : `Select all ${label}`}
+                            onClick={() => setGroupSelected(groupNums, !groupAll)}
+                            className={cn(
+                              'grid h-4 w-4 shrink-0 place-items-center rounded-[4.5px] border-[1.5px] outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
+                              groupAll || groupSome ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/45 bg-card',
+                              selecting ? 'opacity-100' : 'opacity-0 group-hover/band:opacity-100',
+                            )}>
+                            {groupAll && <Check aria-hidden className="h-3 w-3" strokeWidth={3} />}
+                            {groupSome && <span aria-hidden className="h-[2px] w-2 rounded bg-current" />}
                           </button>
                           {k !== 'closed' && (
                             <button type="button" aria-label={`New issue in ${label}`} title={`New issue in ${label}`}

@@ -27,7 +27,7 @@ import {
   Eye, Download, Share2, Highlighter, RefreshCw, Sparkles, Network, ChevronsUpDown, ChevronsDownUp,
 } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 

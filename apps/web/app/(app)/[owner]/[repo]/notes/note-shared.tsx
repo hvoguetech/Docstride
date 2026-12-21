@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { CircleDot, FileText, GitPullRequest, ExternalLink, Lock, Users } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -17,6 +17,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { issueHref } from '@/lib/issue-key';
 
 // Mirrors the `_serialize` shape from apps/api/app/api/notes.py.
 export interface ApiNote {
@@ -53,7 +54,7 @@ export function NoteLinks({ note, owner, repo }: { note: ApiNote; owner: string;
     <div className="flex flex-wrap items-center gap-1.5">
       {note.issue_number ? (
         <Link
-          href={`/${owner}/${repo}/issues/${note.issue_number}`}
+          href={issueHref(owner, repo, note.issue_number)}
           onClick={(e) => e.stopPropagation()}
           className={chip}
         >

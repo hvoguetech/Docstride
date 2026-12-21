@@ -39,6 +39,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { issueHref } from '@/lib/issue-key';
 
 type Priority = 'low' | 'normal' | 'high' | 'critical';
 type IssueType = 'task' | 'bug' | 'feature' | 'epic' | 'chore' | 'ticket';
@@ -194,7 +195,7 @@ export function NewIssueSheet({
         position: 'bottom-center',
         // The open sheet makes the rest of the page inert; keep the toast (and its View button) clickable.
         className: 'pointer-events-auto',
-        action: n ? { label: 'View', onClick: () => router.push(`/${owner}/${repo}/issues/${n}`) } : undefined,
+        action: n ? { label: 'View', onClick: () => router.push(issueHref(owner, repo, n)) } : undefined,
       });
       if (n) onCreated?.(n);
       if (createAnother) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { Breadcrumb } from '@/components/navigation/breadcrumb';
 import { RequirementsCoverageBoard } from '@/components/requirements-coverage-board';
 import { ArrowLeft } from 'lucide-react';

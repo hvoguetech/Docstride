@@ -8,7 +8,7 @@
 // (where invite-by-email lives). Clicks are isolated so this can live inside a click-to-open card.
 
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { MoreVertical, UserPlus, Users, CircleDot, Settings, LayoutDashboard } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import {
