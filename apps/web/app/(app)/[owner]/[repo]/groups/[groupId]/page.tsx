@@ -181,7 +181,7 @@ export default function GroupDetailPage() {
       : 0;
 
   const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
+    { title: 'Projects', href: '/repositories' },
     { title: owner, href: `/${owner}` },
     { title: repo, href: `/${owner}/${repo}` },
     { title: 'Groups', href: `/${owner}/${repo}/groups` },

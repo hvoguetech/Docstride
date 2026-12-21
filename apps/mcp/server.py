@@ -1919,7 +1919,9 @@ def _review_payload(batches: dict, batch_id: str = "") -> dict:
 
 
 WAIT_POLL_SECONDS = 5.0
-WAIT_MAX_SECONDS = 600
+# Under the ~5-minute idle limit MCP clients put on a remote tool call (Claude Code's default): a longer
+# wait is cut off by the client and looks like a failure. The caller loops instead (see the docstring).
+WAIT_MAX_SECONDS = 270
 
 
 @mcp.tool()
@@ -1934,7 +1936,8 @@ async def wait_for_document_review(doc_id: str, after_batch_id: str = "", timeou
     ``after_batch_id`` if you pass it (pass the ``batch_id`` of the last review you applied, so a
     review submitted between two calls is never missed).
 
-    Returns the review as soon as one arrives. If ``timeout_seconds`` (max 600) pass with nothing new,
+    Returns the review as soon as one arrives. If ``timeout_seconds`` (max 270, kept under the
+    client's tool-call time limit) pass with nothing new,
     returns ``{"batch_id": null, "waiting": true, "after_batch_id": ...}``: call again with that
     ``after_batch_id`` to keep waiting, or tell the human you'll pick it up later."""
     import asyncio

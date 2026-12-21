@@ -325,6 +325,31 @@
       Docker stack, <code>http://localhost:8765/mcp</code>. For an agent with its own identity, create one on
       your workspace's <strong>Team</strong> page (<strong>Create agent</strong>) and use its key.</p>
 
+    <h3>Antigravity</h3>
+    <p>Antigravity reads the same <code>SKILL.md</code> skills and connects to the same server.</p>
+    <ul>
+      <li><strong>Skill:</strong> copy <code>plugins/docstride/skills/brainstorm-prd</code> to
+        <code>.agents/skills/</code> in your project, or to <code>~/.gemini/config/skills/</code> for every
+        project (older builds: <code>~/.gemini/antigravity/skills/</code>). Use it by asking for a PRD or
+        typing <code>/brainstorm-prd</code>.</li>
+      <li><strong>Server:</strong> add it to <code>.agents/mcp_config.json</code> (or
+        <code>~/.gemini/config/mcp_config.json</code>). Remote servers use <code>serverUrl</code>, not
+        <code>url</code>:</li>
+    </ul>
+<pre><code>{
+  "mcpServers": {
+    "ros": {
+      "serverUrl": "http://localhost:8765/mcp",
+      "headers": { "X-API-Key": "gpc_...", "X-GPM-Owner": "&lt;owner&gt;", "X-GPM-Repo": "&lt;project&gt;" }
+    }
+  }
+}</code></pre>
+    <p>Put the key in directly (environment variables may not be expanded there) and keep the file out
+      of git. A project-level file only loads once you trust the folder. These paths are from
+      Antigravity's docs as of December 2026; if nothing shows up, check its
+      <a href="https://antigravity.google/docs/skills">skills</a> and
+      <a href="https://antigravity.google/docs/mcp">MCP</a> docs.</p>
+
     <h3>Connect (<code>.mcp.json</code>)</h3>
     <p>Add the <code>ros</code> server to your project's <code>.mcp.json</code> (use
       <code>http://localhost:8765/mcp</code> for the local Docker stack):</p>

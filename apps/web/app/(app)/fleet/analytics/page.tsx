@@ -229,7 +229,7 @@ export default function TelemetryAnalyticsPage() {
             <ChartCard title="Calls by tool">
               <BreakdownBars data={byTool.data?.rows ?? []} kind="count" />
             </ChartCard>
-            <ChartCard title="Runs by repository" hint="click a bar to filter">
+            <ChartCard title="Runs by project" hint="click a bar to filter">
               <BreakdownBars
                 data={byRepo.data?.rows ?? []}
                 kind="count"

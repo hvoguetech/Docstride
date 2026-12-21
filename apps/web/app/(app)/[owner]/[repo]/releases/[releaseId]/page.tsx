@@ -574,7 +574,7 @@ export default function ReleaseDetailPage() {
   const closedIssues = release.issues.filter((i: any) => i.state === 'closed' && matchesMilestone(i));
 
   const breadcrumbs = [
-    { title: 'Repositories', href: '/repositories' },
+    { title: 'Projects', href: '/repositories' },
     { title: owner, href: `/${owner}` },
     { title: repo, href: `/${owner}/${repo}` },
     { title: 'Releases', href: `/${owner}/${repo}/releases` },

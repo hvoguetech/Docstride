@@ -329,6 +329,30 @@ describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
     expect(host.querySelector('mark[data-thread]')).toBeNull();
   });
 
+  it('a comment on an earlier version of a block stays on it, marked as such', () => {
+    render({ md: VMD });
+    const current = (document.querySelector('[data-block-kind="mockup"]') as HTMLElement).dataset.blockHash!;
+    const old = current === '00000000' ? '11111111' : '00000000';
+    m.comments = [
+      { id: 'o1', parent_comment_id: null, body: 'Bigger CTA', anchor_text: `[Mockup: Checkout] #${old}` },     // same label
+      { id: 'o2', parent_comment_id: null, body: 'Order', anchor_text: `[Table: Old header] #${old}` },         // only table
+      { id: 'o3', parent_comment_id: null, body: 'Gone', anchor_text: `[Diagram: flowchart] #${old}` },        // no diagram left
+      { id: 'c1', parent_comment_id: null, body: 'Fine', anchor_text: `[Mockup: Checkout] #${current}` },
+    ];
+    render({ md: VMD + '\n' });
+    const chips = Array.from(bar('mockup')!.querySelectorAll('button[data-thread]'));
+    expect(chips.map((c) => [c.getAttribute('data-thread'), c.hasAttribute('data-changed')]))
+      .toEqual([['o1', true], ['c1', false]]);
+    expect(chips[0].getAttribute('title')).toContain('earlier version of this mockup');
+    expect(bar('table')!.querySelector('button[data-thread="o2"]')?.hasAttribute('data-changed')).toBe(true);
+    expect(host.querySelector('button[data-thread="o3"]')).toBeNull();
+
+    act(() => { (chips[0] as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-inline-thread="o1"] [data-earlier-version]')).not.toBeNull();
+    act(() => { (chips[1] as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-inline-thread="c1"] [data-earlier-version]')).toBeNull();
+  });
+
   it('a point-and-comment inside the mockup anchors to the picked element', async () => {
     render({ md: VMD });
     const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
@@ -350,6 +374,21 @@ describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
       `[Mockup: Checkout] #${block.dataset.blockHash} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)`);
   });
 
+  it('the full-size mockup view asks for Point with an event, and the frame is told to pick', () => {
+    render({ md: VMD });
+    const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-mockup-frame', '');
+    const viewer = document.createElement('div');           // stands in for the hydrated viewer
+    viewer.appendChild(frame);
+    block.appendChild(viewer);
+    expect(block.closest('[data-visual-commentable]')).not.toBeNull();
+    const sent: unknown[] = [];
+    frame.contentWindow!.postMessage = ((d: unknown) => { sent.push(d); }) as typeof window.postMessage;
+    act(() => { viewer.dispatchEvent(new CustomEvent('docstride:mockup-point', { bubbles: true })); });
+    expect(sent).toContainEqual({ target: 'docstride-mockup', type: 'pick' });
+  });
+
   it('ignores picks from frames that are not this document\'s mockups', () => {
     render({ md: VMD });
     const stranger = document.createElement('iframe');
@@ -365,5 +404,6 @@ describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
   it('no Comment controls when the viewer cannot comment', () => {
     render({ md: VMD, canComment: false });
     expect(bar('mockup')).toBeNull();
+    expect(document.querySelector('[data-visual-commentable]')).toBeNull();
   });
 });

@@ -68,7 +68,7 @@ Docstride is where the PRD lives while you and your agent work on it:
 
 ## Try it locally
 
-You need Docker and Claude Code.
+You need Docker, and Claude Code or Antigravity (see [Antigravity](#antigravity) below).
 
 1. Start Docstride:
 
@@ -129,6 +129,44 @@ Add the server to your project's `.mcp.json` yourself:
 The skill is in [`plugins/docstride/skills/brainstorm-prd`](plugins/docstride/skills/brainstorm-prd);
 copy it to `~/.claude/skills/`. Any MCP client works with the server; see
 [`apps/mcp/README.md`](apps/mcp/README.md) for every tool.
+
+### Antigravity
+
+Antigravity reads the same skill format and connects to the same MCP server.
+
+1. Copy the skill into your project, or into `~/.gemini/config/skills/` for every project
+   (older Antigravity builds read `~/.gemini/antigravity/skills/`):
+
+   ```bash
+   mkdir -p .agents/skills && cp -r plugins/docstride/skills/brainstorm-prd .agents/skills/
+   ```
+
+2. Add the server to `.agents/mcp_config.json` in your project (or `~/.gemini/config/mcp_config.json`
+   for every project). Remote servers use `serverUrl`:
+
+   ```json
+   {
+     "mcpServers": {
+       "ros": {
+         "serverUrl": "http://localhost:8765/mcp",
+         "headers": {
+           "X-API-Key": "gpc_...",
+           "X-GPM-Owner": "alice",
+           "X-GPM-Repo": "demo-project"
+         }
+       }
+     }
+   }
+   ```
+
+   Put the key in directly: environment variables in this file may not be expanded. Keep the file
+   out of git if it lives in the project. A project-level file only loads once you trust the folder.
+
+3. Ask for a PRD, or type `/brainstorm-prd`.
+
+The paths above are from Antigravity's docs as of December 2026, and they've moved before. If the
+skill or server doesn't show up, check [Agent skills](https://antigravity.google/docs/skills) and
+[MCP](https://antigravity.google/docs/mcp).
 
 ## Also in the box
 

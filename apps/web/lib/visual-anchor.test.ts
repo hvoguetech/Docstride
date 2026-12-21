@@ -24,9 +24,10 @@ describe('visual anchors', () => {
   it('round-trips block and element anchors, and leaves text anchors alone', () => {
     const block = visualAnchor('mockup', 'Checkout', '9f3a12bc');
     expect(block).toBe('[Mockup: Checkout] #9f3a12bc');
-    expect(parseVisualAnchor(block)).toEqual({ hash: '9f3a12bc' });
+    expect(parseVisualAnchor(block)).toEqual({ head: 'Mockup: Checkout', hash: '9f3a12bc' });
     const el = elementAnchor(block, 'button "Pay now"', 'body:nth-of-type(1) > button:nth-of-type(2)');
     expect(parseVisualAnchor(el)).toEqual({
+      head: 'Mockup: Checkout',
       hash: '9f3a12bc', element: { description: 'button "Pay now"', selector: 'body:nth-of-type(1) > button:nth-of-type(2)' },
     });
     expect(describeVisualAnchor(el)).toBe('Mockup: Checkout › button "Pay now"');

@@ -139,6 +139,31 @@ It reads `DOCSTRIDE_API_KEY`, `DOCSTRIDE_OWNER`, `DOCSTRIDE_REPO` and (optionall
 `http://localhost:8765/mcp`. For an agent with its own identity, create one on your workspace's
 **Team** page (**Create agent**) and use its key.
 
+### Antigravity
+Antigravity reads the same `SKILL.md` skills and connects to the same server.
+
+- **Skill:** copy `plugins/docstride/skills/brainstorm-prd` to `.agents/skills/` in your project,
+  or to `~/.gemini/config/skills/` for every project (older builds: `~/.gemini/antigravity/skills/`).
+  Use it by asking for a PRD or typing `/brainstorm-prd`.
+- **Server:** add it to `.agents/mcp_config.json` (or `~/.gemini/config/mcp_config.json`). Remote
+  servers use `serverUrl`, not `url`:
+
+```json
+{
+  "mcpServers": {
+    "ros": {
+      "serverUrl": "http://localhost:8765/mcp",
+      "headers": { "X-API-Key": "gpc_...", "X-GPM-Owner": "<owner>", "X-GPM-Repo": "<project>" }
+    }
+  }
+}
+```
+
+Put the key in directly (environment variables may not be expanded there) and keep the file out
+of git. A project-level file only loads once you trust the folder. These paths are from
+Antigravity's docs as of December 2026; if nothing shows up, check its
+[skills](https://antigravity.google/docs/skills) and [MCP](https://antigravity.google/docs/mcp) docs.
+
 ### Connect (`.mcp.json`)
 Add the `ros` server to your project's `.mcp.json` (use `http://localhost:8765/mcp` for the local
 Docker stack):

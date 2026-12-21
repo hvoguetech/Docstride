@@ -1005,6 +1005,19 @@ def test_wait_for_document_review_times_out_with_a_resume_token(monkeypatch):
     assert out == {"batch_id": None, "waiting": True, "after_batch_id": "b1", "note": out["note"]}
 
 
+def test_wait_for_document_review_stays_under_the_client_tool_timeout(monkeypatch):
+    # Claude Code cuts a remote MCP tool call off after ~5 idle minutes; a longer wait reads as a failure.
+    assert server.WAIT_MAX_SECONDS < 300
+    # …and a bigger timeout_seconds is held to the cap.
+    import time
+    monkeypatch.setattr(server, "WAIT_MAX_SECONDS", 1)
+    monkeypatch.setattr(server, "WAIT_POLL_SECONDS", 0.05)
+    _feed(monkeypatch, [_cmt("a", batch="b1", submitted_at="2026-12-01T00:00:00+00:00")])
+    t0 = time.monotonic()
+    out = asyncio.run(server.wait_for_document_review("d1", timeout_seconds=100_000))
+    assert out["waiting"] is True and time.monotonic() - t0 < 5
+
+
 def test_wait_for_document_review_after_batch_catches_one_submitted_between_calls(monkeypatch):
     # The agent applied b1, its wait timed out, and b2 was submitted before it called again:
     # passing after_batch_id=b1 returns b2 at once instead of waiting for a third review.

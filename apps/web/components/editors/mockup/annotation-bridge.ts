@@ -10,6 +10,7 @@
  *                  {source:'docstride-mockup', type:'picked', description, selector}
  *                  {source:'docstride-mockup', type:'cancelled'}   Esc in pick mode
  *                  {source:'docstride-mockup', type:'open', id}    a pin was clicked
+ *                  {source:'docstride-mockup', type:'size', height} the content's height (frame sizes to it)
  *
  * The script is passive until told to pick, never reads anything outside the frame, and only sends
  * element descriptions (tag + visible text) and CSS paths. The page checks that each message comes
@@ -110,7 +111,21 @@ const SCRIPT = `
     else if (d.type === 'cancel') stopPicking(false);
     else if (d.type === 'pins') { pins = Array.isArray(d.pins) ? d.pins : []; drawPins(); }
   });
-  function ready() { post({ type: 'ready' }); }
+  // Report the content's height so the frame can fit it (no blank gap, no cut-off). The body's own
+  // box is measured, not the document's scrollHeight, which never drops below the frame's height.
+  var lastHeight = 0;
+  function reportSize() {
+    var b = document.body; if (!b) return;
+    var cs = getComputedStyle(b);
+    var h = Math.ceil(b.getBoundingClientRect().bottom + window.scrollY + (parseFloat(cs.marginBottom) || 0));
+    if (h > 0 && Math.abs(h - lastHeight) > 1) { lastHeight = h; post({ type: 'size', height: h }); }
+  }
+  function ready() {
+    post({ type: 'ready' }); reportSize();
+    if (typeof ResizeObserver !== 'undefined' && document.body) new ResizeObserver(function () { reportSize(); drawPins(); }).observe(document.body);
+    setTimeout(reportSize, 300);
+  }
+  window.addEventListener('resize', reportSize);
   if (document.readyState === 'complete') ready(); else window.addEventListener('load', ready);
 })();
 `;

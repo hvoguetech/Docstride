@@ -9,9 +9,10 @@ You are the harness. Docstride does not read the user's notes; you do. Your job:
 plus the user's own context into a PRD an agent can build from, publish it to Docstride, and then
 apply the reviewer's batched comments one round at a time.
 
-This needs the Docstride MCP server (registered as `ros` in `.mcp.json`; tools appear as
-`mcp__ros__*`). If it isn't connected, do steps 1–3 and save the draft as a local markdown file
-instead, and tell the user how to connect it (see the Docstride README, "Connect Claude Code").
+This needs the Docstride MCP server, registered as `ros` (in Claude Code its tools appear as
+`mcp__ros__*`; in Antigravity, under the `ros` server). If it isn't connected, do steps 1–3 and save
+the draft as a local markdown file instead, and tell the user how to connect it (see the Docstride
+README, "Try it locally", or its "Antigravity" section).
 
 ## 1. Gather context: read it, don't import it
 

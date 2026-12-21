@@ -377,6 +377,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const [hasUnpublished, setHasUnpublished] = useState(false);   // a draft is auto-saved but not yet published as a version
   const [pubOpen, setPubOpen] = useState(false);                 // the "Publish as version N?" confirm popover
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [proposalBusy, setProposalBusy] = useState<null | 'publish' | 'discard'>(null);   // banner Publish / Discard in flight
+  const [discardAsk, setDiscardAsk] = useState(false);
   const [proposalOpen, setProposalOpen] = useState(false);       // the "See changes" diff of a draft someone else proposed         // History popover — the CHANGES made in each version (read-only diffs)
   const [versionOpen, setVersionOpen] = useState(false);         // Version pill popover — the version list (pick a past version to OPEN/preview)
   // Previewing a PAST version: its content is shown in the editor without minting anything. `viewingRev`
@@ -558,6 +560,33 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     editorMdRef.current = publishedMdRef.current;
     setEditorGeneration((n) => n + 1);
     setLiveMd(null); setSaveState('idle'); setHasUnpublished(false); refetch();
+  }, [editBasePath, refetch]);
+
+  // The proposed-revision banner (reading view): publish the draft as it stands, or throw it away —
+  // no round-trip through the editor. Same endpoints the editor's Publish / Discard use.
+  const publishProposal = useCallback(async () => {
+    setProposalBusy('publish');
+    try {
+      const published = await apiFetch<Revision>(`${editBasePath()}/publish`, { method: 'POST', body: JSON.stringify({}) });
+      toast.success(`Published version ${published.revision_number}`);
+      hasDraftRef.current = false; draftMdRef.current = null;
+      setProposalOpen(false);
+      await refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not publish the revision');
+    } finally { setProposalBusy(null); }
+  }, [editBasePath, refetch]);
+  const discardProposal = useCallback(async () => {
+    setProposalBusy('discard');
+    try {
+      await apiFetch(`${editBasePath()}/draft`, { method: 'DELETE' });
+      toast('Revision discarded');
+      hasDraftRef.current = false; draftMdRef.current = null;
+      setDiscardAsk(false); setProposalOpen(false);
+      await refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not discard the revision');
+    } finally { setProposalBusy(null); }
   }, [editBasePath, refetch]);
 
   // Load the editor with the doc's working draft (or its current version) and switch to editing.
@@ -971,10 +1000,36 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   </PopoverContent>
                 </Popover>
                 {canEditDirect && (
-                  <Button size="sm" className="h-8 shrink-0 gap-1.5 px-3" onClick={enterEditing}
-                    title="Open the proposed revision in the editor to publish it (or discard it)">
-                    <PencilLine aria-hidden className="h-3.5 w-3.5" /> Open to publish
-                  </Button>
+                  <>
+                    <Button variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5" onClick={enterEditing}
+                      disabled={proposalBusy != null} title="Open the proposed revision in the editor to change it before publishing">
+                      <PencilLine aria-hidden className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Popover open={discardAsk} onOpenChange={setDiscardAsk}>
+                      <PopoverTrigger asChild>
+                        <Button variant="ghost" size="sm" className="h-8 shrink-0 px-2.5 text-muted-foreground hover:text-destructive"
+                          disabled={proposalBusy != null} data-proposal-discard>
+                          {proposalBusy === 'discard' ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : 'Discard'}
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent align="end" sideOffset={6} className="w-72 p-3">
+                        <p className="text-[13px] font-semibold">Discard this revision?</p>
+                        <p className="mt-1 text-[12px] text-muted-foreground">
+                          {proposed.editor_username ? `${proposed.editor_username}\u2019s` : 'The'} proposed changes are deleted. The current version stays as it is.
+                        </p>
+                        <div className="mt-3 flex justify-end gap-2">
+                          <Button variant="outline" size="sm" className="h-7" onClick={() => setDiscardAsk(false)}>Keep it</Button>
+                          <Button variant="destructive" size="sm" className="h-7" onClick={() => void discardProposal()}
+                            disabled={proposalBusy != null} data-proposal-discard-confirm>Discard</Button>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                    <Button size="sm" className="h-8 shrink-0 gap-1.5 px-3" onClick={() => void publishProposal()}
+                      disabled={proposalBusy != null} data-proposal-publish
+                      title="Publish the proposed revision as the next version">
+                      {proposalBusy === 'publish' ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : <Check aria-hidden className="h-3.5 w-3.5" />} Publish
+                    </Button>
+                  </>
                 )}
               </div>
             )}

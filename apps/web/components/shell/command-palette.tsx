@@ -18,7 +18,7 @@ interface Cmd { label: string; hint: string; href: string; Icon: typeof Search }
 const COMMANDS: Cmd[] = [
   { label: 'Documents', hint: 'Open the library', href: '/documents', Icon: FileText },
   { label: 'Inbox', hint: 'Mentions & reviews', href: '/inbox', Icon: InboxIcon },
-  { label: 'Repositories', hint: 'Issues, boards & releases', href: '/repositories', Icon: FolderGit2 },
+  { label: 'Projects', hint: 'Issues, boards & releases', href: '/repositories', Icon: FolderGit2 },
   { label: 'Settings', hint: 'Preferences & workspace', href: '/settings', Icon: Settings },
 ];
 
