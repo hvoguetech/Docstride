@@ -1,0 +1,15 @@
+{
+  "name": "docstride",
+  "description": "Docstride for Claude Code: brainstorm PRDs, review them visually, and have the agent apply the review.",
+  "owner": {
+    "name": "hvogue"
+  },
+  "plugins": [
+    {
+      "name": "docstride",
+      "description": "Brainstorm a PRD from your notes, publish it to Docstride for visual review, and apply the submitted review in one revision. Includes the brainstorm-prd skill and the Docstride MCP server.",
+      "source": "./plugins/docstride",
+      "category": "productivity"
+    }
+  ]
+}

@@ -3103,6 +3103,7 @@ async def add_workspace_document_comment(
         "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
         "pending": comment.pending,
         "batch_id": None,
+        "submitted_at": None,
         "reactions": {},
         "created_at": str(comment.created_at),
         "edited_at": None,
@@ -3134,6 +3135,12 @@ async def submit_workspace_document_comment_review(
             db, source_type="doc_comment", source_id=c.id,
             text=c.body, author_id=current_user.id, workspace_id=workspace.id,
         )
+    await event_bus.emit("document_review_submitted", {
+        "document": {"id": str(document.id), "title": document.title},
+        "review": {"batch_id": str(batch_id), "count": len(comments)},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "workspace": {"id": str(workspace.id), "slug": slug},
+    })
     return {"batch_id": str(batch_id), "count": len(comments), "comment_ids": [str(c.id) for c in comments]}
 
 
@@ -3226,6 +3233,7 @@ async def list_workspace_document_comments(
             "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
             "pending": bool(c.pending),
             "batch_id": str(c.batch_id) if c.batch_id else None,
+            "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
             "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
             "edited_at": str(c.edited_at) if c.edited_at else None,

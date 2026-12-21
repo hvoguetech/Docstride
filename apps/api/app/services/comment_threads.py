@@ -104,13 +104,18 @@ def submit_review_batch(db: Session, doc: Document, user, summary: str | None = 
     summary = (summary or "").strip()
     if not pending and not summary:
         raise ValueError("No pending review comments to submit. Use 'Add to review' on a comment first.")
+    from datetime import datetime, timezone
+
     batch_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
     for c in pending:
         c.pending = False
         c.batch_id = batch_id
+        c.submitted_at = now
     if summary:
         note = DocumentComment(
             document_id=doc.id, author_id=user.id, body=summary, batch_id=batch_id, pending=False,
+            submitted_at=now,
             revision_number=revision_number if revision_number is not None else current_revision_number(db, doc),
         )
         db.add(note)

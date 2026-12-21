@@ -280,3 +280,90 @@ describe('batch review', () => {
     expect(reviewBar()).toBeNull();
   });
 });
+
+describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
+  const MOCKUP = '<title>Checkout</title><button>Pay now</button>';
+  const VMD = `# Spec\n\nIntro line.\n\n\`\`\`mockup\n${MOCKUP}\n\`\`\`\n\n| Reason | Share |\n| --- | --- |\n| Timeout | 74% |\n`;
+  const bar = (kind: string) => host.querySelector(`[data-visual-bar="${kind}"]`) as HTMLElement | null;
+
+  it('each visual block gets a Comment control; a comment on it is anchored to the block', async () => {
+    render({ md: VMD });
+    expect(bar('mockup')).not.toBeNull();
+    expect(bar('table')).not.toBeNull();
+    act(() => { byText(bar('mockup')!, 'Comment').click(); });
+    const box = boxHost()!;
+    expect(box).not.toBeNull();
+    expect(box.previousElementSibling?.matches('.doc-visual')).toBe(true);     // right under the mockup
+    expect(box.textContent).toContain('Mockup: Checkout');                     // readable, no hash
+    type(box.querySelector('textarea')!, 'Make the CTA bigger');
+    await act(async () => { byText(box, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toMatch(/^\[Mockup: Checkout\] #[0-9a-f]{8}$/);
+  });
+
+  it('tables are labelled by their header row', async () => {
+    render({ md: VMD });
+    act(() => { byText(bar('table')!, 'Comment').click(); });
+    type(boxHost()!.querySelector('textarea')!, 'Add the p90 column');
+    await act(async () => { byText(boxHost()!, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toMatch(/^\[Table: Reason \| Share\] #[0-9a-f]{8}$/);
+  });
+
+  it('existing comments on a block show as numbered chips that open the thread under it', () => {
+    render({ md: VMD });
+    const anchor = (document.querySelector('[data-block-kind="mockup"]') as HTMLElement).dataset.blockHash!;
+    m.comments = [
+      { id: 'v1', parent_comment_id: null, body: 'Bigger CTA', anchor_text: `[Mockup: Checkout] #${anchor}` },
+      { id: 'v2', parent_comment_id: null, body: 'Wrong colour', anchor_text: `[Mockup: Checkout] #${anchor} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)` },
+    ];
+    render({ md: VMD + '\n' });           // new md → re-render with the comments
+    const chips = Array.from(bar('mockup')!.querySelectorAll('button[data-thread]'));
+    expect(chips.map((c) => c.textContent)).toEqual(['1', '2']);
+    act(() => { (chips[1] as HTMLButtonElement).click(); });
+    const thread = host.querySelector('[data-inline-thread="v2"]')!;
+    expect(thread).not.toBeNull();
+    expect(thread.textContent).toContain('Mockup: Checkout › button "Pay now"');
+    expect(thread.textContent).not.toContain('nth-of-type');
+    // Visual anchors never turn into text highlights.
+    expect(host.querySelector('mark[data-thread]')).toBeNull();
+  });
+
+  it('a point-and-comment inside the mockup anchors to the picked element', async () => {
+    render({ md: VMD });
+    const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
+    const frame = document.createElement('iframe');          // what hydration mounts (mocked out here)
+    frame.setAttribute('data-mockup-frame', '');
+    block.appendChild(frame);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'docstride-mockup', type: 'picked', description: 'button "Pay now"', selector: 'body:nth-of-type(1) > button:nth-of-type(1)' },
+        source: frame.contentWindow,
+      }));
+    });
+    const box = boxHost()!;
+    expect(box.textContent).toContain('Mockup: Checkout › button "Pay now"');
+    type(box.querySelector('textarea')!, 'Use the brand colour');
+    await act(async () => { byText(box, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toBe(
+      `[Mockup: Checkout] #${block.dataset.blockHash} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)`);
+  });
+
+  it('ignores picks from frames that are not this document\'s mockups', () => {
+    render({ md: VMD });
+    const stranger = document.createElement('iframe');
+    document.body.appendChild(stranger);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'docstride-mockup', type: 'picked', description: 'x', selector: 'y' }, source: stranger.contentWindow,
+      }));
+    });
+    expect(boxHost()).toBeNull();
+  });
+
+  it('no Comment controls when the viewer cannot comment', () => {
+    render({ md: VMD, canComment: false });
+    expect(bar('mockup')).toBeNull();
+  });
+});

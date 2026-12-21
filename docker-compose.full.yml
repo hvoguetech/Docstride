@@ -7,6 +7,7 @@
 # On top of the base file (postgres, migrate, api, web) this adds:
 #   - redis + a Celery worker (with beat), which background jobs and reapers need
 #   - hocuspocus (real-time collaborative editing) on ws://localhost:1234
+#   - the MCP server for Claude Code / other agents on http://localhost:8765/mcp
 #   - demo seed data (alice@example.com / password123, also bob@ and charlie@)
 #   - the web build arg NEXT_PUBLIC_API_URL (baked into the Next.js bundle at build time)
 # and changes:
@@ -86,6 +87,26 @@ services:
       JWT_SECRET: dev-jwt-secret-change-in-production
     ports:
       - "1234:3000"
+    networks:
+      - gh-projects-network
+
+  # The MCP server Claude Code (or any MCP client) connects to: http://localhost:8765/mcp.
+  # It holds no credentials of its own — each client sends its agent key (gpc_…, from
+  # Settings → Agent Access) as the X-API-Key header, and its project as X-GPM-Owner / X-GPM-Repo.
+  mcp:
+    build:
+      context: ./apps/mcp
+    image: gh-projects-mcp:local
+    container_name: gh-projects-mcp
+    restart: unless-stopped
+    environment:
+      MCP_TRANSPORT: streamable-http
+      PORT: "8000"
+      GPM_API_URL: http://api:4000
+    ports:
+      - "8765:8000"
+    depends_on:
+      - api
     networks:
       - gh-projects-network
 

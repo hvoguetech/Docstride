@@ -12,6 +12,9 @@
  *     diff card in place of the line it edits — the same card an AI edit uses, attributed to its
  *     author (e.g. Bob). Approve calls the human-gated accept endpoint (splices a new revision).
  *
+ *   • visual blocks (mockups, diagrams, data models, sketches, tables) take comments too: a bar on each
+ *     block has "Comment" and, for a mockup, "Point" (click an element inside it). See visual-annotations.
+ *
  *   • batch review: "Add to review" keeps a comment as a private draft (dashed highlight) instead of
  *     posting it. A bar at the bottom counts the drafts; "Submit review" sends them all at once with an
  *     optional summary (POST …/comments/submit-review), so an agent gets one batch of feedback
@@ -30,6 +33,8 @@ import { useVisualBlockHydration } from './use-visual-block-hydration';
 import { CommentComposer } from './comment-composer';
 import { CommentFiles, type CommentFileItem } from './comment-files';
 import { blockText, boxAnchorFor, commentableBlock, markAcrossTags, ownHeight } from './comment-anchor';
+import { VisualAnnotations, type VisualThread } from './visual-annotations';
+import { describeVisualAnchor, parseVisualAnchor } from '@/lib/visual-anchor';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { relativeTime as when } from '@/lib/relative-time';
@@ -102,7 +107,12 @@ export function DocumentReadingSurface({
   const threads = useMemo<Thread[]>(() => comments
     .filter((c) => !c.parent_comment_id && c.anchor_text)
     .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, count: 1 + comments.filter((r) => r.parent_comment_id === c.id).length, resolved: !!c.resolved, pending: !!c.pending }))
+    .filter((t) => !parseVisualAnchor(t.anchor))           // visual anchors are shown by VisualAnnotations
     .sort((a, b) => b.anchor.length - a.anchor.length), // longer anchors first, so a shorter one can't pre-empt
+  [comments]);
+  const visualThreads = useMemo<VisualThread[]>(() => comments
+    .filter((c) => !c.parent_comment_id && parseVisualAnchor(c.anchor_text))
+    .map((c) => ({ topId: c.id, anchor: c.anchor_text as string, resolved: !!c.resolved, pending: !!c.pending })),
   [comments]);
 
   // Build the body: markdown split into segments, with a suggestion card replacing its anchored line(s).
@@ -137,11 +147,14 @@ export function DocumentReadingSurface({
   const onClick = (e: React.MouseEvent) => {
     const mark = (e.target as HTMLElement).closest?.('mark[data-thread]') as HTMLElement | null;
     if (!mark) return;
-    const topId = mark.dataset.thread!;
+    openThreadAt(mark, mark.dataset.thread!);
+  };
+  // Open a thread in the flow, right after the line (or visual block) `target` sits in.
+  const openThreadAt = useCallback((target: Element, topId: string) => {
     setMenu(null);
     if (threadRef.current?.topId === topId) return;          // already open under this line
     const root = bodyRef.current;
-    const anchor = root ? boxAnchorFor(mark, root) : null;
+    const anchor = root ? boxAnchorFor(target, root) : null;
     if (!anchor) return;
     threadRef.current?.host.remove();
     const host = document.createElement(anchor.tagName === 'LI' ? 'li' : 'div');
@@ -150,7 +163,7 @@ export function DocumentReadingSurface({
     anchor.after(host);
     threadRef.current = { topId, host };
     setThread({ topId, host });
-  };
+  }, []);
   const closeThread = useCallback(() => {
     threadRef.current?.host.remove();
     threadRef.current = null;
@@ -165,7 +178,7 @@ export function DocumentReadingSurface({
     boxRef.current = null;
     setBox(null);
   }, []);
-  const openBoxAt = (target: Element | null, quote: string) => {
+  const openBoxAt = useCallback((target: Element | null, quote: string) => {
     const root = bodyRef.current;
     const anchor = root ? boxAnchorFor(target, root) : null;
     if (!anchor || !quote.trim()) return;
@@ -178,7 +191,7 @@ export function DocumentReadingSurface({
     setHover(null);
     setMenu(null);
     setBox({ host, quote });
-  };
+  }, []);
   // Remove the host if the page unmounts while a box is open; and if the document body is redrawn
   // (new comments / a new version) the host goes with it, so drop the box state too.
   useEffect(() => () => { boxRef.current?.host.remove(); }, []);
@@ -285,11 +298,13 @@ export function DocumentReadingSurface({
               onReject={() => decideSuggestion(seg.suggestion.id, 'reject')} />
           ))}
         </div>
+        <VisualAnnotations bodyRef={bodyRef} wrapRef={wrapRef} threads={visualThreads} version={segments}
+          canComment={canComment && !readOnly} onComment={openBoxAt} onOpenThread={openThreadAt} />
       </div>
 
       {/* the comment box, rendered into its host under the line */}
       {box && createPortal(
-        <CommentComposer slug={slug} uploadPath={`${base}/attachments`} quote={box.quote} onCancel={closeBox}
+        <CommentComposer slug={slug} uploadPath={`${base}/attachments`} quote={describeVisualAnchor(box.quote)} onCancel={closeBox}
           onSubmit={(b, ids) => addLineComment(b, ids)}
           onAddToReview={(b, ids) => addLineComment(b, ids, true)} reviewing={drafts.length > 0} />,
         box.host,
@@ -475,7 +490,7 @@ function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, 
         <button onClick={onClose} aria-label="Close thread" title="Close (Esc)" className="text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
       </div>
       <div className="space-y-3 p-3">
-        {top_comment.anchor_text && <div className="rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{top_comment.anchor_text}”</div>}
+        {top_comment.anchor_text && <div className="rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{describeVisualAnchor(top_comment.anchor_text)}”</div>}
         {all.map((c) => (
           <div key={c.id} className="flex gap-2">
             <Avatar name={c.author_username || '?'} size={22} />

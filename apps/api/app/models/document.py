@@ -673,6 +673,9 @@ class DocumentComment(Base):
     # apply it in one revision. NULL batch_id = a comment posted on its own.
     pending = Column(Boolean, nullable=False, default=False, server_default="false", index=True)
     batch_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    # When the batch was submitted (same for every comment in it). ``created_at`` is when the comment
+    # was drafted, so batches are ordered — and waiting agents woken — by this instead.
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationships. Two FKs to users (author + resolver), so foreign_keys must be explicit.
     document = relationship("Document", backref="doc_comments")

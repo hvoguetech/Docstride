@@ -2,29 +2,37 @@
 
 **Write PRDs your agents can actually build from.**
 
-Claude Code drafts the spec from your own context. You review it visually in Docstride:
-annotate as many sections as you like and submit them all at once. The agent applies the
-whole batch in one revision. Once you approve the spec, the agent plans and builds against
-that locked version, and you sign off on the result.
+You brainstorm the PRD with Claude Code, from your own notes. You review it in Docstride the way
+you'd review a design: annotate passages, mockups and diagrams, and submit all of it at once.
+Claude Code picks the review up as soon as you submit, applies everything in one revision and
+answers each comment. When you approve the spec, it becomes the locked brief the agent builds
+against.
+
+![Reviewing a PRD in Docstride: comments on a passage and on a mockup element](docs/screenshots/review-annotate.png)
 
 ## Why
 
-If you hand an agent a loose PRD, it builds the wrong thing confidently. Rewriting the spec
-over and over in chat loses your reasoning: you can't see what you asked for, what changed, or
-why. Then the work moves into a ticket tracker that knows nothing about the spec it came from.
+Writing the markdown is the easy part; any agent can do that. What's hard is the conversation
+around it:
 
-Docstride keeps the spec at the centre of the loop:
+- **Feedback in chat gets lost.** You say "make the empty state friendlier" in one message and
+  "drop the second step" three messages later. The agent revises from memory, and nobody can see
+  what was asked, what changed or why.
+- **You think visually; chat doesn't.** A PRD is easier to judge as a screen, a flow or a data
+  model than as paragraphs. You want to point at the button and say "not here".
+- **The spec drifts from the work.** Once building starts, the tasks live somewhere that knows
+  nothing about the spec they came from.
 
-- **Your agent is the harness.** Docstride does not import your notes. Claude Code already
-  reads your Obsidian vault, your codebase and your docs. It drafts the PRD and publishes it
-  to Docstride, recording which notes it drew on.
-- **Review like a pull request, not a chat.** Highlight passages, leave comments across the
-  whole doc, then submit them together. The agent gets one batch of feedback, revises once,
-  replies to each comment and resolves it. You see the diff.
-- **Humans hold the gates.** Agents draft, plan and build. Only people approve the spec,
+Docstride is where the PRD lives while you and your agent work on it:
+
+- **Your agent stays where it is.** Claude Code (or any MCP client) reads your Obsidian vault,
+  your repo and your docs, drafts the PRD and publishes it. Docstride doesn't import your notes.
+- **Review in one pass.** Highlight passages, comment on a mockup, diagram or table, or point at
+  one element inside a mockup. Your comments stay private drafts until you press *Submit review*.
+- **The review goes straight back to the agent.** It's waiting for your submission, applies the
+  whole batch as one revision you can diff, replies to each comment and resolves it.
+- **People hold the gates.** Agents draft, revise, plan and build. Only people approve the spec,
   accept the plan and close the work, and the API enforces this for agent keys.
-- **Traceability.** Acceptance criteria are pulled out of the spec. Tasks link back to the
-  sections they implement. Coverage shows what is built, what is not, and what has drifted.
 
 ## How it works
 
@@ -32,176 +40,105 @@ Docstride keeps the spec at the centre of the loop:
   Your context (Obsidian, code, docs)
         │
         ▼
-  ┌──────────────┐  publish draft   ┌───────────────────────────┐
-  │ Claude Code  │ ───────────────▶ │ Docstride                 │
-  │ brainstorm + │                  │ annotate many sections →  │
-  │ draft PRD    │ ◀─────────────── │ submit review (one batch) │
-  └──────────────┘  get the review  └───────────────────────────┘
-        │  revise once, reply to and resolve each comment
+  ┌──────────────┐  publish draft   ┌─────────────────────────────────┐
+  │ Claude Code  │ ───────────────▶ │ Docstride                       │
+  │ brainstorm + │                  │ annotate text, mockups and      │
+  │ draft PRD    │ ◀─────────────── │ diagrams → submit review        │
+  └──────────────┘  review arrives  └─────────────────────────────────┘
+        │  one revision; reply to and resolve each comment
         ▼
   You approve the spec ─▶ agent plans ─▶ you accept the plan ─▶ agent builds ─▶ you close
 ```
 
-1. **Brainstorm and draft** in Claude Code with the `brainstorm-prd` skill. Install it with
-   `cp -r skills/brainstorm-prd ~/.claude/skills/`. It asks questions, reads the context you
-   point it to, and publishes the draft with its sources attached.
-2. **Review** the spec in Docstride. Diagrams, data models and HTML mockups in the spec
-   render inline. Use *Add to review* to collect comments, then *Submit review*.
-3. **Revise.** The agent calls `get_document_review` over MCP, applies every comment in one
-   revision, and replies to and resolves each thread.
-4. **Approve, plan, build.** The approved spec becomes a locked, agent-ready contract. The
-   agent proposes a plan grounded in the code, you accept it, and tasks are created and
-   linked back to the spec.
+1. **Brainstorm.** Ask Claude Code for a PRD. The `brainstorm-prd` skill asks you questions,
+   reads the notes you point it to, drafts the PRD with acceptance criteria, mockups and
+   diagrams, and publishes it with its sources listed.
+2. **Review.** Open the doc in Docstride. Add comments as you read, on text or on visuals, then
+   *Finish review → Submit review*.
 
-## Connect Claude Code
+   ![Submitting a review: every comment goes out together](docs/screenshots/review-submit.png)
 
-Docstride exposes the whole loop as MCP tools (`apps/mcp`). Add the server to your
-project's `.mcp.json` with an agent key (`gpc_…`) from **Settings → Agent Access**:
+3. **Revise.** The agent was waiting for your review (`wait_for_document_review`). It applies
+   every comment in one draft revision and answers each thread. You see exactly what changed.
+
+   ![The agent's revision: a diff of the spec and a reply on each thread](docs/screenshots/review-revision.png)
+
+4. **Approve, plan, build.** Approving locks the spec. The agent proposes a plan grounded in the
+   code, you accept it, and tasks are created and linked back to the sections they implement.
+
+## Try it locally
+
+You need Docker and Claude Code.
+
+1. Start Docstride:
+
+   ```bash
+   git clone https://github.com/hvoguetech/Docstride.git && cd Docstride
+   docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+   ```
+
+   Open http://localhost:3000 and sign in as `alice@example.com` / `password123` (demo data).
+   The MCP server for agents is on http://localhost:8765/mcp.
+
+2. Give Claude Code its own identity: open your workspace's **Team** page, choose
+   **Create agent** (e.g. "Claude Code") and copy its key (`gpc_…`, shown once). Its edits and
+   replies then show up as the agent's, and it can't approve anything: sign-offs stay with
+   people.
+
+3. Install the Claude Code plugin. It adds the `brainstorm-prd` skill and connects the
+   Docstride MCP server:
+
+   ```bash
+   export DOCSTRIDE_API_KEY=gpc_...          # the key from step 2
+   export DOCSTRIDE_OWNER=alice DOCSTRIDE_REPO=demo-project
+   claude
+   ```
+
+   Then, inside Claude Code:
+
+   ```
+   /plugin marketplace add hvoguetech/Docstride
+   /plugin install docstride@docstride
+   ```
+
+4. Ask for a PRD: *"Brainstorm a PRD for … from my notes in ~/Obsidian/Product"*.
+
+The plugin's MCP server defaults to the local one. To use a hosted Docstride, set
+`DOCSTRIDE_MCP_URL=https://<your-docstride-host>/mcp`.
+
+### Without the plugin
+
+Add the server to your project's `.mcp.json` yourself:
 
 ```json
 {
   "mcpServers": {
     "ros": {
       "type": "http",
-      "url": "https://<your-docstride-host>/mcp",
+      "url": "http://localhost:8765/mcp",
       "headers": {
-        "X-API-Key": "${GPM_API_KEY}",
-        "X-GPM-Owner": "<your-workspace-owner>",
-        "X-GPM-Repo": "<your-project>"
+        "X-API-Key": "${DOCSTRIDE_API_KEY}",
+        "X-GPM-Owner": "alice",
+        "X-GPM-Repo": "demo-project"
       }
     }
   }
 }
 ```
 
-See the [user guide](apps/web/docs/USER_GUIDE.md) for setup details and
-[`apps/mcp/README.md`](apps/mcp/README.md) for the full tool list.
+The skill is in [`plugins/docstride/skills/brainstorm-prd`](plugins/docstride/skills/brainstorm-prd);
+copy it to `~/.claude/skills/`. Any MCP client works with the server; see
+[`apps/mcp/README.md`](apps/mcp/README.md) for every tool.
 
 ## Also in the box
 
 When a spec is approved, its work goes into a built-in tracker: issues with review rounds,
-boards, nested groups (epics and features), milestones and releases. The tracker is there so
-every task stays linked to the spec it came from. It isn't the product.
+boards, epics and features, milestones and releases. It's there so every task stays linked to
+the spec it came from, and so you can see what's built, what isn't and what has drifted.
 
-![Docstride dashboard](docs/screenshots/dashboard.png)
+![The issues list](docs/screenshots/issues.png)
 
-### Screenshots
+## Developing Docstride
 
-Captured from a local run with the demo seed data (`SEED_DEMO_DATA=true`, signed in as `alice@example.com`).
-
-| | |
-|---|---|
-| **Issues**: filter by label, assignee, milestone and release<br>![Issues](docs/screenshots/issues.png) | **Issue details**: phases, who's accountable, properties and links<br>![Issue details](docs/screenshots/issue-detail.png) |
-| **Board**: Kanban columns with issue and note cards<br>![Board](docs/screenshots/board.png) | **Groups**: epics, themes and features in one hierarchy<br>![Groups](docs/screenshots/groups.png) |
-| **Releases**: progress, milestones and target dates<br>![Releases](docs/screenshots/releases.png) | **Milestones**: sprint progress rolling up into releases<br>![Milestones](docs/screenshots/milestones.png) |
-| **Projects**: every project in the workspace<br>![Projects](docs/screenshots/projects.png) | **Team settings**: members, roles, agents and invitations<br>![Team settings](docs/screenshots/settings-team.png) |
-| **Preferences**: theme, accent, density and defaults<br>![Preferences](docs/screenshots/settings-preferences.png) | |
-
-## For developers
-
-### Tech stack
-
-#### Backend
-- **FastAPI**: Modern Python web framework with automatic OpenAPI docs
-- **SQLAlchemy**: Python SQL toolkit and Object-Relational Mapping
-- **PostgreSQL**: Relational database with ltree extension for hierarchies
-- **Alembic**: Database migration tool
-- **JWT**: Secure authentication with refresh tokens
-
-#### Frontend
-- **Next.js 15**: React framework with App Router and Server Components
-- **TypeScript**: Type-safe development
-- **Tailwind CSS**: Utility-first CSS framework
-- **shadcn/ui**: Beautiful and accessible React components
-- **TanStack Query**: Server state management for interactive components
-- **@dnd-kit**: Accessible drag and drop
-
-### Getting started
-
-#### Prerequisites
-
-- Node.js 18+
-- Python 3.11+
-- pnpm (recommended) or npm
-- Docker and Docker Compose
-
-#### Run everything in Docker (quickest)
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
-```
-
-This builds and starts postgres (with pgvector), redis, the api, a Celery worker, the
-collaborative-editing server (hocuspocus) and the web app, and seeds demo data:
-
-- Web: http://localhost:3000 (sign in as `alice@example.com` / `password123`)
-- API: http://localhost:4000 (interactive docs at `/docs`)
-- Collab: ws://localhost:1234 · Postgres: localhost:5434
-
-Stop with `docker compose -f docker-compose.yml -f docker-compose.full.yml down`
-(add `-v` to wipe the data). See the header of `docker-compose.full.yml` for details.
-
-#### Development setup
-
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd gh-projects-clone
-   ```
-
-2. **Install dependencies**
-   ```bash
-   pnpm install
-   ```
-
-3. **Start infrastructure**
-   ```bash
-   docker-compose up -d
-   ```
-
-4. **Setup backend**
-   ```bash
-   cd apps/api
-   pip install -r requirements.txt
-   alembic upgrade head
-   python seed.py
-   ```
-
-5. **Start development servers**
-   ```bash
-   pnpm dev
-   ```
-
-   This will start:
-   - API server on http://localhost:8000
-   - Web frontend on http://localhost:3000
-   - PostgreSQL on localhost:5432
-   - MinIO on http://localhost:9000 (opt-in: `STORAGE_DRIVER=minio docker compose --profile minio up`; uploads go to local disk by default)
-
-## Project Structure
-
-```
-gh-projects-clone/
-├── apps/
-│   ├── api/           # FastAPI backend
-│   └── web/           # Next.js frontend
-├── packages/
-│   └── web-shared/    # Shared frontend utilities
-├── docker-compose.yml # Development infrastructure
-└── README.md
-```
-
-## API Documentation
-
-When the API is running, visit http://localhost:8000/docs for the interactive OpenAPI documentation.
-
-## Contributing
-
-1. Follow the existing code style and patterns
-2. Write tests for new features
-3. Update documentation as needed
-4. Submit pull requests for review
-
-## License
-
-MIT License - see LICENSE file for details
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the stack, running from source, tests and
+the repository layout. The [user guide](apps/web/docs/USER_GUIDE.md) covers the app in depth.
