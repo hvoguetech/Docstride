@@ -2,6 +2,7 @@ import MarkdownIt from 'markdown-it';
 import taskLists from 'markdown-it-task-lists';
 import { markdownBreaks } from './markdown-breaks';
 import { BLOCK_KINDS } from '@/lib/editors/types';
+import { blockHash, blockLabel, type VisualKind } from './visual-anchor';
 
 // Keep editor and preview on the same parser. Raw HTML is text, never executable.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false }).use(taskLists).use(markdownBreaks);
@@ -76,10 +77,15 @@ md.renderer.rules.fence = (tokens, idx) => {
   const language = token.info.trim().split(/\s+/)[0].toLowerCase();
   const code = md.utils.escapeHtml(token.content);
   const pre = `<pre class="bg-muted rounded-md p-4 overflow-x-auto my-4 text-sm"><code${language ? ` class="language-${md.utils.escapeHtml(language)}"` : ''}>${code}</code></pre>`;
-  if (language === 'mermaid') return `<div class="doc-mermaid" data-mermaid>${pre}</div>\n`;
+  // Visual blocks carry a fingerprint + label so a comment can be pinned to them (lib/visual-anchor).
+  const stamp = (kind: VisualKind) => {
+    const src = token.content.replace(/\n$/, '');
+    return ` data-block-kind="${kind}" data-block-hash="${blockHash(src)}" data-block-label="${md.utils.escapeHtml(blockLabel(kind, src))}"`;
+  };
+  if (language === 'mermaid') return `<div class="doc-mermaid" data-mermaid${stamp('mermaid')}>${pre}</div>\n`;
   // Visual blocks (```datamodel / ```mockup / ```excalidraw): a placeholder the read surface hydrates
   // with the block's viewer (useVisualBlockHydration); the <pre> is the no-JS fallback.
-  if ((BLOCK_KINDS as string[]).includes(language)) return `<div class="doc-visual" data-visual-block="${language}">${pre}</div>\n`;
+  if ((BLOCK_KINDS as string[]).includes(language)) return `<div class="doc-visual" data-visual-block="${language}"${stamp(language as VisualKind)}>${pre}</div>\n`;
   return `${pre}\n`;
 };
 md.renderer.rules.code_inline = (tokens, idx) => `<code class="rounded bg-muted px-1 py-0.5 text-[0.9em]">${md.utils.escapeHtml(tokens[idx].content)}</code>`;

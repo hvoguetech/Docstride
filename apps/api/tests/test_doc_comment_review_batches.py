@@ -101,3 +101,53 @@ def test_comments_posted_directly_have_no_batch(client, support_ws):
     client.post(_ws(support_ws, doc_id), json={"body": "single"})
     [c] = client.get(_ws(support_ws, doc_id)).json()
     assert c["pending"] is False and c["batch_id"] is None
+
+
+def test_submit_stamps_submission_time_not_drafting_time(client, owner, repo, make_spec_doc, db):
+    """``created_at`` is when a comment was drafted; agents order and wait on ``submitted_at``."""
+    from datetime import datetime, timedelta, timezone
+    from app.models.document import DocumentComment
+
+    doc = make_spec_doc()
+    url = _repo(owner, repo, doc)
+    cid = client.post(url, json={"body": "drafted long ago", "pending": True}).json()["id"]
+    db.query(DocumentComment).filter(DocumentComment.id == cid).update(
+        {"created_at": datetime.now(timezone.utc) - timedelta(days=3)})
+    db.flush()
+    assert client.get(url).json()[0]["submitted_at"] is None   # a draft hasn't been submitted
+    before = datetime.now(timezone.utc) - timedelta(seconds=5)
+    client.post(f"{url}/submit-review", json={"summary": "overall"})
+    seen = client.get(url).json()
+    stamps = {c["submitted_at"] for c in seen}
+    assert len(stamps) == 1                                     # one time for the whole batch
+    assert datetime.fromisoformat(stamps.pop()) >= before
+    assert client.post(url, json={"body": "on its own"}).json()["submitted_at"] is None
+
+
+def test_submit_emits_review_submitted_event(client, owner, repo, make_spec_doc, support_ws, monkeypatch):
+    """Automations (e.g. a webhook that wakes an agent) can react to a submitted review."""
+    from app.services.event_bus import event_bus
+
+    seen = []
+
+    async def capture(event_type, data):
+        seen.append(data)
+
+    monkeypatch.setitem(event_bus._handlers, "document_review_submitted", [capture])
+    doc = make_spec_doc()
+    url = _repo(owner, repo, doc)
+    client.post(url, json={"body": "a", "pending": True})
+    out = client.post(f"{url}/submit-review", json={}).json()
+    assert len(seen) == 1
+    evt = seen[0]
+    assert evt["review"] == {"batch_id": out["batch_id"], "count": 1}
+    assert evt["document"]["id"] == str(doc.id) and evt["repository"]["id"] == str(repo.id)
+
+    doc_id = _ws_doc(client, support_ws)
+    client.post(f"{_ws(support_ws, doc_id)}/submit-review", json={"summary": "ws review"})
+    assert seen[-1]["workspace"]["slug"] == support_ws.slug and seen[-1]["review"]["count"] == 1
+
+
+def test_review_submitted_is_an_automation_trigger(client, owner, repo):
+    events = {t["event"] for t in client.get(f"/api/v1/repos/{owner.username}/{repo.name}/automations/triggers").json()}
+    assert "document_review_submitted" in events

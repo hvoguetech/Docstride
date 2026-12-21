@@ -7,5 +7,5 @@ export default function MockupViewer({ value, compact }: ViewerProps<MockupConte
   if (compact) {
     return <div className="pointer-events-none h-full w-full"><MockupFrame html={value.html} fit height={800} /></div>;
   }
-  return <MockupFrame html={value.html} height={600} />;
+  return <MockupFrame html={value.html} height={600} annotatable />;
 }

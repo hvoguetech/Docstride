@@ -1871,17 +1871,29 @@ def get_document_review(doc_id: str, batch_id: str = "", workspace: str = "",
     review's overall note. ``open`` counts the unresolved threads. ``other_batches`` lists earlier
     batches (id, reviewer, size, when). ``batch_id`` is null when nothing has been submitted yet.
     Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    comments = _document_comments(doc_id, workspace, owner, repo)
+    if isinstance(comments, dict) and comments.get("error"):
+        return comments
+    return _review_payload(_review_batches(comments), batch_id)
+
+
+def _document_comments(doc_id: str, workspace: str, owner: str, repo: str) -> Any:
     if workspace:
-        comments = _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments")
+        res = _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments")
     else:
         o, r = _repo(owner, repo)
-        comments = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/comments")
-    batches = _review_batches(comments if isinstance(comments, list) else [])
+        res = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/comments")
+    return res if isinstance(res, (list, dict)) else []
 
-    def submitted_at(threads):
-        return max(t.get("created_at") or "" for t in threads)
 
-    ordered = sorted(batches.items(), key=lambda kv: submitted_at(kv[1]), reverse=True)
+def _batch_submitted_at(threads: list) -> str:
+    """When the batch was submitted. ``submitted_at`` is stamped on submit; batches from before it
+    existed fall back to the latest comment's ``created_at`` (when it was drafted)."""
+    return max((t.get("submitted_at") or t.get("created_at") or "") for t in threads)
+
+
+def _review_payload(batches: dict, batch_id: str = "") -> dict:
+    ordered = sorted(batches.items(), key=lambda kv: _batch_submitted_at(kv[1]), reverse=True)
     if batch_id:
         if batch_id not in batches:
             raise ValueError(f"No submitted review batch {batch_id} on this document")
@@ -1895,15 +1907,72 @@ def get_document_review(doc_id: str, batch_id: str = "", workspace: str = "",
     return {
         "batch_id": chosen,
         "reviewer": threads[0].get("author_username"),
-        "submitted_at": submitted_at(threads),
+        "submitted_at": _batch_submitted_at(threads),
         "open": sum(1 for t in threads if not t.get("resolved")),
         "threads": threads,
         "other_batches": [
             {"batch_id": b, "reviewer": ts[0].get("author_username"), "threads": len(ts),
-             "submitted_at": submitted_at(ts)}
+             "submitted_at": _batch_submitted_at(ts)}
             for b, ts in ordered if b != chosen
         ],
     }
+
+
+WAIT_POLL_SECONDS = 5.0
+WAIT_MAX_SECONDS = 600
+
+
+@mcp.tool()
+async def wait_for_document_review(doc_id: str, after_batch_id: str = "", timeout_seconds: int = 240,
+                                   workspace: str = "", owner: str = "", repo: str = "") -> Any:
+    """WAIT until a reviewer submits a NEW review on a document, then return it (same shape as
+    get_document_review). Use it right after you publish or revise a spec and ask a human to review
+    it: the human annotates in the browser and presses "Submit review"; this call returns as soon as
+    that batch lands, so you can apply it without the human coming back to tell you.
+
+    "New" means submitted after the newest batch that existed when you started waiting — or after
+    ``after_batch_id`` if you pass it (pass the ``batch_id`` of the last review you applied, so a
+    review submitted between two calls is never missed).
+
+    Returns the review as soon as one arrives. If ``timeout_seconds`` (max 600) pass with nothing new,
+    returns ``{"batch_id": null, "waiting": true, "after_batch_id": ...}``: call again with that
+    ``after_batch_id`` to keep waiting, or tell the human you'll pick it up later."""
+    import asyncio
+    import time
+
+    def batches_now():
+        res = _document_comments(doc_id, workspace, owner, repo)
+        if isinstance(res, dict) and res.get("error"):
+            return res
+        return _review_batches(res)
+
+    first = await asyncio.to_thread(batches_now)
+    if isinstance(first, dict) and first.get("error") is True:
+        return first
+    if after_batch_id and after_batch_id not in first:
+        raise ValueError(f"No submitted review batch {after_batch_id} on this document")
+    if after_batch_id:
+        baseline = _batch_submitted_at(first[after_batch_id])
+        seen = {b for b, ts in first.items() if _batch_submitted_at(ts) <= baseline}
+    else:
+        seen = set(first)
+        latest = _review_payload(first)
+        after_batch_id = latest["batch_id"] or ""
+    current = first
+    deadline = time.monotonic() + max(1, min(int(timeout_seconds or 0), WAIT_MAX_SECONDS))
+    while True:
+        new = {b: ts for b, ts in current.items() if b not in seen} if isinstance(current, dict) else {}
+        if new:
+            newest = max(new.items(), key=lambda kv: _batch_submitted_at(kv[1]))[0]
+            return _review_payload(current, newest)
+        if time.monotonic() >= deadline:
+            return {"batch_id": None, "waiting": True, "after_batch_id": after_batch_id or None,
+                    "note": "No new review yet. Call wait_for_document_review again with this "
+                            "after_batch_id to keep waiting."}
+        await asyncio.sleep(WAIT_POLL_SECONDS)
+        polled = await asyncio.to_thread(batches_now)
+        if not (isinstance(polled, dict) and polled.get("error") is True):
+            current = polled
 
 
 @mcp.tool()
@@ -2008,9 +2077,9 @@ def update_acceptance_criterion_text(doc_id: str, section_id: str, ac_id: str, d
 
 @mcp.tool()
 def get_document_template(category: str = "", owner: str = "", repo: str = "") -> Any:
-    """Templates for new documents. With `category` (a document type slug/name, e.g. 'prd',
-    'architecture'), the first entry is that type's skeleton — the sections a document of that type
-    must have. Use it before create_document(category=...) so the body follows the expected structure."""
+    """Templates for new documents. With `category` (a document type slug/name, e.g.
+    'product-spec', 'architecture'; list_document_categories shows them all), the first entry is
+    that type's skeleton — the sections a document of that type must have. Use it before create_document(category=...) so the body follows the expected structure."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/documents/templates", params={"category": category} if category else None)
 

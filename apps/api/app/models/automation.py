@@ -25,6 +25,7 @@ class TriggerEvent(str, enum.Enum):
     RELEASE_SHIPPED = "release_shipped"
     MILESTONE_CLOSED = "milestone_closed"
     DOCUMENT_REVISED = "document_revised"
+    DOCUMENT_REVIEW_SUBMITTED = "document_review_submitted"
 
 
 class AutomationRule(Base):

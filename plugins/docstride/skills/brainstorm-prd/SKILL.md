@@ -46,8 +46,8 @@ pick silently.
 
 ## 3. Draft the PRD
 
-Get the expected structure first: `get_document_template(category="prd")`. Follow its sections
-if it returns one. Otherwise use: Problem · Users · Goals & success metrics · Non-goals ·
+Get the expected structure first: `get_document_template(category="product-spec")` (the built-in
+PRD type; `list_document_categories()` shows the others). Follow its sections if it returns one. Otherwise use: Problem · Users · Goals & success metrics · Non-goals ·
 Requirements (each with **acceptance criteria**) · User flows · Open questions · Sources.
 
 Write it so an agent can build it without asking:
@@ -56,26 +56,43 @@ Write it so an agent can build it without asking:
 - Specific, not aspirational: numbers, states, error cases, empty states.
 - Make it visual where that helps the reviewer think. These fenced blocks render in Docstride:
   ` ```mermaid ` (flows, sequences), ` ```mockup ` (an HTML screen), ` ```datamodel ` (Prisma
-  schema → ER diagram), ` ```excalidraw ` (one-line JSON `{"elements": [...]}`).
+  schema → ER diagram), ` ```excalidraw ` (one-line JSON `{"elements": [...]}`). Reviewers can
+  comment on a whole block, and on a mockup they can point at a single element, so:
+  - give each mockup a `<title>` (or an `<h1>`): it becomes the block's name in comments;
+  - give each mermaid diagram a `title:` and each table a header row;
+  - keep one screen per mockup, and give key elements an `id` (`<button id="pay">`) so a
+    reviewer's pointer survives your next revision.
+- Don't start the body with an `# H1` repeating the title; the title is shown above it.
 - End with **Sources**: the vault-relative paths of the notes you used (e.g.
   `Product/Onboarding ideas.md`), plus any repo files. Paths only; don't paste private notes
   wholesale into the doc.
 
 ## 4. Publish for review
 
-1. `create_document(title=..., content=<markdown>, category="prd")`. Keep the returned id.
-2. If the user names reviewers: `request_document_review(doc_id, "alice,bob")`.
-3. Tell the user it's ready and how to review it: open the doc, highlight passages, use
+1. `create_document(title=..., content=<markdown>, category="product-spec")`. Keep the returned id.
+2. Request the review: `request_document_review(doc_id, "<usernames>")` for the user and anyone
+   else they name (`list_repo_members` if you don't know their Docstride usernames). A requested
+   reviewer opens the doc straight in the review view, with comments on text and visuals.
+3. Tell the user it's ready and how to review it: open the doc, highlight passages (or use
+   **Comment** on a mockup, diagram or table, or **Point** to pick one element in a mockup), use
    **Add to review** on each comment, then **Finish review → Submit review**. Drafts stay private
-   until submitted, so they can annotate the whole doc before you see anything.
+   until submitted, so they can annotate the whole doc before you see anything. (If the doc opens
+   in the editor, **Review** in the toolbar switches to the review view.)
+4. Offer to wait: "I'll pick your review up as soon as you submit it." If they agree, call
+   `wait_for_document_review(doc_id)`. It returns the review the moment it's submitted, so go
+   straight to step 5. If it returns `waiting: true`, call it again with the `after_batch_id` it
+   gave you; after ~20 minutes, stop and tell the user to ping you when the review is in.
 
 ## 5. Apply the review in one revision
 
-When the user says the review is in (or asks you to check):
+When `wait_for_document_review` returns a review, or the user says the review is in:
 
-1. `get_document_review(doc_id)`: the latest submitted batch, grouped into threads. A thread with
-   no `anchor_text` is the reviewer's overall summary. Read it first, because it sets direction for
-   the rest.
+1. `get_document_review(doc_id)` (skip it if the wait already returned the review): the latest
+   submitted batch, grouped into threads. A thread with no `anchor_text` is the reviewer's overall
+   summary. Read it first, because it sets direction for the rest. An `anchor_text` that looks like
+   `[Mockup: Checkout] #1a2b3c4d` is a comment on a whole visual block (the label names it; the
+   hash is the block's content when the comment was made). `[Mockup: Checkout] #… › button "Pay
+   now" @button#pay` points at one element of that mockup: the part after `@` is a CSS selector.
 2. `get_document(doc_id)` for the current body.
 3. Work out every change before writing anything. If comments conflict, or one is ambiguous, ask
    the user (one consolidated question) rather than guessing.
@@ -87,5 +104,6 @@ When the user says the review is in (or asks you to check):
 6. Report back: what changed, which threads are still open, and that the draft is waiting.
    **Publishing and approving are the user's call.** Only `publish_document_draft` if they ask you to.
 
-Repeat step 5 for each new review round. Once the user approves the spec in Docstride, it locks
+Repeat steps 4–5 for each new review round, passing the `batch_id` you just applied as
+`wait_for_document_review(doc_id, after_batch_id=...)`. Once the user approves the spec in Docstride, it locks
 and the plan → build flow takes over (see `get_issue_context` / `claim_issue`).

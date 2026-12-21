@@ -1,6 +1,7 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { withAnnotationBridge } from './annotation-bridge';
 
 /**
  * Sandboxed mockup preview. The HTML runs in an <iframe srcdoc sandbox="allow-scripts"> WITHOUT
@@ -16,7 +17,7 @@ export const VIEWPORTS = {
 export type Viewport = keyof typeof VIEWPORTS;
 
 export function MockupFrame({
-  html, viewport = 'desktop', height = 640, title = 'Mockup preview', fit = false,
+  html, viewport = 'desktop', height = 640, title = 'Mockup preview', fit = false, annotatable = false,
 }: {
   html: string;
   viewport?: Viewport;
@@ -24,6 +25,9 @@ export function MockupFrame({
   title?: string;
   /** Fill the container (thumbnails): scale to its width and clip to its height. */
   fit?: boolean;
+  /** Add the point-and-comment bridge (annotation-bridge.ts) so the reading surface can pin comments
+   *  to elements inside the mockup. Passive until the page asks it to pick. */
+  annotatable?: boolean;
 }) {
   const width = VIEWPORTS[viewport].width;
   // The device viewport is rendered at its real width (so media queries behave) and scaled down —
@@ -41,11 +45,13 @@ export function MockupFrame({
     return () => ro.disconnect();
   }, []);
   const scale = avail ? Math.min(1, avail / width) : 1;
+  const doc = useMemo(() => (annotatable ? withAnnotationBridge(html) : html), [annotatable, html]);
 
   const frame = (
     <iframe
       title={title}
-      srcDoc={html}
+      srcDoc={doc}
+      data-mockup-frame={annotatable ? '' : undefined}
       sandbox="allow-scripts"
       referrerPolicy="no-referrer"
       className="block origin-top-left border-0 bg-white"

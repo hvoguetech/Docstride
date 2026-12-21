@@ -61,6 +61,7 @@ import { OutlineRailDock, type OutlineItem, parseSections } from '@/components/d
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
 import { renderMarkdown } from '@/lib/render-markdown';
+import { describeVisualAnchor } from '@/lib/visual-anchor';
 import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
@@ -77,10 +78,10 @@ import {
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
   History, ArrowLeft, FileText, GitCommitHorizontal, BookOpen,
   LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
-  X, ChevronDown, Eye, Tag, RotateCcw, Upload, AlertTriangle,
+  X, ChevronDown, Eye, Tag, RotateCcw, Upload, AlertTriangle, PencilLine,
 } from 'lucide-react';
 
-interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string }
+interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string; editor_username?: string | null; summary?: string | null }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
   scaffold_generated?: boolean;
@@ -128,6 +129,14 @@ function canEditDocDirectly(
   const approved = allApproved || doc.readiness === 'agent_ready' || !!doc.is_locked;
   const canEdit = myCaps.includes('edit') || myCaps.includes('approve');
   return canEdit && !approved && !doc.is_locked && !isUploadedKnowledge && (!!md || !html);
+}
+
+// Whether `username` has been asked to review this doc and hasn't answered yet (their latest review
+// request is still pending). Such a reviewer opens the doc in the reading view, not the editor.
+export function hasPendingReviewFor(reviews: unknown, username: string | null | undefined): boolean {
+  if (!username || !Array.isArray(reviews)) return false;
+  const mine = (reviews as ReviewLite[]).find((rv) => rv?.reviewer_username === username);
+  return mine?.status === 'pending';
 }
 
 // Aggregated emoji reactions, keyed by emoji (matches the comments API's _reactions_map).
@@ -178,9 +187,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const hasTabs = useHasDocumentTabs();
   // With tabs the row is exactly a tab tall (h-11), so the tabs sit right under the app's top bar.
   const headerRow = cn('flex shrink-0 gap-2', hasTabs ? cn('h-11 items-stretch pr-4', TAB_STRIP_HEADER) : 'h-14 items-center border-b border-border bg-card px-5');
-  const { data: participants, refetch: refetchParticipants } =
+  const { data: participants, loading: participantsLoading, refetch: refetchParticipants } =
     useApi<ParticipantsResp>(`/workspaces/${slug}/documents/${docId}/participants`);
-  const { data: reviews, refetch: refetchReviews } =
+  const { data: reviews, loading: reviewsLoading, refetch: refetchReviews } =
     useApi<Review[]>(`/workspaces/${slug}/documents/${docId}/reviews`);
   const [tab, setTab] = useState<Tab>('ai');
   const [shareOpen, setShareOpen] = useState(false);
@@ -367,7 +376,8 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [hasUnpublished, setHasUnpublished] = useState(false);   // a draft is auto-saved but not yet published as a version
   const [pubOpen, setPubOpen] = useState(false);                 // the "Publish as version N?" confirm popover
-  const [historyOpen, setHistoryOpen] = useState(false);         // History popover — the CHANGES made in each version (read-only diffs)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [proposalOpen, setProposalOpen] = useState(false);       // the "See changes" diff of a draft someone else proposed         // History popover — the CHANGES made in each version (read-only diffs)
   const [versionOpen, setVersionOpen] = useState(false);         // Version pill popover — the version list (pick a past version to OPEN/preview)
   // Previewing a PAST version: its content is shown in the editor without minting anything. `viewingRev`
   // is the version number being previewed (null = on the live version); `viewingMd` is its content, fed
@@ -550,15 +560,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     setLiveMd(null); setSaveState('idle'); setHasUnpublished(false); refetch();
   }, [editBasePath, refetch]);
 
-  // Open straight into edit mode (documentation.ai-style) — no separate "Edit" click. Enters editing
-  // once the doc is loaded AND directly editable (same gate as the render, via the shared helper);
-  // read-only docs (approved / locked / uploaded knowledge / no edit right) stay in reading view. The
-  // ref makes it one-shot per document, so pressing Done isn't immediately undone.
-  const autoEnteredRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (autoEnteredRef.current === docId) return;
-    if (!doc || !canEditDocDirectly(doc, reviews, myCaps)) return;
-    autoEnteredRef.current = docId;
+  // Load the editor with the doc's working draft (or its current version) and switch to editing.
+  const enterEditing = useCallback(() => {
+    if (!doc) return;
     setSaveState('idle');
     const draft = doc.draft_revision;
     const text = draft?.content_text ?? doc.current_revision?.content_text ?? '';
@@ -575,7 +579,23 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       }
     }
     setEditing(true);
-  }, [doc, docId, reviews, myCaps]);
+  }, [doc]);
+
+  // Open straight into edit mode (documentation.ai-style) — no separate "Edit" click. Enters editing
+  // once the doc is loaded AND directly editable (same gate as the render, via the shared helper);
+  // read-only docs (approved / locked / uploaded knowledge / no edit right) stay in reading view. The
+  // ref makes it one-shot per document, so switching to Review isn't immediately undone.
+  // EXCEPT for someone asked to review it (a pending review request): they open in the reading view,
+  // where they can annotate text, mockups and diagrams and submit it all as one review.
+  const autoEnteredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (autoEnteredRef.current === docId) return;
+    if (!doc || !canEditDocDirectly(doc, reviews, myCaps)) return;
+    if (reviewsLoading || participantsLoading) return;   // decide once we know whether I'm a reviewer
+    autoEnteredRef.current = docId;
+    if (hasPendingReviewFor(reviews, participants?.me?.username)) return;
+    enterEditing();
+  }, [doc, docId, reviews, myCaps, reviewsLoading, participantsLoading, participants, enterEditing]);
 
   // Deep link to a specific version (`?v=N`) — e.g. an issue that refers to the version it was linked
   // at. Editors land on that version as a preview (same as opening it from the version pill, so nothing
@@ -660,7 +680,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // file is the source of truth, and the Knowledge base is kept read-only by design (atlas #654). So
   // no inline editing on it, regardless of the caller's edit capability.
   const isUploadedKnowledge = !!doc.parse_status;
-  const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);   // shared gate (mirrors `approved` above)
+  const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);
+  // A saved draft revision the reader isn't editing — someone (often an agent) proposed it.
+  const proposed = !editing && doc?.draft_revision?.content_text != null ? doc.draft_revision : null;   // shared gate (mirrors `approved` above)
 
   // Status pills (stage + progress, lock, knowledge). Always in the fixed toolbar under the tab bar —
   // while editing and while reading (approved / locked / in progress) alike.
@@ -831,6 +853,32 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 </TooltipTrigger>
                 <TooltipContent side="bottom">Share</TooltipContent>
               </Tooltip>
+              {/* Review ↔ Edit: the reading view is where comments on text, mockups and diagrams
+                  are made and sent as one review; the editor is for changing the text. */}
+              {canEditDirect && (editing ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label="Switch to review" disabled={publishing || hasUnpublished || isPreviewing}
+                      onClick={() => setEditing(false)}
+                      className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12.5px] font-medium text-foreground disabled:opacity-50')}>
+                      <MessageSquare aria-hidden className="h-4 w-4" /> Review
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {hasUnpublished || isPreviewing ? 'Publish or discard your changes first' : 'Read and comment: annotate text, mockups and diagrams'}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label="Switch to editing" onClick={enterEditing}
+                      className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12.5px] font-medium text-foreground')}>
+                      <PencilLine aria-hidden className="h-4 w-4" /> Edit
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">Edit the document</TooltipContent>
+                </Tooltip>
+              ))}
             </TooltipProvider>
             {editing && (
               <Popover open={pubOpen} onOpenChange={setPubOpen}>
@@ -897,6 +945,39 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               <OutlineRailDock containerRef={scrollRef} items={outline} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
+            {/* A proposed revision (e.g. an agent applying a review with update_document(draft=True)) isn't
+                live yet: the reader sees the current version, so say there's a draft and show its diff. */}
+            {proposed && (
+              <div className="mb-4 flex items-center gap-3 rounded-[13px] border border-primary/40 bg-primary/10 px-4 py-3" data-proposed-revision>
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/20 text-primary"><Sparkles className="h-4 w-4" /></span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-semibold leading-[18px] text-foreground">
+                    {proposed.editor_username || 'Someone'} proposed a revision
+                  </p>
+                  <p className="truncate text-[12px] leading-[17px] text-muted-foreground">
+                    {proposed.summary || 'Not published yet: you are reading the current version.'}
+                  </p>
+                </div>
+                <Popover open={proposalOpen} onOpenChange={setProposalOpen}>
+                  <PopoverTrigger asChild>
+                    <Button variant="outline" size="sm" className="h-8 shrink-0 gap-1.5 bg-card px-3">
+                      <History aria-hidden className="h-3.5 w-3.5" /> See changes
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" sideOffset={6} className="w-[560px] max-w-[calc(100vw-2rem)] p-0">
+                    <DocumentHistory slug={slug} docId={docId}
+                      workingDraft={{ text: proposed.content_text ?? '', base: proposed.base_revision_number ?? revNum,
+                        author: proposed.editor_username, summary: proposed.summary }} />
+                  </PopoverContent>
+                </Popover>
+                {canEditDirect && (
+                  <Button size="sm" className="h-8 shrink-0 gap-1.5 px-3" onClick={enterEditing}
+                    title="Open the proposed revision in the editor to publish it (or discard it)">
+                    <PencilLine aria-hidden className="h-3.5 w-3.5" /> Open to publish
+                  </Button>
+                )}
+              </div>
+            )}
             {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
                 to adopt it as a new version, or go back to the current one. */}
             {isPreviewing && (
@@ -1682,7 +1763,7 @@ function InlineThread({
         {top.anchor_text && (
           <div title={top.anchor_text}
             className="mb-2 truncate rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[12px] italic text-muted-foreground">
-            “{top.anchor_text}”
+            “{describeVisualAnchor(top.anchor_text)}”
           </div>
         )}
         <PopoverMessage c={top} slug={slug} childrenOf={childrenOf} canComment={canComment} onReact={onReact} />
@@ -1798,10 +1879,10 @@ function CommentThread({
         {c.anchor_text && (onFocus ? (
           <button type="button" onClick={onFocus} title="Jump to this text in the document"
             className="mb-1 block w-full truncate rounded bg-warning/10 px-1.5 py-0.5 text-left text-[11px] text-warning hover:bg-warning/20">
-            “{c.anchor_text}”
+            “{describeVisualAnchor(c.anchor_text)}”
           </button>
         ) : (
-          <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{c.anchor_text}”</div>
+          <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{describeVisualAnchor(c.anchor_text)}”</div>
         ))}
         {editing
           ? <CommentEditBox id={c.id} slug={slug} initial={c.body} onDone={() => setEditing(false)} />
@@ -2203,7 +2284,7 @@ function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen,
 
 function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDraft, viewingRev }: {
   slug: string; docId: string; canRestore?: boolean; onRestore?: (revisionNumber: number) => void;
-  workingDraft?: { text: string; base: number } | null;
+  workingDraft?: { text: string; base: number; author?: string | null; summary?: string | null } | null;
   viewingRev?: number | null;
 }) {
   const { data, loading, error } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
@@ -2211,9 +2292,9 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
     const saved = (data?.revisions ?? []).filter((r) => !r.is_draft);
     if (!workingDraft) return saved;
     return [{ id: 'working-draft', revision_number: Math.max(0, ...saved.map((r) => r.revision_number)) + 1,
-      base_revision_number: workingDraft.base, editor_id: '', editor_username: 'You',
-      summary: 'Unpublished changes', created_at: new Date().toISOString(), is_draft: true }, ...saved];
-  }, [data, workingDraft?.text, workingDraft?.base]);
+      base_revision_number: workingDraft.base, editor_id: '', editor_username: workingDraft.author || 'You',
+      summary: workingDraft.summary || 'Unpublished changes', created_at: new Date().toISOString(), is_draft: true }, ...saved];
+  }, [data, workingDraft?.text, workingDraft?.base, workingDraft?.author, workingDraft?.summary]);
   const currentId = data?.current_revision?.id;
   const currentText = data?.current_revision?.content_text || '';
   const base = `/workspaces/${slug}/documents/${docId}`;
@@ -2234,13 +2315,15 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
   // (the popover remounts on reopen, so it always lands on the current version again).
   const autoPickedRef = useRef(false);
   useEffect(() => {
-    if (autoPickedRef.current || revisions.length === 0) return;
+    // Wait for the saved versions: a working draft is listed before they load, and picking it then
+    // would diff it against nothing (every line "added").
+    if (autoPickedRef.current || loading || revisions.length === 0) return;
     const current = revisions.find((r) => r.is_draft)
       ?? revisions.find((r) => r.revision_number === viewingRev)
       ?? revisions.find((r) => r.is_live)
       ?? [...revisions].sort((a, b) => b.revision_number - a.revision_number)[0];
     if (current) { autoPickedRef.current = true; setSelected(current); setMode('diff'); }
-  }, [revisions]);
+  }, [revisions, loading]);
 
   // The revision immediately before the selected one (by number) — the diff's base ("what changed").
   const prevOf = (rev: HistoryRevision): HistoryRevision | null => {
@@ -2275,7 +2358,7 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, compareId, workingDraft?.text]);
+  }, [selected?.id, compareId, workingDraft?.text, currentId]);
 
   return (
     <div className="flex max-h-[70vh] flex-col text-sm">

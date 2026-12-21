@@ -35,6 +35,7 @@ for _event in (
     "file_uploaded",
     "release_shipped",
     "document_revised",
+    "document_review_submitted",
 ):
     event_bus.on(_event, engine.process_event)
 
@@ -116,6 +117,11 @@ AVAILABLE_TRIGGERS = [
             "revision.summary",
             "actor.username",
         ],
+    },
+    {
+        "event": "document_review_submitted",
+        "name": "Document Review Submitted (batch of comments)",
+        "fields": ["document.title", "review.batch_id", "review.count", "actor.username"],
     },
 ]
 

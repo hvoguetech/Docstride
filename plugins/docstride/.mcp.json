@@ -1,0 +1,11 @@
+{
+  "ros": {
+    "type": "http",
+    "url": "${DOCSTRIDE_MCP_URL:-http://localhost:8765/mcp}",
+    "headers": {
+      "X-API-Key": "${DOCSTRIDE_API_KEY:-}",
+      "X-GPM-Owner": "${DOCSTRIDE_OWNER:-}",
+      "X-GPM-Repo": "${DOCSTRIDE_REPO:-}"
+    }
+  }
+}
