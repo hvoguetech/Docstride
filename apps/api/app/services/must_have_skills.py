@@ -6,7 +6,7 @@ Version-controlled here so they can be (re)installed into any workspace via
 ``install(db, workspace, created_by_id)`` — idempotent per slug (updates body/description,
 bumps version, never duplicates).
 
-Bodies reference the ACTUAL ros MCP tools (apps/mcp/server.py) and the accountability model.
+Bodies reference the ACTUAL ros MCP tools (app/mcp_server.py) and the accountability model.
 """
 
 from __future__ import annotations

@@ -74,11 +74,16 @@ You need Docker, and Claude Code or Antigravity (see [Antigravity](#antigravity)
 
    ```bash
    git clone https://github.com/hvoguetech/Docstride.git && cd Docstride
-   docker compose -f docker-compose.yml -f docker-compose.full.yml up -d --build
+   docker compose up -d --build
    ```
 
    Open http://localhost:3000 and sign in as `alice@example.com` / `password123` (demo data).
-   The MCP server for agents is on http://localhost:8765/mcp.
+   Agents connect to http://localhost:4000/mcp. It's three containers: the database, the API
+   (which also serves the MCP endpoint) and the web app.
+
+   Stop it with `docker compose down` (add `-v` to wipe the data). Optional settings go in a
+   `.env` file next to `docker-compose.yml`: `ANTHROPIC_API_KEY` for the AI features,
+   `SEED_DEMO_DATA=false` for an empty install.
 
 2. Give Claude Code its own identity: open your workspace's **Team** page, choose
    **Create agent** (e.g. "Claude Code") and copy its key (`gpc_…`, shown once). Its edits and
@@ -115,7 +120,7 @@ Add the server to your project's `.mcp.json` yourself:
   "mcpServers": {
     "ros": {
       "type": "http",
-      "url": "http://localhost:8765/mcp",
+      "url": "http://localhost:4000/mcp",
       "headers": {
         "X-API-Key": "${DOCSTRIDE_API_KEY}",
         "X-GPM-Owner": "alice",
@@ -128,7 +133,7 @@ Add the server to your project's `.mcp.json` yourself:
 
 The skill is in [`plugins/docstride/skills/brainstorm-prd`](plugins/docstride/skills/brainstorm-prd);
 copy it to `~/.claude/skills/`. Any MCP client works with the server; see
-[`apps/mcp/README.md`](apps/mcp/README.md) for every tool.
+[`docs/MCP.md`](docs/MCP.md) for every tool.
 
 ### Antigravity
 
@@ -148,7 +153,7 @@ Antigravity reads the same skill format and connects to the same MCP server.
    {
      "mcpServers": {
        "ros": {
-         "serverUrl": "http://localhost:8765/mcp",
+         "serverUrl": "http://localhost:4000/mcp",
          "headers": {
            "X-API-Key": "gpc_...",
            "X-GPM-Owner": "alice",

@@ -136,7 +136,7 @@ The `docstride` plugin bundles this server's config and the `brainstorm-prd` ski
 
 It reads `DOCSTRIDE_API_KEY`, `DOCSTRIDE_OWNER`, `DOCSTRIDE_REPO` and (optionally)
 `DOCSTRIDE_MCP_URL` from the environment; the URL defaults to the local Docker stack,
-`http://localhost:8765/mcp`. For an agent with its own identity, create one on your workspace's
+`http://localhost:4000/mcp`. For an agent with its own identity, create one on your workspace's
 **Team** page (**Create agent**) and use its key.
 
 ### Antigravity
@@ -152,7 +152,7 @@ Antigravity reads the same `SKILL.md` skills and connects to the same server.
 {
   "mcpServers": {
     "ros": {
-      "serverUrl": "http://localhost:8765/mcp",
+      "serverUrl": "http://localhost:4000/mcp",
       "headers": { "X-API-Key": "gpc_...", "X-GPM-Owner": "<owner>", "X-GPM-Repo": "<project>" }
     }
   }
@@ -165,7 +165,7 @@ Antigravity's docs as of December 2026; if nothing shows up, check its
 [skills](https://antigravity.google/docs/skills) and [MCP](https://antigravity.google/docs/mcp) docs.
 
 ### Connect (`.mcp.json`)
-Add the `ros` server to your project's `.mcp.json` (use `http://localhost:8765/mcp` for the local
+Add the `ros` server to your project's `.mcp.json` (use `http://localhost:4000/mcp` for the local
 Docker stack):
 
 ```json

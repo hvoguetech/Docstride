@@ -1,13 +1,13 @@
 """Live test of the hosted MCP server: the REAL ``mcp`` SDK, real HTTP, a fake Atlas backend.
 
-The unit tests (test_server.py) stub the SDK, so they can't catch the things that live in the SDK's
+The unit tests (test_mcp_server.py) call the tools directly, so they can't catch the things that live in the SDK's
 hands: whether each caller's API key reaches the backend, whether the inbound guard sits in front of
 the endpoint, and whether one agent's slow call holds up the others (it did — sync tools ran on the
-event loop). This starts ``server.py`` in a subprocess with ``MCP_TRANSPORT=streamable-http`` against
+event loop). This starts ``app.mcp_server`` in a subprocess with ``MCP_TRANSPORT=streamable-http`` against
 a local fake backend that records the key on every request and answers after a delay.
 
 Skipped unless the interpreter running pytest has the real ``mcp`` package (``pip install -r
-requirements.txt``); conftest's stub only applies inside this process, not the server subprocess.
+requirements.txt``).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import httpx
 import pytest
 
 HERE = Path(__file__).resolve().parent
+API_ROOT = HERE.parents[1]          # apps/api — where ``app.mcp_server`` is importable
 BACKEND_DELAY = 1.5
 
 
@@ -78,7 +79,7 @@ def mcp_url(backend):
     port = _free_port()
     env = {**os.environ, "GPM_API_URL": backend_url, "MCP_TRANSPORT": "streamable-http", "PORT": str(port),
            "GPM_API_KEY": "", "GPM_OWNER": "", "GPM_REPO": "", "MCP_INBOUND_TOKEN": ""}
-    proc = subprocess.Popen([sys.executable, str(HERE / "server.py")], env=env, cwd=HERE,
+    proc = subprocess.Popen([sys.executable, "-m", "app.mcp_server"], env=env, cwd=API_ROOT,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}/mcp"
     deadline = time.time() + 30

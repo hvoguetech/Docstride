@@ -26,7 +26,7 @@ def normalize(path: str) -> str:
 
 
 # (METHOD, route path incl. /api/v1 prefix) -> ros tool name. Mirrors the `_request(...)` calls in
-# apps/mcp/server.py; normalized at load time below. Covers READS + WRITES.
+# app/mcp_server.py; normalized at load time below. Covers READS + WRITES.
 _RAW: dict[tuple[str, str], str] = {
     # ── reads (incl. POST-reads) ──────────────────────────────────────────────
     ("GET",    "/api/v1/repos/{owner}/{repo}/issues/{n}/plan"):                                 "get_plan",

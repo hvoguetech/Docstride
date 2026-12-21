@@ -1,11 +1,13 @@
-# GPM MCP Server
+# The Docstride MCP server
 
-An [MCP](https://modelcontextprotocol.io) server that exposes the **agent development
-loop** of AI-Enabled Git Project Management as typed tools. Any MCP-capable agent
+An [MCP](https://modelcontextprotocol.io) server that exposes Docstride (specs, reviews and the
+agent development loop) as typed tools. Any MCP-capable agent
 (Claude Code, Claude Desktop, custom Agent-SDK agents) can drive spec work through it
 without hand-rolling HTTP — auth, gates, and enforcement all stay server-side.
 
-It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
+It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`. The API serves it
+at **`/mcp`** (streamable HTTP), so there's nothing extra to run: with the Docker stack it's
+`http://localhost:4000/mcp`. The code is `apps/api/app/mcp_server.py`.
 
 ## Tools
 
@@ -48,7 +50,7 @@ It is a thin wrapper: each tool calls an existing FastAPI endpoint over `httpx`.
 | `list_document_comments` / `add_document_comment` / `resolve_document_comment` | `GET/POST /documents/{id}/comments`, `PATCH …/comments/{cid}/resolve` | a doc's comment threads (open ones on the current version by default — they block approval); reply in a thread; resolve what you've dealt with. Repo docs, or workspace docs via `workspace` |
 
 > This table lists the headline tools. Every tool the server defines is listed below
-> (kept in sync with `server.py` by `apps/api/tests/test_mcp_readme_tools.py`).
+> (kept in sync with `apps/api/app/mcp_server.py` by `apps/api/tests/test_mcp_readme_tools.py`).
 
 **Retries are safe with `Idempotency-Key`.** Calling the Atlas API directly, send
 `Idempotency-Key: <unique string>` on a write (create a task, comment, link a PR…): Atlas applies it
@@ -67,81 +69,57 @@ Atlas web app.
 `add_comment`, `add_dependency`, `add_document_comment`, `add_document_reference`, `add_feedback`, `address_feedback`, `advance_approval_run`, `answer_approval_question`, `answer_question`, `ask_approval_question`, `ask_question`, `assemble_context`, `attach_artifact`, `attach_issue_to_milestone`, `attach_issue_to_release`, `check_issue_transition`, `claim_handoff`, `claim_issue`, `close_run`, `close_work`, `create_acceptance_criterion`, `create_document`, `create_folder`, `create_milestone`, `create_note`, `create_proposal`, `create_release`, `create_spec_section`, `create_subtasks`, `create_task`, `decide_proposal`, `delete_acceptance_criterion`, `delete_spec_section`, `diff_document_revisions`, `discard_document_draft`, `extract_spec_sections_from_body`, `find_similar_issues`, `get_approval_run`, `get_document`, `get_document_at_label`, `get_document_review`, `get_document_template`, `get_feedback`, `get_issue`, `get_issue_context`, `get_issue_lifecycle`, `get_issue_links`, `get_issue_next`, `get_issue_team`, `get_milestone_rollup`, `get_note`, `get_plan`, `get_prior_directions`, `get_skill`, `graph_ask`, `graph_conflict_resolve`, `graph_conflicts`, `graph_coverage`, `graph_dedup`, `graph_dedup_merge`, `graph_freshness`, `graph_hotspots`, `graph_impact`, `hand_off`, `heartbeat_run`, `link_commit`, `link_document_to_issue`, `link_issues`, `link_pull_request`, `list_approval_runs`, `list_artifacts`, `list_checks`, `list_document_categories`, `list_document_comments`, `list_document_references`, `list_document_reviewers`, `list_document_revisions`, `list_documents`, `list_folders`, `list_issue_comments`, `list_issue_documents`, `list_issue_files`, `list_issues`, `list_my_claims`, `list_notes`, `list_proposals`, `list_questions`, `list_ready_work`, `list_releases`, `list_repo_members`, `list_review_queue`, `list_skills`, `mark_dev_done`, `mark_feedback_addressed`, `move_document`, `open_run`, `post_progress`, `promote_direction`, `promote_note`, `publish_document_draft`, `query_project_data`, `read_artifact`, `read_issue_file`, `record_artifact`, `record_check`, `reindex_code`, `reject_approval_run`, `release_claim`, `remove_document_reference`, `remove_version_label`, `report_blocker`, `request_document_review`, `resolve_document_comment`, `resume_spec_editing`, `save_carryover`, `search_code`, `set_document_stage`, `set_parent`, `set_plan`, `set_primary_spec`, `set_version_label`, `submit_document_review`, `submit_spec_for_review`, `unlink_document_from_issue`, `update_acceptance_criterion`, `update_acceptance_criterion_text`, `update_document`, `update_issue`, `update_plan_step`, `update_section_status`, `update_spec_section`, `wait_for_document_review`
 <!-- tools:end -->
 
-## Setup
+## Connect
 
-```bash
-pip install -r apps/mcp/requirements.txt
-```
-
-Give each agent its own key: in Atlas, **Workspace settings → Agents → (agent) → Mint key**
-(`POST /api/v1/workspaces/{slug}/agents/{key}/mint-key`) — a `gpc_...` token scoped to that
-agent's role and tools. A personal key (`POST /api/v1/auth/api-key`) also works for agent
-actions, but can never perform human-only ones.
-
-## Configuration (env)
-
-| Var | Default | Notes |
-|---|---|---|
-| `GPM_API_URL` | `http://localhost:4000` | base API URL |
-| `GPM_API_KEY` | — | agent API key (`gpc_...`) |
-| `GPM_OWNER` | — | default repo owner (tools also accept `owner`) |
-| `GPM_REPO` | — | default repo name (tools also accept `repo`) |
-| `MCP_TRANSPORT` | `stdio` | `stdio` \| `streamable-http` \| `sse` |
-
-## Run
-
-```bash
-# Local agents (Claude Code / Desktop) — stdio
-python apps/mcp/server.py
-
-# Hosted / remote agents — streamable HTTP
-MCP_TRANSPORT=streamable-http python apps/mcp/server.py
-```
-
-Both hosted transports (`streamable-http`, `sse`) run behind the same inbound guard: a request with no
-`X-API-Key` / `Authorization` is refused (401), `MCP_INBOUND_TOKEN` optionally requires a matching
-`X-MCP-Token`, and each key is rate-limited (`MCP_RATE_LIMIT_RPM`, default 300/min, + `MCP_RATE_LIMIT_BURST`).
-
-## Claude Code / Desktop registration (`.mcp.json`)
+Point your MCP client at the API's `/mcp` with your agent key and project:
 
 ```json
 {
   "mcpServers": {
-    "gpm": {
-      "command": "python",
-      "args": ["apps/mcp/server.py"],
-      "env": {
-        "GPM_API_URL": "http://localhost:4000",
-        "GPM_API_KEY": "gpc_your_key_here",
-        "GPM_OWNER": "alice",
-        "GPM_REPO": "my-repo"
-      }
+    "ros": {
+      "type": "http",
+      "url": "http://localhost:4000/mcp",
+      "headers": { "X-API-Key": "${DOCSTRIDE_API_KEY}", "X-GPM-Owner": "alice", "X-GPM-Repo": "demo-project" }
     }
   }
 }
 ```
 
+Give each agent its own key: on your workspace's **Team** page, **Create agent** — a `gpc_...` key
+for that agent. A personal key (Settings → Agent Access) also works for agent actions, but can never
+perform human-only ones.
+
+Every request goes through an inbound guard: one with no `X-API-Key` / `Authorization` is refused
+(401), `MCP_INBOUND_TOKEN` optionally requires a matching `X-MCP-Token`, and each key is rate-limited
+(`MCP_RATE_LIMIT_RPM`, default 300/min, + `MCP_RATE_LIMIT_BURST`). `MCP_ENABLED=false` on the API
+turns the endpoint off.
+
+## Running it on its own
+
+It can also run as a separate process, from `apps/api` (e.g. stdio for a local agent):
+
+```bash
+python -m app.mcp_server                                    # stdio
+MCP_TRANSPORT=streamable-http python -m app.mcp_server      # its own HTTP server on $PORT
+```
+
+| Var | Default | Notes |
+|---|---|---|
+| `GPM_API_URL` | this API (`http://127.0.0.1:$PORT`) | base API URL the tools call |
+| `GPM_API_KEY` | — | fallback agent key (stdio) |
+| `GPM_OWNER` / `GPM_REPO` | — | default project (tools and headers override) |
+| `MCP_TRANSPORT` | `stdio` | `stdio` \| `streamable-http` \| `sse` |
+
 ## Tests
 
 ```bash
-pip install -r apps/mcp/requirements-dev.txt
-cd apps/mcp && python -m pytest
+cd apps/api && python -m pytest tests/mcp tests/test_mcp_readme_tools.py
 ```
 
-The unit suite (`test_server.py`) is hermetic: it mocks httpx at the transport layer and
-stubs the `mcp` package (`conftest.py`), so it needs no running backend, no network,
-and no `mcp` install. It covers auth-header selection (`gpc_` keys go to `X-API-Key`,
-JWTs to `Authorization: Bearer`), path/method/query construction, body serialization,
-and response/error handling.
-
-`test_live_transport.py` runs the hosted server for real — the actual `mcp` SDK in a subprocess,
-streamable HTTP, against a fake backend — and checks what the stub can't: a request with no key
-is refused, each agent's own key reaches the backend, and two agents' calls run at the same time.
-It is skipped when the real `mcp` package isn't installed.
-
-**Tools run on worker threads.** Every tool is a plain function making a blocking HTTP call; the
-server registers each one so the SDK runs it on a worker thread (`_tool` in `server.py`), so one
-agent's slow call doesn't hold up the others. Up to 40 calls run at once (anyio's default).
+`tests/mcp/test_mcp_server.py` mocks httpx at the transport layer, so it needs no running backend.
+It covers auth-header selection (`gpc_` keys go to `X-API-Key`, JWTs to `Authorization: Bearer`),
+path/method/query construction, body serialization and error handling.
+`tests/mcp/test_mcp_live_transport.py` runs the real SDK over HTTP against a fake backend.
 
 ## Typical loop
 
