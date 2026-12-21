@@ -10,8 +10,9 @@
  *
  * — the kind and a readable label, a short hash of the block's source, and (for a point-and-comment on
  * a mockup) the element: what it is and its CSS path. The hash ties the comment to that exact version of
- * the block: when an agent rewrites the block the hash changes, and the comment no longer pins to it —
- * the same way a text comment stops highlighting once its line is rewritten.
+ * the block: when an agent rewrites the block the hash changes. The comment then stays with the block
+ * that has the same kind and label (or the only block of its kind), marked as made on an earlier
+ * version, so a reviewer can check the revision against it.
  */
 
 export type VisualKind = 'mockup' | 'mermaid' | 'datamodel' | 'excalidraw' | 'table';
@@ -76,15 +77,16 @@ export function elementAnchor(blockAnchor: string, description: string, selector
   return `${blockAnchor} › ${description} @${selector}`;
 }
 
-export interface ParsedVisualAnchor { hash: string; element?: { description: string; selector: string } }
+/** `head` is the bracketed part ("Mockup: Checkout") — what's left to find the block by once it changed. */
+export interface ParsedVisualAnchor { hash: string; head: string; element?: { description: string; selector: string } }
 
-const VISUAL_RE = /^\[[^\]\n]+\] #([0-9a-f]{8})(?: › (.+?) @(\S[^\n]*))?$/;
+const VISUAL_RE = /^\[([^\]\n]+)\] #([0-9a-f]{8})(?: › (.+?) @(\S[^\n]*))?$/;
 
 /** The block hash (and element, for a point-and-comment) of a visual anchor; null for a text anchor. */
 export function parseVisualAnchor(anchor: string | null | undefined): ParsedVisualAnchor | null {
   const m = (anchor ?? '').trim().match(VISUAL_RE);
   if (!m) return null;
-  return m[2] && m[3] ? { hash: m[1], element: { description: m[2], selector: m[3] } } : { hash: m[1] };
+  return m[3] && m[4] ? { head: m[1], hash: m[2], element: { description: m[3], selector: m[4] } } : { head: m[1], hash: m[2] };
 }
 
 /** Label for a table: its header cells. */

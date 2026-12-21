@@ -39,7 +39,7 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { relativeTime as when } from '@/lib/relative-time';
 import { slugifyHeading } from '@/components/documents/doc-outline-rail';
-import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight, ListChecks, Loader2 } from 'lucide-react';
+import { MessageSquare, MessageSquarePlus, Sparkles, X, Check, Ban, CornerDownRight, ListChecks, Loader2, History } from 'lucide-react';
 
 interface DocComment {
   id: string; parent_comment_id: string | null; body: string;
@@ -97,7 +97,8 @@ export function DocumentReadingSurface({
   const [box, setBox] = useState<{ host: HTMLElement; quote: string } | null>(null);
   const boxRef = useRef<{ host: HTMLElement; quote: string } | null>(null);
   // … and the thread opened from a highlight: also in the flow, in its own host right after the line.
-  const [thread, setThread] = useState<{ topId: string; host: HTMLElement } | null>(null);
+  // `blockHash`: the visual block the thread was opened on, to tell whether its comment predates the block's current version.
+  const [thread, setThread] = useState<{ topId: string; host: HTMLElement; blockHash?: string } | null>(null);
   const threadRef = useRef<{ topId: string; host: HTMLElement } | null>(null);
 
   // Threads = top-level comments; replies hang off parent_comment_id.
@@ -162,7 +163,7 @@ export function DocumentReadingSurface({
     host.style.cssText = 'list-style:none;margin:8px 0 12px;max-width:760px;';
     anchor.after(host);
     threadRef.current = { topId, host };
-    setThread({ topId, host });
+    setThread({ topId, host, blockHash: (target as HTMLElement).closest<HTMLElement>('[data-block-hash]')?.dataset.blockHash });
   }, []);
   const closeThread = useCallback(() => {
     threadRef.current?.host.remove();
@@ -337,6 +338,8 @@ export function DocumentReadingSurface({
       {thread && activeTop && createPortal(
         <ThreadCard slug={slug} top_comment={activeTop} replies={repliesOf(activeTop.id)}
           canComment={canComment} onClose={closeThread}
+          earlierVersion={!!thread.blockHash && parseVisualAnchor(activeTop.anchor_text)?.hash !== undefined
+            && parseVisualAnchor(activeTop.anchor_text)!.hash !== thread.blockHash}
           onReply={(body) => reply(activeTop.id, activeTop.anchor_text, body)}
           onToggleResolve={() => toggleResolve(activeTop.id)} />,
         thread.host,
@@ -465,9 +468,11 @@ function SuggestionCard({ s, canEdit, onApprove, onReject }: { s: Suggestion; ca
 }
 
 // —— thread ———————————————————————————————————————————————————————————————
-function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, onToggleResolve }: {
+function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, onToggleResolve, earlierVersion }: {
   slug: string; top_comment: DocComment; replies: DocComment[]; canComment: boolean;
   onClose: () => void; onReply: (b: string) => Promise<boolean>; onToggleResolve: () => void;
+  /** A comment on a visual block that has been revised since: say so above the quote. */
+  earlierVersion?: boolean;
 }) {
   // GitHub-style review thread, in the flow under its line: the messages, then "Reply…" which opens the
   // full comment box. Esc or ✕ closes it.
@@ -490,6 +495,11 @@ function ThreadCard({ slug, top_comment, replies, canComment, onClose, onReply, 
         <button onClick={onClose} aria-label="Close thread" title="Close (Esc)" className="text-muted-foreground hover:text-foreground"><X className="h-3.5 w-3.5" /></button>
       </div>
       <div className="space-y-3 p-3">
+        {earlierVersion && (
+          <div data-earlier-version className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
+            <History aria-hidden className="h-3.5 w-3.5" /> Made on an earlier version — this has been revised since.
+          </div>
+        )}
         {top_comment.anchor_text && <div className="rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[11.5px] italic text-muted-foreground line-clamp-2">“{describeVisualAnchor(top_comment.anchor_text)}”</div>}
         {all.map((c) => (
           <div key={c.id} className="flex gap-2">

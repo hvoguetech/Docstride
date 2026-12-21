@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useState, type RefObject } from 'react';
-import { Crosshair, MessageSquarePlus, X } from 'lucide-react';
+import { Crosshair, History, MessageSquarePlus, X } from 'lucide-react';
 import { MOCKUP_POINT_EVENT, blockHash, elementAnchor, parseVisualAnchor, tableLabel, visualAnchor, type VisualKind } from '@/lib/visual-anchor';
 
 export interface VisualThread { topId: string; anchor: string; resolved: boolean; pending: boolean }
@@ -23,8 +23,11 @@ export interface VisualThread { topId: string; anchor: string; resolved: boolean
 interface Block {
   el: HTMLElement; kind: VisualKind; hash: string; anchor: string;
   top: number; right: number;
-  items: { topId: string; n: number; resolved: boolean; pending: boolean; selector?: string }[];
+  /** `changed`: the comment was made on an earlier version of this block (its fingerprint differs). */
+  items: { topId: string; n: number; resolved: boolean; pending: boolean; changed: boolean; selector?: string }[];
 }
+
+const KIND_NOUN: Record<VisualKind, string> = { mockup: 'mockup', mermaid: 'diagram', datamodel: 'data model', excalidraw: 'sketch', table: 'table' };
 
 /** Tables aren't fences, so they get their fingerprint + label from the DOM (stable while the table is). */
 function stampTables(root: HTMLElement) {
@@ -60,16 +63,34 @@ export function VisualAnnotations({
     stampTables(root);
     const w = wrap.getBoundingClientRect();
     const parsed = threads.map((t) => ({ t, p: parseVisualAnchor(t.anchor) })).filter((x) => x.p);
-    const next: Block[] = [];
-    for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-block-hash]'))) {
+    const found = Array.from(root.querySelectorAll<HTMLElement>('[data-block-hash]')).map((el) => {
       const kind = el.dataset.blockKind as VisualKind;
       const hash = el.dataset.blockHash!;
       const anchor = visualAnchor(kind, el.dataset.blockLabel || kind, hash);
-      const r = el.getBoundingClientRect();
-      const items = parsed.filter((x) => x.p!.hash === hash)
-        .map((x, i) => ({ topId: x.t.topId, n: i + 1, resolved: x.t.resolved, pending: x.t.pending, selector: x.p!.element?.selector }));
-      next.push({ el, kind, hash, anchor, top: r.top - w.top, right: r.right - w.left, items });
+      return { el, kind, hash, anchor, head: parseVisualAnchor(anchor)?.head ?? '' };
+    });
+    // Which block each thread belongs to. Its exact version first; when the block has since been
+    // rewritten (an agent's revision), the block with the same kind + label, else the only block of
+    // that kind — so the comment stays on the mockup it was about, marked as made on an earlier version.
+    const owner = new Map<string, { i: number; changed: boolean }>();
+    for (const { t, p } of parsed) {
+      let i = found.findIndex((b) => b.hash === p!.hash);
+      if (i >= 0) { owner.set(t.topId, { i, changed: false }); continue; }
+      i = found.findIndex((b) => b.head === p!.head);
+      if (i < 0) {
+        const kindLabel = p!.head.split(':')[0];
+        const same = found.flatMap((b, j) => (b.head.split(':')[0] === kindLabel ? [j] : []));
+        if (same.length === 1) i = same[0];
+      }
+      if (i >= 0) owner.set(t.topId, { i, changed: true });
     }
+    const next: Block[] = found.map((b, bi) => {
+      const r = b.el.getBoundingClientRect();
+      const items = parsed.filter((x) => owner.get(x.t.topId)?.i === bi)
+        .map((x, i) => ({ topId: x.t.topId, n: i + 1, resolved: x.t.resolved, pending: x.t.pending,
+          changed: owner.get(x.t.topId)!.changed, selector: x.p!.element?.selector }));
+      return { el: b.el, kind: b.kind, hash: b.hash, anchor: b.anchor, top: r.top - w.top, right: r.right - w.left, items };
+    });
     setBlocks((cur) => (cur.length === next.length && cur.every((b, i) => b.el === next[i].el && b.top === next[i].top
       && b.right === next[i].right && JSON.stringify(b.items) === JSON.stringify(next[i].items)) ? cur : next));
   }, [bodyRef, wrapRef, threads]);
@@ -148,18 +169,20 @@ export function VisualAnnotations({
           style={{ top: b.top + 6, left: b.right - 6 }}>
           {b.items.map((i) => (
             <button key={i.topId} type="button" onClick={() => onOpenThread(b.el, i.topId)} data-thread={i.topId}
-              title={`Comment ${i.n}${i.selector ? ' (on an element)' : ''}${i.pending ? ' — pending, only you can see it' : ''}`}
-              aria-label={`Open comment ${i.n}`}
-              className={`grid h-5 min-w-5 place-items-center rounded-full px-1 text-[10.5px] font-semibold ${
+              title={`Comment ${i.n}${i.selector ? ' (on an element)' : ''}${i.pending ? ' — pending, only you can see it' : ''}${
+                i.changed ? ` — made on an earlier version of this ${KIND_NOUN[b.kind]}` : ''}`}
+              aria-label={`Open comment ${i.n}${i.changed ? ' (on an earlier version)' : ''}`} data-changed={i.changed || undefined}
+              className={`relative grid h-5 min-w-5 place-items-center rounded-full px-1 text-[10.5px] font-semibold ${
                 i.pending ? 'border border-dashed border-primary text-primary'
                   : i.resolved ? 'bg-muted text-muted-foreground' : 'bg-warning text-white'}`}>
               {i.n}
+              {i.changed && <History aria-hidden className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-card text-muted-foreground" />}
             </button>
           ))}
           {canComment && picking !== b.el && (
             <>
               <button type="button" onClick={() => onComment(b.el, b.anchor)}
-                title={`Comment on this ${b.kind === 'mermaid' ? 'diagram' : b.kind}`} aria-label="Comment on this block"
+                title={`Comment on this ${KIND_NOUN[b.kind]}`} aria-label="Comment on this block"
                 className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground">
                 <MessageSquarePlus aria-hidden className="h-3.5 w-3.5" /> Comment
               </button>
