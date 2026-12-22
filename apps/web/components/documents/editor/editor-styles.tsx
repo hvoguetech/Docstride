@@ -105,6 +105,14 @@ export function EditorStyles() {
    edge and the text column (0), so moving the cursor from the line onto the handle never crosses
    un-tracked card padding — without it the wrap's mouseleave fired and the handle vanished before
    you could click it. */
+/* — live co-editing: other people's cursors, selections and margin markers — */
+.doc-editor .collaboration-cursor__caret { position: relative; margin-left: -1px; margin-right: -1px; border-left: 2px solid; border-right: 0; word-break: normal; pointer-events: none; }
+.doc-editor .collaboration-cursor__label { position: absolute; left: -2px; top: -1.45em; padding: 1px 6px 2px; border-radius: 4px 4px 4px 0; color: #fff; font: 600 10.5px/1.3 Inter, ui-sans-serif, system-ui, sans-serif; white-space: nowrap; user-select: none; pointer-events: none; }
+.doc-editor .collaboration-cursor__selection { border-radius: 2px; }
+.doc-editor .collab-caret--flash .collaboration-cursor__label { animation: collab-flash 1.2s ease-out; }
+@keyframes collab-flash { 0%,40% { transform: scale(1.25); } 100% { transform: scale(1); } }
+.doc-live-marker { position: absolute; left: -59px; display: flex; align-items: center; height: 1.7em; z-index: 10; pointer-events: none; }
+.doc-live-marker-avatar { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 9999px; color: #fff; font: 600 8.5px/1 Inter, ui-sans-serif, system-ui, sans-serif; box-shadow: 0 0 0 2px hsl(var(--card)); }
 .doc-handle { position: absolute; left: -37px; display: flex; align-items: center; gap: 2px; padding-right: 3px; z-index: 20; }
 .doc-handle-btn { display: inline-flex; align-items: center; justify-content: center; height: 22px; width: 16px; border-radius: 6px; color: var(--doc-muted); background: none; border: none; cursor: pointer; transition: background .12s, color .12s; }
 .doc-handle-btn:hover { background: hsl(var(--muted)); color: var(--doc-fg); }

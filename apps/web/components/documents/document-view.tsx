@@ -60,6 +60,7 @@ import { TAB_STRIP_HEADER } from '@/components/documents/editor-tabs';
 import { OutlineRailDock, type OutlineItem, parseSections } from '@/components/documents/doc-outline-rail';
 import { DocumentReadingSurface } from '@/components/documents/document-reading-surface';
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
+import { LivePresence, useLiveDoc } from '@/components/documents/editor/live-doc';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
@@ -396,6 +397,19 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     [doc?.owner, doc?.repo, slug, docId],
   );
 
+  // — Live co-editing (Word / Excel-style): everyone editing this document types at once and sees each
+  //   other's cursors. On only while editing the current version (a past version you're previewing is
+  //   yours alone). Off — or the live server unreachable — means single-person editing, as before. —
+  const liveDoc = useLiveDoc(editing && viewingRev == null && doc ? editBasePath() : null);
+  const liveRef = useRef(liveDoc);
+  liveRef.current = liveDoc;
+  const liveReady = liveDoc.ready;
+  // Others save for you: only one person's editor (the leader) saves the shared text, so three people
+  // editing don't each save every keystroke.
+  const iSave = () => !liveRef.current.ready || (liveRef.current as { isLeader: () => boolean }).isLeader();
+  const [liveReset, setLiveReset] = useState<string | null>(null);
+  const lastSavedMdRef = useRef<string | null>(null);
+
   const saveDraft = useCallback((mdText: string) => {
     const baseNumber = viewingRef.current?.num ?? revNumRef.current ?? 0;
     setSaveState('saving');
@@ -412,6 +426,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
         }),
       });
       hasDraftRef.current = true;
+      lastSavedMdRef.current = mdText;
       setHasUnpublished(renderMarkdown(editorMdRef.current ?? mdText) !== renderMarkdown(publishedMdRef.current));
       setSaveState(editorMdRef.current === mdText ? 'saved' : 'saving');
     });
@@ -431,15 +446,26 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       setHasUnpublished(false);
       if (saveTimer.current) clearTimeout(saveTimer.current);
       // Persist undo-to-original too, so reopening cannot resurrect an older autosave.
-      saveTimer.current = setTimeout(() => { void saveDraft(mdText).catch(() => {}); }, 600);
+      if (iSave()) saveTimer.current = setTimeout(() => { void saveDraft(mdText).catch(() => {}); }, 600);
       return;
     }
     draftMdRef.current = mdText;
     setHasUnpublished(true);
-    setSaveState('saving');
     if (saveTimer.current) clearTimeout(saveTimer.current);
+    if (!iSave()) { setSaveState('saved'); return; }   // live: the leader saves the shared text for everyone
+    setSaveState('saving');
     saveTimer.current = setTimeout(() => { void saveDraft(mdText).catch(() => {}); }, 600);
   }, [saveDraft]);
+
+  // Live: when the person who was saving leaves, the next one takes over — and saves anything not yet saved.
+  useEffect(() => {
+    if (!liveReady || !iSave()) return;
+    const md = editorMdRef.current;
+    if (md != null && md !== lastSavedMdRef.current && renderMarkdown(md) !== renderMarkdown(publishedMdRef.current)) {
+      void saveDraft(md).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveReady, liveDoc.peers.length]);
 
   // Publish the auto-saved draft as the NEXT numbered version, then keep editing on top of it (the doc
   // editor has no read-only mode — the user stays in the editor; reading lives in the listing/preview).
@@ -543,9 +569,12 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       if (hasDraftRef.current) await apiFetch(`${editBasePath()}/draft`, { method: 'DELETE' });
     } catch { toast.error('Could not discard the draft. Your edits are still here.'); return; }
     hasDraftRef.current = false; draftMdRef.current = null;
+    const wasLive = liveRef.current.ready && viewingRef.current == null;
     viewingRef.current = null; setViewingRev(null); setViewingMd(null);   // leave any version preview → back to the live version
     editorMdRef.current = publishedMdRef.current;
-    setEditorGeneration((n) => n + 1);
+    // Live: put everyone's shared text back to the published version; otherwise re-open the editor on it.
+    if (wasLive) setLiveReset(publishedMdRef.current);
+    else setEditorGeneration((n) => n + 1);
     setLiveMd(null); setSaveState('idle'); setHasUnpublished(false); refetch();
   }, [editBasePath, refetch]);
 
@@ -715,7 +744,23 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // Save status as a small inset-well chip (✓ Saved · spinner Saving… · ⚠ Save failed). The live region
   // stays mounted so screen readers hear each change; the chip only shows once there's something to say.
   const saveLabel = saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Save failed' : '';
-  const saveIndicator = (
+  const saveIndicator = liveReady ? (
+    // Live: one pill for "connected and saved" (or the save in flight), or "offline — will sync".
+    <span className="inline-flex min-w-[52px] items-center gap-3" aria-live="polite">
+      {liveDoc.status === 'offline' ? (
+        <span className="inset-well inline-flex h-6 items-center gap-1.5 rounded-full pl-2 pr-2.5 text-[12px] font-medium text-amber-800 dark:text-amber-300">
+          <span aria-hidden className="h-[7px] w-[7px] rounded-full bg-amber-500" />
+          Offline — your changes sync when you reconnect
+        </span>
+      ) : (
+        <span className="inset-well inline-flex h-6 items-center gap-1.5 rounded-full pl-2 pr-2.5 text-[12px] font-medium text-foreground">
+          <span aria-hidden className="h-[7px] w-[7px] rounded-full bg-green-600 shadow-[0_0_0_3px_rgb(22_163_74/0.2)]" />
+          {saveState === 'error' ? 'Live · save failed' : saveState === 'saving' ? 'Live · saving…' : 'Live · saved'}
+        </span>
+      )}
+      <LivePresence live={liveDoc} />
+    </span>
+  ) : (
     <span className="inline-flex min-w-[52px]" aria-live="polite">
       {saveLabel && (
         <span className={cn('inset-well inline-flex h-6 items-center gap-1.5 rounded-full pl-2 pr-2.5 text-[12px] font-medium',
@@ -938,8 +983,10 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   offers Add comment / Add to chat. Both keep the content as markdown, so agents keep working. */}
               {editing ? (
                 <RichDocumentEditor
-                  key={`${docId}:${editorGeneration}`}
-                  value={editorValue} editable={!publishing} autofocus onChange={onEditorChange}
+                  key={`${docId}:${editorGeneration}:${liveReady ? 'live' : 'solo'}`}
+                  value={editorValue} editable={!publishing && liveDoc.status !== 'connecting'} autofocus onChange={onEditorChange}
+                  live={liveReady ? (liveDoc as Parameters<typeof RichDocumentEditor>[0]['live']) : undefined}
+                  liveReset={liveReset} onLiveResetDone={() => setLiveReset(null)}
                   slug={slug} commentUploadPath={commentFilesPath}
                   canComment={canComment}
                   comments={commentAnchors}
