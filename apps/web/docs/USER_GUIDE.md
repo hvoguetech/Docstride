@@ -1,4 +1,4 @@
-<!-- Markdown SOURCE of the ROS user guide. The app serves the rendered copy at the top-nav
+<!-- Markdown SOURCE of the Docstride user guide. The app serves the rendered copy at the top-nav
      "Docs" tab from ../public/user-guide.html — a hand-maintained BESPOKE HTML (custom
      nav/callouts/tables that pandoc can't reproduce). When you change content here, update
      ../public/user-guide.html to match. Both live under apps/web so they ship together. -->
@@ -11,9 +11,9 @@ Humans and agents work side by side across the entire lifecycle, with shared con
 ownership, and review built into every step. This guide covers everything a user needs: core
 concepts, the UI, configuration, the MCP server agents connect through, and how agents actually run.
 
-> Terminology: the agent-facing integration (MCP server + its tools) is branded **`ros`** — its
-> tools appear as `mcp__ros__*` and it's referenced as the **`ros`** server in `.mcp.json`.
-> (Some internal env/credential names still use the `GPM_`/`gpc_` prefixes — noted where relevant.)
+> Terminology: agents reach Docstride through its MCP server, which is named **`ros`** in your
+> config, so its tools appear as `mcp__ros__*`. Keys start with `gpc_` and the project headers
+> are `X-GPM-Owner` / `X-GPM-Repo`; those prefixes are older internal names.
 
 ---
 
@@ -67,7 +67,7 @@ or supersede/deprecate a document. The server enforces this.
 
 ### The spec-driven workflow (end to end)
 1. **Author a spec** (Specs tab → New Document; pick a category, optionally a template).
-2. ROS extracts **acceptance criteria** + a test plan as *drafts* for your review.
+2. Docstride extracts **acceptance criteria** + a test plan as *drafts* for your review.
 3. **A human approves** the spec → `agent_ready` (this is the gate that makes it claimable).
 4. An **agent** picks up a ready issue, implements it, links its PR/commits, and marks each AC
    **met with evidence**.
@@ -80,7 +80,7 @@ rendered spec with comment tools on everything. (Editors switch between this and
 **Review / Edit** in the toolbar.)
 
 1. **Annotate.** Select text → **Add comment**; or use **Comment** on a mockup, diagram or table
-   to comment on the whole block; or **Point** and click one element inside a mockup (a numbered
+   to comment on the whole block; or **Point to comment** and click one element inside a mockup (a numbered
    pin marks it). **Add to review** keeps each comment as a private draft.
 
    ![Comments on a passage, a mockup element and a diagram](../../../docs/screenshots/review-annotate.png)
@@ -92,10 +92,25 @@ rendered spec with comment tools on everything. (Editors switch between this and
 
 3. **The agent applies it.** An agent waiting on `wait_for_document_review` picks the batch up at
    once (or call `get_document_review`), saves **one** draft revision, and replies to and resolves
-   each comment. A banner shows the proposed revision: **See changes** for the diff, **Open to
-   publish** to publish or discard it.
+   each comment. A banner shows the proposed revision:
+   - **See changes** shows the diff against the published version.
+   - **Publish** makes it the new version. **Discard** deletes it (you're asked to confirm).
+     **Edit** opens it in the editor so you can adjust it before publishing.
 
    ![The agent's proposed revision and its replies](../../../docs/screenshots/review-revision.png)
+
+**Working with mockups.** Each mockup has **Desktop / Tablet / Mobile** buttons to check the
+layout at each width, and **Full size** to open it at its real size. **Point to comment** works in
+full size too. Mockups grow to fit their content, so nothing is cut off.
+
+**Comments across versions.** Comments on a mockup, diagram or table stay on that block when a
+new version changes it. Their marker then shows they were made on an earlier version of the block,
+so you know it may have changed since.
+
+**Resolved comments by round.** The comment panel's **Resolved** tab groups resolved comments by
+review round, newest first: who submitted the round, which version it was on, how many comments
+and who resolved them. Earlier rounds are folded; click one to open it. Comments from earlier
+versions show there read-only.
 
 ---
 
@@ -112,19 +127,28 @@ Most configuration is **workspace-scoped** and lives under **Workspace → Setti
 | **Onyx / KB** | Settings → Storage/KB | Per-workspace knowledge-base indexing for retrieval. |
 | **Document categories** | Workspace → Doc Categories | Manage the doc classification set (built-ins + your own). |
 | **Skills** | Workspace → Skills | Author/edit skills, **Install must-have skills**, **Publish to bucket**. |
-| **Agent access key** | Settings → Agent Access | Generate the `gpc_…` API key an agent/MCP client uses to act as you. |
+| **Agents** | Workspace → Team → **Create agent** | Give an agent its own identity and `gpc_…` key (recommended). |
+| **Personal key** | Settings → General → Agent Access | A `gpc_…` key that acts as you. |
 
-### Agent access keys
-An agent authenticates as **itself/you** using an API key of the form `gpc_…` (generated under
-Settings → Agent Access). Treat it like a password. This same key is what the MCP client sends
-(see §4). You can regenerate it; the old key stops working when you do.
+### Agent keys
+An agent authenticates with an API key of the form `gpc_…`. Treat it like a password; it's what
+the MCP client sends (see §4).
+
+- **Agent key (recommended).** On your workspace's **Team** page, click **Create agent**. The
+  agent becomes a workspace member with its own name, and its work and runs are attributed to it.
+  The key is shown once; you can rotate it later from the same page.
+- **Personal key.** Under **Settings → General → Agent Access**. It acts as you. Use it for
+  scripts, not for agents you want to track separately. Some actions (approving specs, closing
+  work) are reserved for people and are always refused for API-key requests.
+
+Regenerating a key stops the old one working at once.
 
 ---
 
 ## 4. The `ros` MCP server (connecting agents / Claude Code)
 
 The MCP server exposes the entire agent development loop as typed tools, so any MCP-capable
-agent drives ROS without hand-rolling HTTP (auth, gates, and enforcement stay server-side).
+agent drives Docstride without hand-rolling HTTP (auth, gates, and enforcement stay server-side).
 
 ### Quickest: the Claude Code plugin
 The `docstride` plugin bundles this server's config and the `brainstorm-prd` skill. In Claude Code:
@@ -165,17 +189,18 @@ Antigravity's docs as of December 2026; if nothing shows up, check its
 [skills](https://antigravity.google/docs/skills) and [MCP](https://antigravity.google/docs/mcp) docs.
 
 ### Connect (`.mcp.json`)
-Add the `ros` server to your project's `.mcp.json` (use `http://localhost:4000/mcp` for the local
-Docker stack):
+If you don't use the plugin, add the `ros` server to your project's `.mcp.json`. The URL is the
+API's `/mcp` path: `http://localhost:4000/mcp` for the local Docker stack, or your own server's
+address.
 
 ```json
 {
   "mcpServers": {
     "ros": {
       "type": "http",
-      "url": "https://mcp-production-7a10.up.railway.app/mcp",
+      "url": "http://localhost:4000/mcp",
       "headers": {
-        "X-API-Key": "${GPM_API_KEY}",
+        "X-API-Key": "${DOCSTRIDE_API_KEY}",
         "X-GPM-Owner": "<your-workspace-owner>",
         "X-GPM-Repo": "<your-project>"
       }
@@ -184,9 +209,8 @@ Docker stack):
 }
 ```
 
-- **`X-API-Key`** — your `gpc_…` agent key. It's read from the **`GPM_API_KEY`** environment
-  variable (export it in your shell before launching your agent). *(The env var and headers keep
-  the `GPM_`/`X-GPM-` names internally; the server itself is the `ros` server.)*
+- **`X-API-Key`** — your `gpc_…` agent key, read from the **`DOCSTRIDE_API_KEY`** environment
+  variable. Export it in the shell you launch your agent from, and keep the key itself out of git.
 - **`X-GPM-Owner` / `X-GPM-Repo`** — which project this client acts on. One hosted server can
   serve many projects; each client scopes itself via its own `.mcp.json`. You can also pass
   `owner`/`repo` as explicit tool arguments to override per call.
@@ -315,8 +339,11 @@ the runner orchestrator:
 3. On completion, state is **snapshotted** back to storage and the sandbox is destroyed.
 
 Guarantees: true cross-tenant isolation (each run its own microVM + only its workspace's blobs
-and key), no same-lane overlap across replicas (Redis lease lock), and durable per-workspace
-context across runs.
+and key), no same-lane overlap across replicas, and durable per-workspace context across runs.
+
+> Managed runs need an E2B account and object storage configured, and a hosted deployment with
+> its background worker. The local three-container stack doesn't run them; for local use, run the
+> agent yourself in Claude Code or Antigravity (§4).
 
 ---
 
@@ -329,18 +356,19 @@ Capture is **opt-in** and installed by one script — the hook stays **inert unt
 client-side env vars**, so it's safe to commit.
 
 ### Turn it on
-1. **Mint an agent key** (`gpc_…`) — Workspace → Settings → Agent Access → *Create agent*. Using an
+1. **Create an agent key** (`gpc_…`) — Workspace → Team → **Create agent**. Using an
    *agent* identity attributes the runs to the agent (not you) so they surface in Fleet.
-2. **Install capture** with the one-command installer (run it in any project you want captured;
-   defaults to production; `--test` smoke-tests auth):
+2. **Install capture** with the one-command installer, in any project you want captured. Use
+   `--local` for the local Docker stack or `--url` for your own server; `--test` checks the key:
    ```bash
-   scripts/setup-telemetry.sh --token gpc_XXXX --test
+   scripts/setup-telemetry.sh --token gpc_XXXX --local --test
+   # or: --url https://<your-api>/api/v1/telemetry
    ```
    It **installs the hook** (`.claude/hooks/telemetry.sh`), **wires it into `.claude/settings.json`**
    for every session lifecycle event (idempotent — existing hooks like `bd prime` are preserved),
    and **writes `.claude/telemetry.env`** (gitignored — it holds a secret):
    ```bash
-   export CLAUDE_TRACE_URL="https://api-production-55536.up.railway.app/api/v1/telemetry"
+   export CLAUDE_TRACE_URL="http://localhost:4000/api/v1/telemetry"
    export CLAUDE_TRACE_TOKEN="gpc_XXXX"
    ```
 3. **Activate it in the shell that launches Claude Code**, then start a fresh session:
@@ -350,8 +378,8 @@ client-side env vars**, so it's safe to commit.
 
 | Variable | What to set it to |
 |---|---|
-| **`CLAUDE_TRACE_URL`** | The API's telemetry base — **no trailing `/event`** (the hook appends it). Production: `https://api-production-55536.up.railway.app/api/v1/telemetry` · Local: `http://localhost:4000/api/v1/telemetry` |
-| **`CLAUDE_TRACE_TOKEN`** | Your `gpc_…` agent key. Required against production; optional for a no-auth local API. |
+| **`CLAUDE_TRACE_URL`** | The API's telemetry base — **no trailing `/event`** (the hook appends it). Local: `http://localhost:4000/api/v1/telemetry` · Your server: `https://<your-api>/api/v1/telemetry` |
+| **`CLAUDE_TRACE_TOKEN`** | Your `gpc_…` agent key. |
 
 > **It must live in the *launching* shell.** The env and hooks are read at session start, and the
 > hook runs as a child of the Claude Code process — so sourcing the file from *inside* a running
@@ -457,7 +485,7 @@ MCP tools **`link_issues`** / **`get_issue_links`**. Linking is an organizing ac
 link**; self-links and cycles are rejected (400).
 
 ### Similar-issue detection (catch duplicates at creation)
-As you type a new issue's title, ROS surfaces **possible duplicates / similar issues** inline
+As you type a new issue's title, Docstride surfaces **possible duplicates / similar issues** inline
 (embedding similarity over existing issues) so you can link or reconsider *before* filing. Also
 available on an existing issue (`GET /issues/{n}/similar`) and via the MCP tool
 **`find_similar_issues`** (by number, or by draft text before the issue exists) — call it at the
@@ -508,10 +536,14 @@ content across so nothing is retyped.
 
 ## 10. Troubleshooting
 
-- **MCP won't connect / “needs authentication.”** Ensure `GPM_API_KEY` is exported in the shell
-  that launched your agent, then reconnect (`/mcp`). Verify the URL is the `/mcp` endpoint.
-- **`Invalid API key` (401).** The `gpc_…` key is wrong or was regenerated — mint a fresh one
-  under Settings → Agent Access and update `GPM_API_KEY`.
+- **MCP won't connect / “needs authentication.”** Check the stack is running
+  (`docker compose ps`; `http://localhost:4000/health` returns OK) and that `DOCSTRIDE_API_KEY` is
+  exported in the shell that launched your agent, then reconnect (`/mcp`). The URL must end in
+  `/mcp`.
+- **`Invalid API key` (401).** The `gpc_…` key is wrong or was rotated. Rotate the agent's key on
+  the **Team** page (or create a new agent) and update `DOCSTRIDE_API_KEY`.
+- **`wait_for_document_review` returns `waiting: true`.** Nobody has submitted a review yet; it
+  waits up to about 4½ minutes per call. Call it again, or submit the review in the browser.
 - **Close returned success but the issue is still open / locked.** Always verify a close:
   `get_issue(issue_number)` should show `state == "closed"` and `is_locked == false`. If not,
   re-close with `update_issue(issue_number, state="closed")` and re-check — never report work done
@@ -528,8 +560,8 @@ content across so nothing is retyped.
 - **My Claude Code session isn't showing up in Runs/Fleet.** Telemetry capture (§7) is inert until
   configured. Confirm `echo $CLAUDE_TRACE_URL` prints the `…/api/v1/telemetry` URL **in the shell
   that launched Claude Code** (not inside a running session), that you started the session *after*
-  sourcing `.claude/telemetry.env`, and — against production — that `CLAUDE_TRACE_TOKEN` is a valid
-  `gpc_…` agent key. Re-run `scripts/setup-telemetry.sh --token gpc_… --test`: a `2xx` confirms auth.
+  sourcing `.claude/telemetry.env`, and that `CLAUDE_TRACE_TOKEN` is a valid `gpc_…` agent key.
+  Re-run `scripts/setup-telemetry.sh --token gpc_… --local --test` (or `--url …`): a `2xx` confirms auth.
 
 ---
 
