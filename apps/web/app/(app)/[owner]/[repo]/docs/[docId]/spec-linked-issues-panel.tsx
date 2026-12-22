@@ -1,11 +1,12 @@
 'use client';
 
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useState } from 'react';
 import { useApiQuery } from '@/lib/api-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { IssueTypeBadge } from '@/components/issue-type-badge';
 import { CheckCircle2, ChevronDown, ChevronRight, ListTree } from 'lucide-react';
+import { issueHref } from '@/lib/issue-key';
 
 interface LinkedIssue {
   number: number;
@@ -98,7 +99,7 @@ function IssueNode({
   return (
     <div>
       <Link
-        href={`/${owner}/${repo}/issues/${node.number}`}
+        href={issueHref(owner, repo, node.number, node.title)}
         title={`#${node.number} ${node.title}`}
         className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs hover:bg-muted"
         style={{ paddingLeft: `${depth * 14 + 6}px` }}

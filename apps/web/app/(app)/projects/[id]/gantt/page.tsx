@@ -27,7 +27,7 @@ import {
   Users,
   Target,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 type ViewMode = 'Quarter Day' | 'Half Day' | 'Day' | 'Week' | 'Month' | 'Year';
 

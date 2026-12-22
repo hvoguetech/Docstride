@@ -210,7 +210,7 @@ from .api.issue_time_in_status import router as issue_time_in_status_router
 from .api.favorites import router as favorites_router
 from .api.issue_subscribed import router as issue_subscribed_router
 from .api.comment_actions import router as comment_actions_router
-from .api.issue_keys import suggest_router as repo_identifier_router, keys_router as issue_keys_router
+from .api.issue_keys import suggest_router as repo_identifier_router, keys_router as issue_keys_router, names_router as project_names_router
 from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
 _rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
@@ -296,6 +296,7 @@ app.include_router(issue_subscribed_router, prefix=f"{settings.API_V1_STR}/repos
 app.include_router(comment_actions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/comments/{{comment_id}}", tags=["issues"])
 app.include_router(repo_identifier_router, prefix=f"{settings.API_V1_STR}/repo-identifiers", tags=["repositories"])
 app.include_router(issue_keys_router, prefix=f"{settings.API_V1_STR}/issue-keys", tags=["issues"])
+app.include_router(project_names_router, prefix=f"{settings.API_V1_STR}/project-names", tags=["repositories"])
 app.include_router(ws_tracks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tracks", tags=["tracks"])
 app.include_router(checks_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["checks"])
 app.include_router(builds_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["builds"])

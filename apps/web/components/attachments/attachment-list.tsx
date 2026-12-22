@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { FileDown, FileText, Link2 } from 'lucide-react';
 
 export interface AttachmentItem {

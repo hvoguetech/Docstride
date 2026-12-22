@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { Card, CardContent } from '@/components/ui/card';
@@ -38,6 +38,7 @@ import {
 } from './types';
 import { useFleetStream } from './use-fleet-stream';
 import { ForceReleaseDialog } from './force-release-dialog';
+import { issueHref as issuePageOf, useIssueLinkUpdates } from '@/lib/issue-key';
 
 const FLEET_QUERY_KEY = ['fleet'] as const;
 
@@ -91,6 +92,7 @@ function AgentRow({
   onForceRelease: (run: FleetRun) => void;
   heartbeatTimeout?: number;
 }) {
+  useIssueLinkUpdates();   // links switch to /issue/DP-9 once the project's ID has loaded
   const waiting = !!run.waiting;
   // A run paused for a human decision isn't "idle/maybe-dead" — surface it distinctly.
   const idle = !waiting && isIdle(run, heartbeatTimeout);
@@ -98,7 +100,7 @@ function AgentRow({
   const parts = splitRepoSlug(run.repo);
   const issueHref =
     parts && run.issue_number != null
-      ? `/${parts.owner}/${parts.repo}/issues/${run.issue_number}`
+      ? issuePageOf(parts.owner, parts.repo, run.issue_number)
       : null;
 
   return (

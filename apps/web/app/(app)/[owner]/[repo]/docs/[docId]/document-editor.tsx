@@ -10,7 +10,7 @@ import { LockBanner } from './lock-banner';
 import { CollaborativeEditor } from './collaborative-editor';
 import { DocAnnotationLayer } from './doc-annotation-layer';
 import { useQueryClient } from '@tanstack/react-query';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { ReadinessControls, ReadinessBadge } from './readiness-controls';
 import { AcceptanceCriteriaPanel } from './acceptance-criteria-panel';
 import { SpecAdvisorPanel } from './spec-advisor-panel';

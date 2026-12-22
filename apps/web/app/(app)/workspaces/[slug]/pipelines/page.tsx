@@ -7,7 +7,7 @@
 
 import { useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { useApiQuery } from '@/lib/api-query';
 import { useQueryClient } from '@tanstack/react-query';

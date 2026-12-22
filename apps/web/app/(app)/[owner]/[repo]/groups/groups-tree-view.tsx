@@ -49,7 +49,7 @@ import {
   MoveVertical,
   Loader2,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 interface Group {
   id: string;

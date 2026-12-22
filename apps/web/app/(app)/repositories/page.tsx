@@ -3,7 +3,7 @@ import { formatDate } from '@/lib/format-date';
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useApi } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { ProjectActions } from './project-actions';

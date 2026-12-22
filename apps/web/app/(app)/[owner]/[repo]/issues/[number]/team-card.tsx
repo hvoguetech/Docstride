@@ -7,11 +7,11 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, Clock, GitPullRequest, HelpCircle, Loader2, Pause, User, Users } from 'lucide-react';
 import { HandTo, type HandoffTargets } from './hand-to';
-import { useIssueKey } from '@/lib/issue-key';
+import { useIssueKey, issueHref } from '@/lib/issue-key';
 
 interface Lane {
   issue_number: number;
@@ -106,7 +106,7 @@ export function TeamCard({ owner, repo, issueNumber, targets, onChanged }: {
           return (
             <li key={l.issue_number} className="px-4 py-2.5 text-[13px]">
               <div className="flex flex-wrap items-center gap-2">
-                <Link href={`/${owner}/${repo}/issues/${l.issue_number}`} className="font-medium hover:underline">
+                <Link href={issueHref(owner, repo, l.issue_number)} className="font-medium hover:underline">
                   {issueKeyOf(l.issue_number)} {l.title}
                 </Link>
                 <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${st.tone}`}>

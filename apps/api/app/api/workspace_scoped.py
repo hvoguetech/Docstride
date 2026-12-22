@@ -1551,6 +1551,30 @@ async def create_workspace_revision(
     return DocumentRevisionResponse.model_validate(revision)
 
 
+@router.post("/documents/{doc_id}/collab-token")
+async def mint_workspace_collab_token(
+    slug: str, doc_id: str,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user),
+):
+    """A short-lived pass to edit this workspace (repo-less) document live with others — the twin of the
+    repo ``POST /documents/{doc_id}/collab-token``. Editors only; 403 when real-time editing is switched off
+    (``COLLAB_EDIT_ENABLED`` / ``HOCUSPOCUS_URL``), so the editor falls back to single-person editing."""
+    from ..core.config import settings
+    from ..core.security import create_collab_token
+    if not settings.COLLAB_EDIT_ENABLED or not settings.HOCUSPOCUS_URL:
+        raise HTTPException(status_code=403, detail="Real-time collaboration is not enabled")
+    _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user, need_edit=True)
+    token = create_collab_token(current_user.id, doc_id=str(document.id),
+                                name=current_user.username, role="editor")
+    return {
+        "token": token,
+        "url": settings.HOCUSPOCUS_URL,
+        "room": str(document.id),
+        "user": {"id": str(current_user.id), "name": current_user.username},
+        "collaboration_mode": getattr(document, "collaboration_mode", None),
+    }
+
+
 @router.delete("/documents/{doc_id}/draft", status_code=status.HTTP_204_NO_CONTENT)
 async def discard_workspace_draft(
     slug: str, doc_id: str,

@@ -92,7 +92,8 @@ def subscribe_many(db: Session, issue, users: Iterable, reason: str) -> None:
 def _ref(issue) -> dict:
     repo = issue.repository
     owner = repo.owner.username if repo is not None and repo.owner is not None else None
-    link = f"/{owner}/{repo.name}/issues/{issue.number}" if owner and repo is not None else None
+    from . import repo_identifier
+    link = repo_identifier.issue_path(issue, owner, repo.name if repo is not None else None)
     return {
         "issue": {"id": str(issue.id), "number": issue.number, "title": issue.title},
         "repository": {"id": str(repo.id), "owner": owner, "name": repo.name} if repo is not None else None,

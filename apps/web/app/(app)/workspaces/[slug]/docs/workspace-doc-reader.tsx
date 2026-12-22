@@ -8,7 +8,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { Button } from '@/components/ui/button';

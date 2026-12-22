@@ -15,7 +15,7 @@
  */
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { openNewProject } from '@/lib/new-project-events';
 import { useQuery } from '@tanstack/react-query';
@@ -33,6 +33,7 @@ import { RepoEmpty, RepoStats, RepoTab } from '@/components/shell/repo-page';
 import { fmtValue } from '@/components/charts/analytics-charts';
 import { FleetView } from '../fleet/fleet-view';
 import { HowItWorksFlow } from './how-it-works-flow';
+import { issueHref, useIssueLinkUpdates } from '@/lib/issue-key';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 
@@ -363,9 +364,10 @@ function Panel({ title, href, children }: { title: string; href?: string; childr
 }
 
 function FeedRow({ it }: { it: FeedItem }) {
+  useIssueLinkUpdates();   // links switch to /issue/DP-9 once the project's ID has loaded
   const when = it.at ? relativeTime(it.at) : null;
   const repo = it.repository;
-  const href = repo && it.issue_number != null ? `/${repo.owner}/${repo.name}/issues/${it.issue_number}` : undefined;
+  const href = repo && it.issue_number != null ? issueHref(repo.owner, repo.name, it.issue_number) : undefined;
   const who = it.actor_name || (it.actor_type === 'agent' ? 'agent' : 'someone');
   const inner = (
     <>

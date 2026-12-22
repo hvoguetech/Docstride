@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
@@ -35,6 +35,7 @@ import {
   NoteFormDialog,
   NoteFormValues,
 } from '../note-shared';
+import { issueHref } from '@/lib/issue-key';
 
 // Response of POST /notes/{id}/promote — the (updated) note plus a ref to the target.
 interface PromoteResult {
@@ -116,7 +117,7 @@ export default function NoteDetailPage() {
             ? `Already issue #${res.note.issue_number}`
             : `Filed issue #${res.note.issue_number}`,
         );
-        router.push(`/${owner}/${repo}/issues/${res.note.issue_number}`);
+        router.push(issueHref(owner, repo, res.note.issue_number));
       }
     } catch (err: any) {
       toast.error(err?.message || 'Failed to promote note');

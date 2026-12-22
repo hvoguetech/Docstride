@@ -70,3 +70,26 @@ async def find_issue_by_key(key: str, db: Session = Depends(get_db),
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
                             detail={"message": f"{key.upper()} exists in more than one project", "choices": found})
     return found[0]
+
+
+# ── Project addresses: /demo-project/issues ─────────────────────────────────────────────────────────────────────
+# The web app addresses a project by its name alone. Names are unique per owner, not everywhere, so this returns
+# every project with that name the user can open (usually one). The web app uses the short address only when the
+# name is unique for that user, and asks which one otherwise.
+names_router = APIRouter()
+
+
+@names_router.get("/{name}")
+async def find_projects_by_name(name: str, db: Session = Depends(get_db),
+                                current_user: User = Depends(get_current_user_or_api_key)) -> Any:
+    from ..models.repository import Repository
+    from .issues import get_repository_or_404
+    out = []
+    for repo in db.query(Repository).filter(Repository.name == name).order_by(Repository.created_at).limit(20).all():
+        try:
+            get_repository_or_404(repo.owner.username, repo.name, db, current_user)  # access check
+        except HTTPException:
+            continue
+        out.append({"owner": repo.owner.username, "repo": repo.name, "identifier": repo.identifier,
+                    "workspace_id": str(repo.workspace_id) if repo.workspace_id else None})
+    return {"projects": out}
