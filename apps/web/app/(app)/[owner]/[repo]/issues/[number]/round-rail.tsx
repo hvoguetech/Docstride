@@ -55,7 +55,7 @@ function whoText(s: RoundStep): { text: string; you: boolean; agent: boolean; mo
   return { text: w.kind === 'you' ? 'you' : (w.username ?? 'nobody yet'), you: false, agent };
 }
 
-const SR_STATE: Record<RoundStep['state'], string> = { done: 'done', current: 'in progress', waiting: 'waiting to be picked up', pending: 'not started', failed: 'check failed' };
+const SR_STATE: Record<RoundStep['state'], string> = { done: 'done', current: 'in progress', waiting: 'waiting to be picked up', pending: 'not started', failed: 'check failed', skipped: 'skipped' };
 
 export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string }) {
   return (
@@ -66,6 +66,7 @@ export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string 
         const dot =
           s.state === 'done' ? 'border-emerald-600 bg-emerald-600 text-white'
             : s.state === 'failed' ? 'border-red-600 bg-red-600 text-white'
+            : s.state === 'skipped' ? 'border-dashed border-amber-500 bg-background text-amber-600 dark:text-amber-400'
             : s.state === 'current' ? 'border-indigo-500 bg-indigo-500 text-white ring-4 ring-indigo-500/20'
               : s.state === 'waiting' ? 'border-2 border-dashed border-indigo-500 bg-background text-indigo-600 dark:text-indigo-300'
                 : 'border-border bg-background text-muted-foreground';
@@ -73,13 +74,13 @@ export function RoundRail({ steps, label }: { steps: RoundStep[]; label: string 
           <li key={s.key} className="flex min-w-0 flex-col items-start">
             <div className="flex w-full items-center">
               <span aria-hidden className={cn('flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border text-[10.5px] font-semibold', dot)}>
-                {s.state === 'done' ? <Check className="h-3 w-3" /> : s.state === 'failed' ? <X className="h-3 w-3" /> : i + 1}
+                {s.state === 'done' ? <Check className="h-3 w-3" /> : s.state === 'failed' ? <X className="h-3 w-3" /> : s.state === 'skipped' ? '–' : i + 1}
               </span>
               {!last && <span aria-hidden className={cn('mx-1 h-[1.5px] flex-1', s.state === 'done' ? 'bg-emerald-600' : 'bg-border')} />}
             </div>
             <span className={cn('mt-1.5 max-w-full truncate pr-2 text-[12.5px]',
               s.state === 'current' || s.state === 'waiting' || s.state === 'failed' ? 'font-semibold text-foreground' : s.state === 'done' ? 'text-foreground/80' : 'text-muted-foreground')}>
-              {s.label}<span className="sr-only">: {SR_STATE[s.state]}</span>
+              {s.label}{s.state === 'skipped' && <span aria-hidden className="ml-1 text-[11px] font-normal text-amber-600 dark:text-amber-400">skipped</span>}<span className="sr-only">: {SR_STATE[s.state]}</span>
             </span>
             <span className={cn('mt-0.5 inline-flex max-w-full items-center gap-1 pr-2 text-[11.5px]',
               w.you ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-muted-foreground')}>

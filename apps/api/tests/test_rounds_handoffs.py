@@ -130,10 +130,12 @@ def test_coder_builder_tester_person_chain(client, db, support_ws, ws_repo, mobi
     assert _states(n) == ["done", "current", "pending", "pending"]
     assert n["ledger"][0]["title"] == f"{builder.username} is on Build APK"
     assert f"handed off by {coder.username}" in n["ledger"][0]["detail"]
+    assert _as(client, builder).post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201
     assert _agent(_as(client, builder), ws_repo, issue, "hand-off", artifact_id="build-12").status_code == 200
 
     # tester claims with claim_issue (the same as claim_handoff inside a round), hands to the person
     assert _agent(_as(client, tester), ws_repo, issue, "claim-issue").status_code == 200
+    assert _as(client, tester).post(f"{_iss(ws_repo, issue)}/checks", json={"kind": "device_test", "status": "pass"}).status_code == 201
     r = _agent(_as(client, tester), ws_repo, issue, "hand-off", note="device test passed")
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "dev_done" and r.json()["phase"] == "review"
@@ -166,7 +168,15 @@ def test_coder_builder_tester_person_chain(client, db, support_ws, ws_repo, mobi
         client.post(f"{_iss(ws_repo, issue)}/questions/{q['id']}/answer", json={"text": "Fixed the token refresh"})
     r = _agent(client, ws_repo, issue, "mark-dev-done")
     assert r.status_code == 200, r.text
-    assert r.json()["round"] == 2 and r.json()["phase"] == "review" and r.json()["status"] == "dev_done"
+    # mark_dev_done hands to the next check — the rebuilt code goes through Build APK and the device test again
+    assert r.json()["round"] == 2 and r.json()["phase"] == "build", r.text
+    assert _agent(_as(client, builder), ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app2.apk"}).status_code == 201
+    assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
+    assert _agent(_as(client, tester), ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/checks", json={"kind": "device_test", "status": "pass"}).status_code == 201
+    r = _agent(client, ws_repo, issue, "hand-off")
+    assert r.status_code == 200 and r.json()["phase"] == "review" and r.json()["status"] == "dev_done", r.text
 
     # closing accepts the round
     _as(client, owner)
@@ -194,6 +204,7 @@ def test_events_and_triggers(client, db, support_ws, ws_repo, mobile, crew, make
     _agent(_as(client, crew["coder"]), ws_repo, issue, "claim-issue")
     _agent(client, ws_repo, issue, "hand-off")
     _agent(_as(client, crew["builder"]), ws_repo, issue, "claim-handoff")
+    client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"})
     _agent(client, ws_repo, issue, "hand-off")          # → device test, for the tester role
     assert [e for e, _ in seen] == ["round_opened", "handoff_created", "handoff_claimed", "handoff_created",
                                     "handoff_claimed", "handoff_created"]
@@ -272,11 +283,11 @@ def test_hand_off_rules(client, db, ws_repo, mobile, crew, make_issue, owner):
     assert _agent(client, ws_repo, issue, "hand-off", phase="nope").status_code == 422
     assert _agent(client, ws_repo, issue, "hand-off", phase="implement").status_code == 422     # not backwards
     assert _agent(_as(client, crew["builder"]), ws_repo, issue, "hand-off").status_code == 423  # not theirs
-    # requires: build needs implement done — skipping straight to device_test is fine (no requires),
-    # but handing to a person by name who has no access is not
+    # handing to a person by name who has no access is refused
     assert _agent(_as(client, coder), ws_repo, issue, "hand-off", to="nobody-here").status_code == 422
+    # an agent can't jump past a phase that produces something (Build APK produces the apk)
     r = _agent(client, ws_repo, issue, "hand-off", phase="device_test")
-    assert r.status_code == 200 and r.json()["phase"] == "device_test", r.text
+    assert r.status_code == 422 and "can't skip Build APK" in r.text, r.text
 
 
 def test_work_is_tagged_with_its_round(client, db, ws_repo, mobile, crew, make_issue, owner):
