@@ -5,9 +5,11 @@
  * itself (remembered → owned → first), like /documents does, so its href can stay workspace-agnostic.
  *
  * Laid out like the other sections (52px title bar, tabs row, edge to edge):
- *   • Overview — workspace figures for the chosen window (7 / 30 days); a health card per project
- *     (On track / At risk / No activity, a closed-per-day trend line, what's next or overdue, who's
- *     on it, and its Issues / Board / Releases links); then Recent documents and Agent spend by role.
+ *   • Overview — PRDs first: what's waiting on you (reviews requested, agent revisions to publish,
+ *     PRDs sent back), then every PRD on a pipeline from drafting to shipped, with the issues and
+ *     acceptance criteria built from it (prd-overview.tsx). Delivery comes after: issue and agent-run
+ *     figures for the chosen window (7 / 30 days), a health card per project, then other recent
+ *     documents and Agent spend by role.
  *   • Activity — the decisions + agent-actions feed, labelled with each item's project.
  *   • Agents — the live agent runs (the same view as Inbox › Agent runs).
  * The "How it works" explainer only shows while the workspace is still being set up (no projects
@@ -27,19 +29,19 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Activity, ArrowRight, Bot, CheckCircle2, CircleDot, FileText, FolderGit2, Home, LayoutGrid, Sparkles,
-  AlertTriangle, User as UserIcon,
+  AlertTriangle, Hammer, User as UserIcon, UserCheck,
 } from 'lucide-react';
 import { RepoEmpty, RepoStats, RepoTab } from '@/components/shell/repo-page';
 import { fmtValue } from '@/components/charts/analytics-charts';
 import { FleetView } from '../fleet/fleet-view';
 import { HowItWorksFlow } from './how-it-works-flow';
+import { PrdNeedsYou, PrdPipeline, isPrd, needsMe, stageOf, type PrdRow } from './prd-overview';
 
 const ACTIVE_WS_KEY = 'settings.workspaceSlug';
 
 interface Ws { slug: string; name?: string; owner_id?: string }
 interface Repo { id: string; name: string; owner?: { username?: string } | null; description?: string | null; updated_at?: string }
-interface DocRow { id: string; title: string; updated_at: string; status: string }
-interface ListingResponse { documents: DocRow[]; total: number }
+interface ListingResponse { documents: PrdRow[]; total: number }
 interface Overview {
   window_days: number;
   repos: {
@@ -163,8 +165,23 @@ export default function DashboardPage() {
 
   const wsName = workspaces.find((w) => w.slug === slug)?.name || slug || 'Workspace';
   const repoList = (reposResp?.repositories ?? []).filter((r) => r.owner?.username);
-  const docs = useMemo(() => (listing?.documents ?? []).slice(0, 6), [listing]);
-  const inReview = (listing?.documents ?? []).filter((d) => d.status === 'in_review').length;
+  const allDocs = useMemo(() => (listing?.documents ?? []).filter((d) => !d.parse_status), [listing]);
+  const prds = useMemo(() => allDocs.filter(isPrd), [allDocs]);
+  // Everything that isn't a PRD (standards, research, notes) still gets a short recent list.
+  const docs = useMemo(() => allDocs.filter((d) => !isPrd(d)).slice(0, 6), [allDocs]);
+  const me = user?.username ?? null;
+  const prdStat = useMemo(() => {
+    const n = { mine: 0, review: 0, revisions: 0, ready: 0, building: 0, issues: 0, closed: 0 };
+    for (const d of prds) {
+      if (needsMe(d, me)) n.mine++;
+      if (d.draft_by) n.revisions++;
+      const st = stageOf(d);
+      if (st === 'review') n.review++;
+      if (st === 'ready') n.ready++;
+      if (st === 'building') { n.building++; n.issues += d.issues_total ?? 0; n.closed += d.issues_closed ?? 0; }
+    }
+    return n;
+  }, [prds, me]);
   const counts = useMemo(() => new Map((overview?.repos ?? []).map((r) => [r.id, r])), [overview]);
   // The three projects with the latest activity (their own update or a new / edited issue);
   // "View all" opens the rest.
@@ -190,7 +207,7 @@ export default function DashboardPage() {
 
   // The explainer only helps while the workspace is still empty-ish (per the design: show when
   // there are no documents, or no repositories at all). Once both exist, the overview stands alone.
-  const showHowItWorks = !loading && (repoList.length === 0 || docs.length === 0);
+  const showHowItWorks = !loading && (repoList.length === 0 || allDocs.length === 0);
 
   const t = overview?.totals;
   const diff = t ? t.closed_recent - t.closed_previous : 0;
@@ -211,7 +228,7 @@ export default function DashboardPage() {
           ) : (
             <h1 className="truncate text-[18px] font-bold leading-6 tracking-tight">{wsName}</h1>
           )}
-          <p className="truncate text-[12.5px] leading-5 text-muted-foreground">Your workspace at a glance</p>
+          <p className="truncate text-[12.5px] leading-5 text-muted-foreground">Your PRDs and the work built from them</p>
         </div>
       </header>
 
@@ -249,6 +266,29 @@ export default function DashboardPage() {
 
         {tab === 'overview' && (
           <>
+            {/* ── PRDs: what needs you, then the pipeline ──────────────── */}
+            <RepoStats
+              items={[
+                {
+                  label: 'Waiting on you', icon: UserCheck, value: listing ? fmtValue(prdStat.mine) : '—',
+                  hint: 'reviews, revisions, send-backs',
+                  tone: prdStat.mine > 0 ? 'text-amber-600 dark:text-amber-400' : undefined,
+                },
+                { label: 'PRDs in review', icon: FileText, value: listing ? fmtValue(prdStat.review) : '—' },
+                { label: 'Agent revisions', icon: Bot, value: listing ? fmtValue(prdStat.revisions) : '—', hint: 'waiting to be published' },
+                { label: 'Ready for agents', icon: CheckCircle2, value: listing ? fmtValue(prdStat.ready) : '—', hint: 'approved and locked' },
+                {
+                  label: 'Being built', icon: Hammer, value: listing ? fmtValue(prdStat.building) : '—',
+                  hint: prdStat.issues > 0 ? `${prdStat.closed}/${prdStat.issues} issues closed` : undefined,
+                },
+              ]}
+            />
+            {slug && <PrdNeedsYou prds={prds} me={me} slug={slug} />}
+            <SectionTitle icon={FileText} title="PRDs" href={prds.length > 0 ? docsHref : undefined} />
+            <PrdPipeline prds={prds} loading={loading} slug={slug} me={me} docsHref={docsHref} />
+
+            {/* ── Delivery: issues and agent runs across projects ─────── */}
+            <SectionTitle icon={CircleDot} title={`Delivery · last ${days} days`} />
             <RepoStats
               items={[
                 { label: 'Open issues', icon: CircleDot, value: t ? fmtValue(t.open) : '—', hint: `across ${repoList.length} project${repoList.length === 1 ? '' : 's'}` },
@@ -257,7 +297,6 @@ export default function DashboardPage() {
                   hint: t ? (diff === 0 ? 'same as before' : `${diff > 0 ? '+' : '−'}${Math.abs(diff)} vs previous ${days} days`) : undefined,
                 },
                 { label: 'Agent runs', icon: Bot, value: rs ? fmtValue(rs.runs) : '—', hint: rs ? `${fmtValue(rs.total_cost, 'usd')} spent` : undefined },
-                { label: 'Docs in review', icon: FileText, value: listing ? fmtValue(inReview) : '—' },
                 {
                   label: 'Error runs', icon: AlertTriangle, value: rs ? fmtValue(rs.error_runs) : '—', hint: `last ${days} days`,
                   tone: rs && rs.error_runs > 0 ? 'text-red-600 dark:text-red-400' : undefined,
@@ -291,13 +330,13 @@ export default function DashboardPage() {
 
             {/* ── Recent documents + Agent spend by role (activity has its own tab) ── */}
             <div className="grid gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
-            <Panel title="Recent documents" href={docs.length > 0 ? docsHref : undefined}>
+            <Panel title="Other documents" href={docs.length > 0 ? docsHref : undefined}>
               {loading ? (
                 <div className="space-y-2 p-3">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-8" />)}</div>
               ) : docs.length === 0 ? (
                 <div className="flex flex-col items-start gap-1 px-4 py-5">
-                  <p className="text-[13px] font-medium">No documents yet</p>
-                  <p className="text-[12.5px] text-muted-foreground">Write specs, standards and research in Documents — each with its own AI assistant.</p>
+                  <p className="text-[13px] font-medium">No other documents yet</p>
+                  <p className="text-[12.5px] text-muted-foreground">Standards, research and notes live in Documents next to your PRDs.</p>
                   <Button size="sm" variant="outline" className="mt-2 gap-1.5" asChild>
                     <Link href={docsHref}>Open Documents <ArrowRight className="h-4 w-4" /></Link>
                   </Button>

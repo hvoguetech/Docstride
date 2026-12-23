@@ -350,6 +350,15 @@ class DocumentListingRow(BaseModel):
     # the browse UI tell an authored spec from uploaded knowledge (atlas #654 — product Specs list only
     # authored docs; uploaded reference is the read-only Knowledge base).
     parse_status: Optional[str] = None
+    # Spec progress, for the PRD views (dashboard): where it is, what's open, what's been built from it.
+    readiness: Optional[str] = None        # draft | in_review | needs_rework | agent_ready | in_progress | done
+    open_threads: int = 0                  # unresolved top-level comments on the current version
+    draft_by: Optional[str] = None         # who proposed the revision waiting to be published (an agent, often)
+    issues_total: int = 0                  # issues linked to it
+    issues_closed: int = 0
+    acs_total: int = 0                     # its acceptance criteria
+    acs_met: int = 0                       # met or waived
+    waiting_on_me: bool = False            # my review is requested on it
 
 
 class DocumentListingResponse(BaseModel):
