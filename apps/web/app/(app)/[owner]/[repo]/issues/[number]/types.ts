@@ -67,7 +67,7 @@ export interface PhasesView {
 export interface HandoffAbout { commit?: string; pr?: number; artifact_id?: string; artifact_text?: string }
 export interface RoundWho { kind: 'you' | 'person' | 'agent' | 'role' | 'nobody'; username: string | null; role: string | null }
 export interface RoundStep extends Phase {
-  state: 'done' | 'current' | 'waiting' | 'pending' | 'failed';
+  state: 'done' | 'current' | 'waiting' | 'pending' | 'failed' | 'skipped';
   who: RoundWho;
   about: HandoffAbout | null;
   at: string | null;

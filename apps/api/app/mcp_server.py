@@ -642,8 +642,9 @@ def close_work(bead_id: str, reason: str = "", owner: str = "", repo: str = "") 
 
 @mcp.tool()
 def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """Hand off finished code for human review — sets the issue's board status to
-    'dev_done' and releases your claim-lock. This is an agent's terminal step: you signal
+    """Hand off finished code to the next check — the next phase a person owns or that produces
+    something (on a plain track, the person's review). It never jumps past a check. Handing to a
+    person sets the board status to 'dev_done'; your claim-lock is released. This is an agent's terminal step: you signal
     the code is complete, but you do NOT close the issue — a human closes it after review.
     Does not flip state or run the close gate. Before calling, make sure every acceptance
     criterion is met-with-evidence and any PR/commit is linked, so the reviewer's queue
@@ -661,7 +662,10 @@ def hand_off(issue_number: int, phase: str = "", to: str = "", commit: str = "",
     person). Say what the next phase works from (commit / artifact_id / pr) and anything it
     should know (note). Handing to a person is the review hand-off, same as mark_dev_done:
     open questions from people must be answered first. If the next phase has an auto
-    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is."""
+    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is.
+    Refused (422, with the reason) when you'd skip a person's phase or one that produces
+    something, when your phase produces an artifact/check you haven't recorded this round, when
+    the next phase requires one not done this round, or when it waits for open subtasks."""
     o, r = _repo(owner, repo)
     body = {k: v for k, v in {"phase": phase, "to": to, "commit": commit, "artifact_id": artifact_id,
                               "pr": pr or None, "note": note}.items() if v}

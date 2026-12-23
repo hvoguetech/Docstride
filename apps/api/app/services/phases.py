@@ -13,6 +13,11 @@ A phase is ``{"key", "label", "owner", "produces"?, "requires"?, "auto"?}``:
   produces = {"artifact": kind} | {"check": kind}   — what the done gate and the next hand-off look for
   requires = earlier phase keys
   auto     = {"command": slug} — a workspace command to run when the phase is handed to (step 2)
+  after_subtasks = true — the phase can't be handed to while the issue has open subtasks
+
+Hand-off rules (rounds.plan_hand_off): an agent can't jump past a person's phase or one that produces
+something; a phase that produces something can't be left until it has, in this round; ``requires`` means
+those phases were done in this round.
 
 People change tracks and phases; agents may not (``require_human``), except a lead agent setting them on
 subtasks it creates (``agent_journal.create_subtasks``). Every change is an issue event.
@@ -40,7 +45,7 @@ OWNER_KINDS = ("agent_role", "agent", "person")
 # Suggestions for the settings UI; any short slug is accepted.
 ARTIFACT_KINDS = ("apk", "aab", "ipa", "image", "preview_url", "test_report", "screenshot", "log", "other")
 CHECK_KINDS = ("unit_tests", "e2e", "device_test", "lint", "ci", "manual_qa", "ac_verification")
-MAX_PHASES = 12
+MAX_PHASES = 20
 
 TRACK_CHANGED = "Someone else changed this track while you were editing it. Reload to see their version."
 
@@ -140,6 +145,8 @@ def validate_phases(raw) -> list[dict]:
             _bad(f"{where}: requires {', '.join(missing)}, which isn't an earlier phase")
         if requires:
             phase["requires"] = list(dict.fromkeys(requires))
+        if p.get("after_subtasks"):
+            phase["after_subtasks"] = True     # can't be handed to while the issue has open subtasks
         auto = p.get("auto")
         if auto not in (None, {}, ""):
             cmd = str((auto or {}).get("command") or "").strip() if isinstance(auto, dict) else ""
@@ -294,7 +301,8 @@ def _replace_rows(db: Session, track: Track, rows: list[tuple[dict, Optional[str
     for p, after, pos in rows:
         track.phases.append(PhaseTemplate(position=pos, key=p["key"], label=p["label"], owner=p["owner"],
                                           produces=p.get("produces"), requires=p.get("requires"),
-                                          auto=p.get("auto"), after_key=after))
+                                          auto=p.get("auto"), after_subtasks=bool(p.get("after_subtasks")),
+                                          after_key=after))
 
 
 def _set_phases(db: Session, track: Track, phases: list[dict]) -> None:

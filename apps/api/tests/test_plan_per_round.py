@@ -88,9 +88,11 @@ def _through_review(client, repo, issue, crew):
     assert _agent(client, repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
     client.set_user(crew["builder"])
     assert _agent(client, repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201   # Build APK produces the apk
     assert _agent(client, repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(repo, issue)}/checks", json={"kind": "device_test", "status": "pass"}).status_code == 201
     r = _agent(client, repo, issue, "hand-off", note="passed")
     assert r.status_code == 200, r.text
 
@@ -206,6 +208,7 @@ def test_a_failed_check_round_snapshots_too(client, db, ws_repo, mobile, crew, m
     assert _agent(client, ws_repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
     client.set_user(crew["builder"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201   # Build APK produces the apk
     assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
@@ -295,9 +298,11 @@ def test_a_plan_saved_just_before_a_send_back_is_in_the_snapshot_and_just_after_
     assert _agent(client, ws_repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
     client.set_user(crew["builder"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201   # Build APK produces the apk
     assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/checks", json={"kind": "device_test", "status": "pass"}).status_code == 201
     assert _agent(client, ws_repo, issue, "hand-off", note="passed").status_code == 200
     _send_back(client, ws_repo, issue, owner)
     assert [s["title"] for s in _round(db, issue, 1).plan_snapshot["steps"]] == ["Early step"]

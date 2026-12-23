@@ -83,6 +83,20 @@ class GateChecker:
                         "details": result.get("details", {}),
                     })
 
+        # 3) Open subtasks — a parent isn't done while any of its subtasks is still open (every close path
+        # comes through here: PATCH, update_issue, close_work, automations). Close or cancel them first.
+        if to_state in self.CLOSE_STATES:
+            from .rounds import open_subtasks
+            still = open_subtasks(db, issue)
+            if still:
+                blockers.append({
+                    "gate": "baseline_subtasks",
+                    "condition": "subtasks_closed",
+                    "message": f"{len(still)} subtask{'s' if len(still) != 1 else ''} still open: "
+                               + ", ".join(f"#{c.number}" for c in still[:10]) + (" …" if len(still) > 10 else ""),
+                    "details": {"open_subtasks": [c.number for c in still]},
+                })
+
         return {
             "allowed": len(blockers) == 0,
             "blockers": blockers,

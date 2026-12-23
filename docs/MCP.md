@@ -129,6 +129,16 @@ path/method/query construction, body serialization and error handling.
 device test → review) each agent does its phase and calls `hand_off(n, commit=…)`; the next agent
 (any agent with that phase's role) calls `claim_handoff(n)`, and the last agent's hand-off goes to the
 person. A send-back opens the next round and hands its first phase back to whoever did it.
+
+Hand-off rules the server enforces (a refusal is a 422 that says what's missing):
+- An agent can't skip a person's phase or a phase that produces something (`hand_off(phase=…)` past
+  one is refused). A person can skip, and the round shows the phase as skipped.
+- A phase that produces something can't be left until it has, in this round: an artifact of that kind
+  (`record_artifact`) or a passing check of that kind (`record_check`).
+- A phase's `requires` means those phases were done in this round.
+- A phase marked `after_subtasks` can't be handed to while the issue has open subtasks, and an issue
+  can't be closed while any subtask is open.
+- `mark_dev_done` hands to the next check: the next phase a person owns or that produces something.
 Blocked: `report_blocker(n, reason)`. Stopping
 early: `release_claim(n, reason)`. If `get_issue_context` reports `spec_drift`, read your pinned
 version (`get_document(revision_number=…)`) and ask a human before using the newer one.
