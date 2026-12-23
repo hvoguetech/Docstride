@@ -612,6 +612,35 @@ async def list_workspace_documents_enriched(
                 _waiting_doc_ids.add(did)
     waiting_on_me = len(_waiting_doc_ids)
 
+    # Spec progress (PRD views): open threads, the proposed revision's author, linked issues, ACs.
+    from ..services.comment_threads import open_thread_counts
+    from ..models.reference import issue_document_table as _idt
+    from ..models.document import AcceptanceCriterion, SpecSection, ACStatus
+    open_threads = open_thread_counts(db, doc_ids)
+    draft_ids = {d.draft_revision_id for d in docs if getattr(d, "draft_revision_id", None)}
+    draft_by: dict = {}
+    if draft_ids:
+        for rid, uname in (db.query(DocumentRevision.id, User.username)
+                           .join(User, User.id == DocumentRevision.editor_id)
+                           .filter(DocumentRevision.id.in_(draft_ids)).all()):
+            draft_by[rid] = uname
+    issue_counts: dict = {}
+    for did, istate, n in (db.query(_idt.c.document_id, Issue.state, func.count(Issue.id))
+                           .join(Issue, Issue.id == _idt.c.issue_id)
+                           .filter(_idt.c.document_id.in_(doc_ids))
+                           .group_by(_idt.c.document_id, Issue.state).all()):
+        tot, closed = issue_counts.get(did, (0, 0))
+        is_closed = (istate.value if hasattr(istate, "value") else str(istate)) == "closed"
+        issue_counts[did] = (tot + n, closed + (n if is_closed else 0))
+    ac_counts: dict = {}
+    for did, astatus, n in (db.query(SpecSection.document_id, AcceptanceCriterion.status, func.count(AcceptanceCriterion.id))
+                            .join(AcceptanceCriterion, AcceptanceCriterion.section_id == SpecSection.id)
+                            .filter(SpecSection.document_id.in_(doc_ids))
+                            .group_by(SpecSection.document_id, AcceptanceCriterion.status).all()):
+        tot, met = ac_counts.get(did, (0, 0))
+        done = (astatus.value if hasattr(astatus, "value") else str(astatus)) in (ACStatus.met.value, ACStatus.waived.value)
+        ac_counts[did] = (tot + n, met + (n if done else 0))
+
     # Stages: one workspace stage list, resolved per doc (no per-row query).
     from ..services import document_lifecycle as _lifecycle
     _stages = _lifecycle.list_stages(db, workspace.id)
@@ -633,6 +662,14 @@ async def list_workspace_documents_enriched(
             comment_count=comment_counts.get(d.id, 0),
             reviewers=reviewers_by_doc.get(d.id, []),
             parse_status=d.parse_status,   # None = authored spec; set = uploaded knowledge (atlas #654)
+            readiness=getattr(d.readiness, "value", d.readiness),
+            open_threads=open_threads.get(d.id, 0),
+            draft_by=draft_by.get(getattr(d, "draft_revision_id", None)),
+            issues_total=issue_counts.get(d.id, (0, 0))[0],
+            issues_closed=issue_counts.get(d.id, (0, 0))[1],
+            acs_total=ac_counts.get(d.id, (0, 0))[0],
+            acs_met=ac_counts.get(d.id, (0, 0))[1],
+            waiting_on_me=d.id in _waiting_doc_ids,
         ))
 
     return DocumentListingResponse(documents=rows, total=len(rows), waiting_on_me=waiting_on_me)
