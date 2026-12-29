@@ -10,9 +10,10 @@ import { apiFetch } from '@/lib/use-api';
 
 export type Favorite = {
   id: string;
-  kind: 'issue' | 'repository';
+  kind: 'issue' | 'repository' | 'view';
   position: number;
   repository: { owner: string | null; name: string | null };
+  view?: { id: string; name: string };
   issue?: {
     number: number; identifier?: string | null; title: string; state: string; status: string;
     status_label: string | null; status_color: string | null; status_predefined: boolean;
@@ -38,6 +39,8 @@ export const findIssue = (owner: string, repo: string, n: number) =>
   (cache ?? []).find((f) => f.kind === 'issue' && sameRepo(f, owner, repo) && f.issue?.number === n);
 export const findRepo = (owner: string, repo: string) =>
   (cache ?? []).find((f) => f.kind === 'repository' && sameRepo(f, owner, repo));
+
+export const findView = (id: string) => (cache ?? []).find((f) => f.kind === 'view' && f.view?.id === id);
 
 async function add(body: Record<string, unknown>, temp: Favorite) {
   cache = [...(cache ?? []), temp]; emit();
@@ -72,6 +75,14 @@ export async function toggleRepoFavorite(owner: string, repo: string) {
   if (hit) return removeFavorite(hit.id);
   return add({ kind: 'repository', owner, repo }, {
     id: `tmp-${Date.now()}`, kind: 'repository', position: 1e9, repository: { owner, name: repo },
+  });
+}
+
+export async function toggleViewFavorite(owner: string, repo: string, view: { id: string; name: string }) {
+  const hit = findView(view.id);
+  if (hit) return removeFavorite(hit.id);
+  return add({ kind: 'view', owner, repo, view_id: view.id }, {
+    id: `tmp-${Date.now()}`, kind: 'view', position: 1e9, repository: { owner, name: repo }, view: { id: view.id, name: view.name },
   });
 }
 

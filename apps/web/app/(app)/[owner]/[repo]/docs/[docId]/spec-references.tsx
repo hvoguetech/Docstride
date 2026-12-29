@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useQueryClient } from '@tanstack/react-query';
 import { useApiQuery } from '@/lib/api-query';
 import { apiFetch } from '@/lib/use-api';

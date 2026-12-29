@@ -55,9 +55,9 @@ import {
   Lock,
   Unlock,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { ReleaseAcChecklist } from './release-ac-checklist';
-import { useIssueKey } from '@/lib/issue-key';
+import { useIssueKey, issueHref } from '@/lib/issue-key';
 
 // Map Dolt bead response to the shape the UI expects
 function mapDoltBead(bead: any, dependencies: any[], activity: any[], releaseId: string): any {
@@ -911,7 +911,7 @@ export default function ReleaseDetailPage() {
                           onCheckedChange={() => toggleSelected(issue.number)} />
                         <Circle className="h-4 w-4 text-green-500 flex-shrink-0" />
                         <Link
-                          href={`/${owner}/${repo}/issues/${issue.number}`}
+                          href={issueHref(owner, repo, issue.number, issue.title)}
                           className="font-medium hover:underline truncate text-sm"
                         >
                           {issue.title}
@@ -992,7 +992,7 @@ export default function ReleaseDetailPage() {
                           onCheckedChange={() => toggleSelected(issue.number)} />
                         <CheckCircle className="h-4 w-4 text-purple-500 flex-shrink-0" />
                         <Link
-                          href={`/${owner}/${repo}/issues/${issue.number}`}
+                          href={issueHref(owner, repo, issue.number, issue.title)}
                           className="font-medium hover:underline truncate text-sm line-through decoration-muted-foreground/40"
                         >
                           {issue.title}
@@ -1109,7 +1109,7 @@ export default function ReleaseDetailPage() {
                         {scopeReport.added_after_start.map((i: any) => (
                           <div key={i.number} className="flex items-center justify-between gap-2 text-sm">
                             <Link
-                              href={`/${owner}/${repo}/issues/${i.number}`}
+                              href={issueHref(owner, repo, i.number, i.title)}
                               className="hover:underline truncate min-w-0"
                             >
                               <span className="text-xs text-muted-foreground mr-1">{issueKeyOf(i.number)}</span>

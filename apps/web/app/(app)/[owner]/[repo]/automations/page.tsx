@@ -59,7 +59,7 @@ import {
   Shield,
   Bot,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 // ── Trigger & Action metadata ──
 

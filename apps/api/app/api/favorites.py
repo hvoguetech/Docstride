@@ -2,12 +2,14 @@
 
 GET    /favorites                      your favourites, in your order (only ones you can still open)
 POST   /favorites                      {"kind": "issue", "owner", "repo", "number"} or {"kind": "repository", "owner", "repo"}
+                                       or {"kind": "view", "owner", "repo", "view_id"}
                                        — star it (starring again is a no-op)
 DELETE /favorites/{id}                 un-star
 PUT    /favorites/order                {"ids": [...]} — your new order
 
 Personal: each person sees and changes only their own.
 """
+import uuid
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -21,6 +23,7 @@ from ..middleware.auth import get_current_user
 from ..models.issue import Issue
 from ..models.repository import Repository
 from ..models.repository_status import RepositoryStatus
+from ..models.saved_view import SavedView
 from ..models.user import User
 from ..models.user_favorite import UserFavorite
 
@@ -32,6 +35,7 @@ class FavoriteIn(BaseModel):
     owner: str
     repo: str
     number: Optional[int] = None
+    view_id: Optional[uuid.UUID] = None
 
 
 class OrderIn(BaseModel):
@@ -51,6 +55,8 @@ def _out(db: Session, f: UserFavorite) -> dict:
     owner = repo.owner.username if repo is not None and repo.owner is not None else None
     item: dict = {"id": str(f.id), "kind": f.kind, "position": f.position,
                   "repository": {"owner": owner, "name": repo.name if repo else None, "identifier": repo.identifier if repo else None}}
+    if f.kind == "view" and f.view is not None:
+        item["view"] = {"id": str(f.view.id), "name": f.view.name}
     if f.kind == "issue" and f.issue is not None:
         i = f.issue
         state = getattr(i.state, "value", i.state)
@@ -70,7 +76,8 @@ async def list_favorites(db: Session = Depends(get_db), current_user: User = Dep
     seen: dict = {}
     out = []
     for f in rows:
-        if f.repository is None or (f.kind == "issue" and f.issue is None):
+        if f.repository is None or (f.kind == "issue" and f.issue is None) or (
+                f.kind == "view" and (f.view is None or (f.view.owner_id != current_user.id and not f.view.shared))):
             continue
         ok = seen.get(f.repository_id)
         if ok is None:
@@ -84,12 +91,18 @@ async def list_favorites(db: Session = Depends(get_db), current_user: User = Dep
 async def add_favorite(data: FavoriteIn, db: Session = Depends(get_db),
                        current_user: User = Depends(get_current_user)) -> Any:
     from .issues import get_repository_or_404
-    if data.kind not in ("issue", "repository"):
-        raise HTTPException(status_code=422, detail="kind must be 'issue' or 'repository'")
+    if data.kind not in ("issue", "repository", "view"):
+        raise HTTPException(status_code=422, detail="kind must be 'issue', 'repository' or 'view'")
     repository = get_repository_or_404(data.owner, data.repo, db, current_user)
     q = db.query(UserFavorite).filter(UserFavorite.user_id == current_user.id, UserFavorite.kind == data.kind)
-    issue = None
-    if data.kind == "issue":
+    issue = view = None
+    if data.kind == "view":
+        view = db.query(SavedView).filter(SavedView.id == data.view_id,
+                                          SavedView.repository_id == repository.id).first()
+        if view is None or (view.owner_id != current_user.id and not view.shared):
+            raise HTTPException(status_code=404, detail="View not found")
+        existing = q.filter(UserFavorite.view_id == view.id).first()
+    elif data.kind == "issue":
         if data.number is None:
             raise HTTPException(status_code=422, detail="number is required for an issue")
         issue = db.query(Issue).filter(Issue.repository_id == repository.id, Issue.number == data.number).first()
@@ -102,7 +115,8 @@ async def add_favorite(data: FavoriteIn, db: Session = Depends(get_db),
         return _out(db, existing)
     top = (db.query(func.max(UserFavorite.position)).filter(UserFavorite.user_id == current_user.id).scalar())
     f = UserFavorite(user_id=current_user.id, kind=data.kind, repository_id=repository.id,
-                     issue_id=issue.id if issue else None, position=(top or 0) + 1)
+                     issue_id=issue.id if issue else None,
+                     view_id=view.id if view else None, position=(top or 0) + 1)
     db.add(f)
     db.commit()
     db.refresh(f)

@@ -1,6 +1,6 @@
 """Issue and related models."""
 
-from sqlalchemy import Column, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table, event
+from sqlalchemy import Column, Date, String, DateTime, Text, Enum, ForeignKey, Integer, Boolean, Table, event
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 from sqlalchemy.sql import func
@@ -181,6 +181,9 @@ class Issue(Base):
         DateTime(timezone=True),
         nullable=True
     )
+    # The day the issue is due (a calendar date, no time or zone) and its size in points. Both optional.
+    due_date = Column(Date, nullable=True, index=True)
+    estimate = Column(Integer, nullable=True)
     # External reference for mirrored items (e.g. a beads/Dolt bead id) — used for
     # idempotent sync into this table.
     external_ref = Column(

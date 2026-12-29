@@ -1,12 +1,13 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Sparkles, Send, Check, X, Lock, CircleDot, FileText, GitBranch } from 'lucide-react';
 import { toast } from 'sonner';
+import { issueHref } from '@/lib/issue-key';
 
 // A reference the agent resolved from a turn (atlas #238): an issue #N or a spec.
 type ResolvedRef = {
@@ -229,7 +230,7 @@ export function SpecAgentPane({
         }
         if (rf.kind === 'issue') {
           return (
-            <Link key={i} href={`/${owner}/${repo}/issues/${rf.number}`}
+            <Link key={i} href={issueHref(owner, repo, rf.number ?? '', rf.title)}
                   className={`${cls} text-muted-foreground hover:bg-muted hover:text-foreground`}>
               <CircleDot className="h-3 w-3" /> #{rf.number}
             </Link>

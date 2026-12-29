@@ -9,12 +9,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { formatDateTime } from '@/lib/format-date';
 import { Bot, FileText, Loader2, RotateCcw, CircleDot } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
+import { issueHref as issuePageOf, useIssueLinkUpdates } from '@/lib/issue-key';
 
 interface Change {
   kind: 'issue_change' | 'document_revision' | 'document_draft';
@@ -73,7 +74,7 @@ function groupByTarget(items: Change[]): Group[] {
           ? `${c.repository ?? ''} #${c.issue_number ?? '?'}${c.issue_title ? ` · ${c.issue_title}` : ''}`
           : `Document · ${c.title ?? ''}`,
         href: isIssue
-          ? (c.owner && c.repository && c.issue_number != null ? `/${c.owner}/${c.repository}/issues/${c.issue_number}` : null)
+          ? (c.owner && c.repository && c.issue_number != null ? issuePageOf(c.owner, c.repository, c.issue_number) : null)
           : null,
         items: [],
       };
@@ -86,6 +87,7 @@ function groupByTarget(items: Change[]): Group[] {
 }
 
 export default function AgentChangesPage() {
+  useIssueLinkUpdates();   // links switch to /issue/DP-9 once the project's ID has loaded
   const { slug } = useParams<{ slug: string }>();
   const [kind, setKind] = useState('');
   const [agent, setAgent] = useState('');
@@ -132,7 +134,7 @@ export default function AgentChangesPage() {
 
   const issueHref = (c: Change) => {
     if (!c.owner || !c.repository || c.issue_number == null) return null;
-    return `/${c.owner}/${c.repository}/issues/${c.issue_number}`;
+    return issuePageOf(c.owner, c.repository, c.issue_number);
   };
 
   return (

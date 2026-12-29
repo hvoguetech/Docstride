@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { ArrowDown, ArrowRight, ArrowUpRight, ChevronDown } from 'lucide-react';
 import { getCurrentUser } from '@/lib/auth';
 import { SpecHandoff } from '@/components/landing/spec-handoff';

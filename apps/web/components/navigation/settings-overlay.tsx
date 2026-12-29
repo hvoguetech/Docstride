@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { usePathname } from 'next/navigation';
 import { ArrowLeft, Search } from 'lucide-react';
 import { cn } from '@/lib/utils';

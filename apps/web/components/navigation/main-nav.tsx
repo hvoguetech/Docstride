@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import Link from '@/components/app-link';
+
+import { useRoutePath } from '@/lib/route-path';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/lib/use-api';
 import { useCurrentUser } from '@/lib/use-current-user';
@@ -163,7 +164,7 @@ export function getRepoNavigation(owner: string, repo: string): NavItem[] {
 }
 
 export function MainNav() {
-  const pathname = usePathname();
+  const pathname = useRoutePath();
   const { user } = useCurrentUser();
 
   // Live unread @mention count for the Inbox badge (polls; fails silently).
@@ -337,7 +338,7 @@ export function getWorkspaceRailItems(slug: string): NavItem[] {
 }
 
 export function WorkspaceNav({ slug }: { slug: string }) {
-  const pathname = usePathname();
+  const pathname = useRoutePath();
   // Role-aware: a user who is ONLY a support client of this workspace (not a member)
   // sees just the portal — not the PM/console tabs. Defaults to the full nav on any
   // error so members are never under-served.
@@ -393,7 +394,7 @@ const APP_NAV_COLLAPSED_KEY = 'app-nav-collapsed';
 // collapsible (w-56 ↔ w-14, preference in localStorage), sits under the global h-16 header
 // (sticky top-16), and is an in-flow flex child so its width PUSHES the page content.
 export function AppNav() {
-  const pathname = usePathname();
+  const pathname = useRoutePath();
   const { user } = useCurrentUser();
 
   // Live unread @mention count for the Inbox badge (polls; fails silently).

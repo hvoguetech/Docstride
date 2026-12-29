@@ -10,7 +10,7 @@
  */
 
 import type { ReactNode } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { Plus, Search, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Input } from '@/components/ui/input';

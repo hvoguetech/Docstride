@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { openNewProject } from '@/lib/new-project-events';
 import { useApi } from '@/lib/use-api';
 import { Button } from '@/components/ui/button';

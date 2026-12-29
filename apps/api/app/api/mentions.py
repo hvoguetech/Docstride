@@ -8,6 +8,7 @@ The notify pipeline itself already exists (services.mentions.sync_mentions on sa
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from ..services import repo_identifier as rid
 from ..core.database import get_db
 from ..core.access import ensure_repo_access
 from ..middleware.auth import get_current_user_or_api_key
@@ -97,11 +98,14 @@ async def suggest_mentions(
             b = _base(iss.repository_id)
             st = iss.state.value if hasattr(iss.state, "value") else str(iss.state)
             rname = repo_meta.get(iss.repository_id, (owner, repo))[1]
+            # The issue's ID (DP-9) and address (/demo-project/issue/DP-9); a project without an identifier keeps #9.
+            key = iss.identifier
+            href = rid.issue_path(iss) or f"{b}/issues/{iss.number}"
             items.append({
-                "type": "issue", "label": f"#{iss.number} {iss.title}",
+                "type": "issue", "label": f"{key} {iss.title}",
                 "sublabel": f"{rname} · {st}" if multi else st,
-                "insert": f"[#{iss.number} {iss.title}]({b}/issues/{iss.number}) ",
-                "href": f"{b}/issues/{iss.number}",
+                "insert": f"[{key} {iss.title}]({href}) ",
+                "href": href,
             })
 
     if want("doc"):

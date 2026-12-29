@@ -27,6 +27,7 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription,
 } from '@/components/ui/dialog';
+import { issueHref } from '@/lib/issue-key';
 
 const CONTEXT_LEN = 32;
 
@@ -270,7 +271,7 @@ export function DocAnnotationLayer({
         }),
       });
       toast.success(`Created issue #${res.issue_number}`, {
-        action: { label: 'Open', onClick: () => router.push(`/${owner}/${repo}/issues/${res.issue_number}`) },
+        action: { label: 'Open', onClick: () => router.push(issueHref(owner, repo, res.issue_number)) },
       });
       setDialogOpen(false);
       setPending(null);
@@ -316,7 +317,7 @@ export function DocAnnotationLayer({
                   <span className="flex items-center gap-2 shrink-0">
                     {a.issue_numbers.map((n) => (
                       <a key={n} className="text-blue-600 hover:underline"
-                        href={`/${owner}/${repo}/issues/${n}`}>#{n}</a>
+                        href={issueHref(owner, repo, n)}>#{n}</a>
                     ))}
                     <button className="text-muted-foreground hover:text-foreground" onClick={() => resolve(a.id)}>
                       Resolve
@@ -364,7 +365,7 @@ export function DocAnnotationLayer({
                 {popover.ann.issue_numbers.map((n) => (
                   <li key={n}>
                     <a className="flex items-center gap-1 text-blue-600 hover:underline"
-                      href={`/${owner}/${repo}/issues/${n}`}>
+                      href={issueHref(owner, repo, n)}>
                       <ExternalLink className="h-3 w-3" /> Issue #{n}
                     </a>
                   </li>

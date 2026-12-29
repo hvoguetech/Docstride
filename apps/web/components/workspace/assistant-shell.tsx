@@ -1,7 +1,8 @@
 'use client';
 
 import { ReactNode, createContext, useContext, useEffect, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
+
+import { useRoutePath } from '@/lib/route-path';
 import { Sparkles } from 'lucide-react';
 import { AssistantPane } from './assistant-pane';
 import { cn } from '@/lib/utils';
@@ -99,7 +100,7 @@ export function AssistantShell({
   repo: string;
   children: ReactNode;
 }) {
-  const pathname = usePathname() || '';
+  const pathname = useRoutePath() || '';
   const seg = pathname.split('/').filter(Boolean); // [owner, repo, tab, ...]
   const tab = seg[2];
   const selfManaged = tab ? SELF_MANAGED_TABS.has(tab) : false;

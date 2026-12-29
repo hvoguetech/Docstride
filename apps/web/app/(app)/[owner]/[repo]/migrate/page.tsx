@@ -3,7 +3,7 @@
 /** Migrations list + the Connect front door: paste a Lovable repo → create a migration and
  *  launch Detect, then jump into the stage console. */
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';

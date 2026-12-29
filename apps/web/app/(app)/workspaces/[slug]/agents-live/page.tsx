@@ -8,12 +8,13 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useParams } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { AlertTriangle, Bot, CheckCircle2, CircleDot, CornerDownRight, GitPullRequest, HelpCircle, KeyRound, Loader2, Pause, Radio, Route } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { issueHref as issuePageOf, useIssueLinkUpdates } from '@/lib/issue-key';
 
 interface IssueRef { owner: string | null; repo: string | null; number: number; title: string }
 interface Agent {
@@ -64,9 +65,10 @@ function ago(iso?: string | null) {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const issueHref = (i: IssueRef) => (i.owner && i.repo ? `/${i.owner}/${i.repo}/issues/${i.number}` : '#');
+const issueHref = (i: IssueRef) => (i.owner && i.repo ? issuePageOf(i.owner, i.repo, i.number) : '#');
 
 export default function AgentsLivePage() {
+  useIssueLinkUpdates();   // links switch to /issue/DP-9 once the project's ID has loaded
   const { slug } = useParams<{ slug: string }>();
   const [live, setLive] = useState<Live | null>(null);
   const [busy, setBusy] = useState<string | null>(null);

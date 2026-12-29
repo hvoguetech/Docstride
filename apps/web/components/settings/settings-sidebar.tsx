@@ -6,7 +6,7 @@
 // its Workspace links point at /workspaces/<slug>/…. Active state is derived from the pathname.
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { usePathname } from 'next/navigation';
 import { apiFetch } from '@/lib/use-api';
 import { cn } from '@/lib/utils';

@@ -10,7 +10,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException, status
@@ -81,6 +81,10 @@ def _set_milestone(db, i: Issue, v):
 
 
 UNDOABLE = {
+    "due_date_changed": (lambda i: i.due_date.isoformat() if i.due_date else None,
+                         lambda db, i, v: setattr(i, "due_date", date.fromisoformat(v) if v else None)),
+    "estimate_changed": (lambda i: str(i.estimate) if i.estimate is not None else None,
+                         lambda db, i, v: setattr(i, "estimate", int(v) if v else None)),
     "title_changed": (lambda i: i.title, lambda db, i, v: setattr(i, "title", v or i.title)),
     "body_changed": (lambda i: i.body, lambda db, i, v: setattr(i, "body", v)),
     "type_changed": (lambda i: i.type, lambda db, i, v: setattr(i, "type", v)),

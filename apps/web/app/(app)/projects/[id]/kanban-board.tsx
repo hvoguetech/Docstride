@@ -54,7 +54,8 @@ import {
   BarChart3,
   Kanban,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
+import { issueHref, useIssueLinkUpdates } from '@/lib/issue-key';
 
 interface User {
   username: string;
@@ -133,6 +134,7 @@ interface ApiCardResponse {
 // ---- Card content renderer (shared between inline card and drag overlay) ----
 
 function CardInner({ card }: { card: ProjectCard }) {
+  useIssueLinkUpdates();   // links switch to /issue/DP-9 once the project's ID has loaded
   return (
     <div className="flex-1 space-y-2">
       {card.issue ? (
@@ -140,7 +142,7 @@ function CardInner({ card }: { card: ProjectCard }) {
           <div className="flex items-center space-x-2">
             <GitBranch className="h-4 w-4 text-muted-foreground" />
             <Link
-              href={`/${card.issue.repository.owner}/${card.issue.repository.name}/issues/${card.issue.number}`}
+              href={issueHref(card.issue.repository.owner, card.issue.repository.name, card.issue.number)}
               className="text-sm font-medium hover:underline"
             >
               {card.issue.repository.owner}/{card.issue.repository.name}#{card.issue.number}

@@ -1,5 +1,6 @@
 """Issue API routes."""
 
+import re
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header
@@ -232,12 +233,11 @@ async def list_issues(
 
     # Search in title and body
     if search:
-        query = query.filter(
-            or_(
-                Issue.title.ilike(f"%{search}%"),
-                Issue.body.ilike(f"%{search}%")
-            )
-        )
+        matches = [Issue.title.ilike(f"%{search}%"), Issue.body.ilike(f"%{search}%")]
+        by_number = re.fullmatch(r"(?:#|[A-Za-z][A-Za-z0-9]{1,5}-)?(\d{1,9})", search.strip())
+        if by_number:
+            matches.append(Issue.number == int(by_number.group(1)))
+        query = query.filter(or_(*matches))
 
     # Order by updated date (most recent first)
     query = query.order_by(Issue.updated_at.desc())
@@ -1046,6 +1046,8 @@ async def update_issue(
         "priority": str(issue.priority.value) if issue.priority else None,
         "milestone_id": str(issue.milestone_id) if issue.milestone_id else None,
         "release_id": str(issue.release_id) if issue.release_id else None,
+        "due_date": issue.due_date.isoformat() if issue.due_date else None,
+        "estimate": str(issue.estimate) if issue.estimate is not None else None,
         "assignees": sorted(a.username for a in issue.assignees),
         "labels": sorted(l.name for l in issue.labels),
     }
@@ -1264,6 +1266,12 @@ async def update_issue(
     _np = str(issue.priority.value) if issue.priority else None
     if _np != _old_audit["priority"]:
         _audit("priority_changed", _old_audit["priority"], _np)
+    _nd = issue.due_date.isoformat() if issue.due_date else None
+    if _nd != _old_audit["due_date"]:
+        _audit("due_date_changed", _old_audit["due_date"], _nd)
+    _ne = str(issue.estimate) if issue.estimate is not None else None
+    if _ne != _old_audit["estimate"]:
+        _audit("estimate_changed", _old_audit["estimate"], _ne)
     _nm = str(issue.milestone_id) if issue.milestone_id else None
     if _nm != _old_audit["milestone_id"]:
         _audit("milestoned", _old_audit["milestone_id"], _nm, comment="Milestone changed")

@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 import { WorkspaceSearchDialog } from '@/components/builder/workspace-search-dialog';
 import { Button } from '@/components/ui/button';

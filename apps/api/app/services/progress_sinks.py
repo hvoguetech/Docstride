@@ -26,6 +26,7 @@ import httpx
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
+from . import repo_identifier
 from ..models.progress_sink import ProgressSink
 
 logger = logging.getLogger(__name__)
@@ -62,7 +63,7 @@ def build_payload(event_name: str, ws, repo, owner: str, issue, actor, data: dic
         "workspace": ws.slug if ws else None,
         "repo": f"{owner}/{repo.name}" if repo else None,
         "issue": {"number": issue.number, "title": issue.title, "status": issue.status,
-                  "url": f"{base}/{owner}/{repo.name}/issues/{issue.number}" if base and repo else None},
+                  "url": (f"{base}{repo_identifier.issue_path(issue, owner, repo.name)}" if base and repo else None)},
         "actor": {"username": getattr(actor, "username", None),
                   "type": getattr(actor, "user_type", "human")} if actor is not None else None,
         "at": datetime.now(timezone.utc).isoformat(),

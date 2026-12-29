@@ -4,7 +4,7 @@
  *  right = live run stream. This slice fully wires Connect + Detect end-to-end; later stages
  *  render as placeholders behind their human gates. */
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useParams } from 'next/navigation';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';

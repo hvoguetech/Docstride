@@ -8,7 +8,7 @@
  */
 
 import { useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useRouter } from 'next/navigation';
 import { useApiQuery } from '@/lib/api-query';
 import { apiFetch } from '@/lib/use-api';

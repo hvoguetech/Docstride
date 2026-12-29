@@ -208,9 +208,11 @@ from .api.issue_subscribers import router as issue_subscribers_router
 from .api.issue_reactions import router as issue_reactions_router
 from .api.issue_time_in_status import router as issue_time_in_status_router
 from .api.favorites import router as favorites_router
+from .api.issue_templates import router as issue_templates_router
+from .api.saved_views import router as saved_views_router
 from .api.issue_subscribed import router as issue_subscribed_router
 from .api.comment_actions import router as comment_actions_router
-from .api.issue_keys import suggest_router as repo_identifier_router, keys_router as issue_keys_router
+from .api.issue_keys import suggest_router as repo_identifier_router, keys_router as issue_keys_router, names_router as project_names_router
 from .services import rounds as _rounds  # noqa: E402 — a closed issue accepts its open round
 _rounds.register()
 from .api.progress_sinks import router as progress_sinks_router
@@ -291,11 +293,14 @@ app.include_router(repo_statuses_router, prefix=f"{settings.API_V1_STR}/repos/{{
 app.include_router(issue_subscribers_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/subscribers", tags=["issues"])
 app.include_router(issue_reactions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/reactions", tags=["issues"])
 app.include_router(issue_time_in_status_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/time-in-status", tags=["issues"])
+app.include_router(issue_templates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issue-templates", tags=["issues"])
+app.include_router(saved_views_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/views", tags=["issues"])
 app.include_router(favorites_router, prefix=f"{settings.API_V1_STR}/favorites", tags=["favorites"])
 app.include_router(issue_subscribed_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/subscribed-issues", tags=["issues"])
 app.include_router(comment_actions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/comments/{{comment_id}}", tags=["issues"])
 app.include_router(repo_identifier_router, prefix=f"{settings.API_V1_STR}/repo-identifiers", tags=["repositories"])
 app.include_router(issue_keys_router, prefix=f"{settings.API_V1_STR}/issue-keys", tags=["issues"])
+app.include_router(project_names_router, prefix=f"{settings.API_V1_STR}/project-names", tags=["repositories"])
 app.include_router(ws_tracks_router, prefix=f"{settings.API_V1_STR}/workspaces/{{slug}}/tracks", tags=["tracks"])
 app.include_router(checks_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["checks"])
 app.include_router(builds_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues", tags=["builds"])

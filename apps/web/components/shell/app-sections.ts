@@ -3,7 +3,7 @@
 // own chrome. Shared by the shell (suppress its top bar there) and the rail (Repositories active).
 export const APP_SECTIONS = new Set([
   'workspaces', 'documents', 'inbox', 'reviews', 'builder', 'dashboard', 'admin', 'fleet',
-  'projects', 'repositories', 'settings', 'migrate', 'invite',
+  'projects', 'repositories', 'settings', 'migrate', 'invite', 'issue', 'choose-project',
 ]);
 
 export function isRepoRoute(pathname: string): boolean {

@@ -17,6 +17,7 @@ import { AssistantSlot } from '@/components/workspace/assistant-shell';
 import { useCurrentUser } from '@/lib/use-current-user';
 import { NewIssueSheet } from './new-issue-sheet';
 import { EditStatusesSheet } from './edit-statuses-sheet';
+import { BulkBar } from './bulk-bar';
 import { StatusTimeCard } from './status-time-card';
 import { PriorityBars, StatusGlyph } from '@/components/issues/status-glyph';
 import { StatusSourceIcon } from '@/components/issues/status-source';
@@ -75,13 +76,22 @@ import {
   PenLine,
   Bell,
   Layers,
+  CalendarClock,
+  Columns,
+  Shapes,
+  Triangle,
 } from 'lucide-react';
-import Link from 'next/link';
+import { ViewsMenu } from './views-menu';
+import { readFilters, sameFilters, type SavedView, type ViewFilters } from '@/lib/saved-views';
+import { DUE_FILTER_LABEL, DUE_TONE_CLASS, dueTone, formatDue, matchesDue, pointsLabel, type DueFilter } from '@/lib/issue-fields';
+import { ISSUES_CHANGED, NEW_ISSUE, setPaletteTarget } from '@/lib/palette-bridge';
+import { loadFavorites } from '@/lib/favorites';
+import Link from '@/components/app-link';
 import {
   DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent,
 } from '@dnd-kit/core';
-import { useIssueKey } from '@/lib/issue-key';
+import { useIssueKey, issueHref as issueHrefOf } from '@/lib/issue-key';
 
 type Priority = 'critical' | 'high' | 'normal' | 'low';
 
@@ -100,9 +110,10 @@ interface Issue {
   statusNote: string | null;
   priority: Priority;
   author: { username: string; avatarUrl: string | null };
-  assignees: { username: string; avatarUrl: string | null }[];
-  labels: { name: string; color: string; description?: string }[];
+  assignees: { id?: string; username: string; avatarUrl: string | null; userType?: string | null }[];
+  labels: { id?: string; name: string; color: string; description?: string }[];
   milestone: { title: string; dueOn: string | null } | null;
+  milestoneId: string | null;
   comments: number;
   createdVia: string | null;
   createdAt: string;
@@ -114,6 +125,8 @@ interface Issue {
   parentNumber: number | null;
   // The release this issue is committed to, or null = backlog (uncommitted).
   releaseId: string | null;
+  dueDate: string | null;
+  estimate: number | null;
 }
 
 // Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
@@ -132,9 +145,10 @@ function mapIssue(iss: any): Issue {
     statusSetAt: iss.status_set_at ?? null,
     statusNote: iss.status_note ?? null,
     priority: iss.priority || 'normal',
-    labels: (iss.labels || []).map((l: any) => ({ name: l.name, color: l.color, description: l.description || '' })),
-    assignees: (iss.assignees || []).map((a: any) => ({ username: a.username, avatarUrl: a.avatar_url })),
+    labels: (iss.labels || []).map((l: any) => ({ id: l.id, name: l.name, color: l.color, description: l.description || '' })),
+    assignees: (iss.assignees || []).map((a: any) => ({ id: a.id, username: a.username, avatarUrl: a.avatar_url, userType: a.user_type ?? null })),
     milestone: iss.milestone ? { title: iss.milestone.title, dueOn: iss.milestone.due_on ?? null } : null,
+    milestoneId: iss.milestone_id ?? iss.milestone?.id ?? null,
     comments: 0, // API doesn't return comment count yet
     createdVia: iss.created_via ?? null,
     author: iss.author
@@ -146,6 +160,8 @@ function mapIssue(iss: any): Issue {
     lockedAt: iss.locked_at ?? null,
     parentNumber: iss.parent?.number ?? null,
     releaseId: iss.release_id ?? null,
+    dueDate: iss.due_date ?? null,
+    estimate: iss.estimate ?? null,
   };
 }
 
@@ -271,7 +287,7 @@ const PROPS_KEY = 'settings.issuesHiddenProps';
 const SUBS_KEY = 'settings.issuesShowSubIssues';
 const DISPLAY_PROPS = [
   ['id', 'ID'], ['priority', 'Priority'], ['status', 'Status'], ['subissues', 'Sub-issues'], ['labels', 'Labels'],
-  ['milestone', 'Milestone'], ['type', 'Type'], ['assignee', 'Assignee'], ['created', 'Created'],
+  ['milestone', 'Milestone'], ['due', 'Due date'], ['estimate', 'Estimate'], ['type', 'Type'], ['assignee', 'Assignee'], ['created', 'Created'],
 ] as const;
 type DisplayProp = (typeof DISPLAY_PROPS)[number][0];
 const VIEWS = [['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by status']] as const;
@@ -314,13 +330,15 @@ function BoardCardDrag({ number, label, children }: { number: number; label: str
 }
 
 
-type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented';
+type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented' | 'due' | 'estimate';
 
 const sortLabels: Record<SortKey, string> = {
   newest: 'Newest',
   oldest: 'Oldest',
   'recently-updated': 'Recently updated',
   'most-commented': 'Most commented',
+  due: 'Due date',
+  estimate: 'Estimate',
 };
 
 // The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
@@ -329,6 +347,27 @@ const sortLabels: Record<SortKey, string> = {
 // MAX_LOADED surface an explicit notice — no silent truncation.
 const PAGE = 100;
 const MAX_LOADED = 2000;
+
+/** The estimate as a small numbered pill. */
+function EstimatePill({ value }: { value: number }) {
+  return (
+    <span className={cn(rowPill, 'tabular-nums')} title={pointsLabel(value)} aria-label={pointsLabel(value)}>
+      <Triangle aria-hidden className="h-3 w-3 text-muted-foreground" />
+      {value}
+    </span>
+  );
+}
+
+/** The due date: red once it has passed, amber when it is close. */
+function DuePill({ day, state }: { day: string; state: string }) {
+  const tone = dueTone(day, state);
+  return (
+    <span className={cn(rowPill, DUE_TONE_CLASS[tone])} title={`Due ${formatDue(day)}${tone === 'overdue' ? ' (overdue)' : ''}`}>
+      <CalendarClock aria-hidden className="h-3.5 w-3.5 shrink-0" />
+      {formatDue(day)}
+    </span>
+  );
+}
 
 // ---------- Component ----------
 
@@ -348,6 +387,12 @@ export default function IssuesPage() {
   // Release filter: null = all, '__backlog__' = no release (uncommitted), else a release id.
   const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
   const [movingNum, setMovingNum] = useState<number | null>(null);  // per-row release change in flight
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [dueFilter, setDueFilter] = useState<DueFilter | null>(null);
+  // Saved views of this project, and the one the list was last set from.
+  const [views, setViews] = useState<SavedView[] | null>(null);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
   // Spec filter (deep-linked from a spec's coverage panel): scope the list to one document's
   // issues. `specNumbers` null = still loading / not set; a Set = the doc's issue numbers.
   const [specDocId, setSpecDocId] = useState<string | null>(null);
@@ -476,6 +521,81 @@ export default function IssuesPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Saved views.
+  useEffect(() => {
+    let cancelled = false;
+    setViews(null);
+    setActiveViewId(null);
+    apiFetch<{ views: SavedView[] }>(`/repos/${owner}/${repo}/views`)
+      .then((r) => { if (!cancelled) setViews(r?.views ?? []); })
+      .catch(() => { if (!cancelled) setViews([]); });
+    return () => { cancelled = true; };
+  }, [owner, repo]);
+
+  const currentFilters: ViewFilters = {
+    state: stateFilter, mode: readyMode ? 'ready' : devDoneMode ? 'devdone' : null, involvement,
+    search: searchQuery, label: labelFilter, assignee: assigneeFilter, milestone: milestoneFilter,
+    release: releaseFilter, type: typeFilter, status: statusFilter, due: dueFilter, layout: view,
+  };
+  const applyView = (v: SavedView) => {
+    const f = readFilters(v.filters);
+    setStateFilter(f.state);
+    setReadyMode(f.mode === 'ready');
+    setDevDoneMode(f.mode === 'devdone');
+    setInvolvement(f.involvement);
+    setSearchQuery(f.search);
+    setLabelFilter(f.label);
+    setAssigneeFilter(f.assignee);
+    setMilestoneFilter(f.milestone);
+    setReleaseFilter(f.release);
+    setTypeFilter(f.type);
+    setStatusFilter(f.status);
+    setDueFilter(f.due);
+    if (f.layout) setView(f.layout);   // not remembered: your own layout choice stays
+    setPage(1);
+    setActiveViewId(v.id);
+  };
+  const activeView = views?.find((v) => v.id === activeViewId) ?? null;
+  const viewModified = !!activeView && !sameFilters(readFilters(activeView.filters), currentFilters);
+
+  // ?view=<id> (a favourite or a copied link) applies that view, then leaves the address, so picking the
+  // same favourite again re-applies it.
+  const viewParam = searchParams.get('view');
+  useEffect(() => {
+    if (!viewParam || !views) return;
+    const apply = (v: SavedView) => {
+      applyView(v);
+      window.history.replaceState(null, '', window.location.pathname);
+    };
+    const hit = views.find((v) => v.id === viewParam);
+    if (hit) { apply(hit); return; }
+    // Starred after this page loaded the list: look again before giving up.
+    apiFetch<{ views: SavedView[] }>(`/repos/${owner}/${repo}/views`).then((r) => {
+      const found = r?.views?.find((v) => v.id === viewParam);
+      setViews(r?.views ?? []);
+      if (found) apply(found); else toast.error('That view no longer exists, or is private.');
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewParam, views === null]);
+
+  // The ⌘K palette: what it changes is refetched here, and "Create issue" opens this page's sheet.
+  useEffect(() => {
+    const reload = () => setReloadKey((k) => k + 1);
+    const create = (e: Event) => {
+      const d = (e as CustomEvent<{ owner: string; repo: string }>).detail;
+      if (d.owner === owner && d.repo === repo) { e.preventDefault(); setNewIssueOpen(true); }
+    };
+    window.addEventListener(ISSUES_CHANGED, reload);
+    window.addEventListener(NEW_ISSUE, create);
+    return () => { window.removeEventListener(ISSUES_CHANGED, reload); window.removeEventListener(NEW_ISSUE, create); };
+  }, [owner, repo]);
+  const wantsNew = searchParams.get('new') === '1';
+  useEffect(() => {
+    if (!wantsNew) return;
+    setNewIssueOpen(true);
+    window.history.replaceState(null, '', window.location.pathname);
+  }, [wantsNew]);
 
   // When scoping to a spec, resolve its issue numbers (reverse of the issue→spec link).
   useEffect(() => {
@@ -711,6 +831,13 @@ export default function IssuesPage() {
       result = result.filter((i) => i.releaseId === releaseFilter);
     }
 
+    if (typeFilter) result = result.filter((i) => i.type === typeFilter);
+    if (statusFilter) {
+      const keys = repoStatuses.statuses.map((s) => s.key);
+      result = result.filter((i) => columnOf(i, keys) === statusFilter);
+    }
+    if (dueFilter) result = result.filter((i) => matchesDue(dueFilter, i.dueDate, i.state));
+
     // Spec scope — only this document's issues (deep-linked from its coverage panel).
     if (specDocId && specNumbers) {
       result = result.filter((i) => specNumbers.has(i.number));
@@ -734,8 +861,12 @@ export default function IssuesPage() {
       });
     }
 
+    // Due date: soonest first; Estimate: largest first. Issues without one go last, in the order above.
+    if (sortBy === 'due') result.sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+    if (sortBy === 'estimate') result.sort((a, b) => (b.estimate ?? -1) - (a.estimate ?? -1));
+
     return result;
-  }, [baseList, readyMode, devDoneMode, stateFilter, involvement, me, subscribedNums, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, involvement, me, subscribedNums, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy, typeFilter, statusFilter, dueFilter, repoStatuses.statuses]);
 
   // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
   // priority order and Dev Done is a flat review queue, so both render flat.
@@ -805,7 +936,7 @@ export default function IssuesPage() {
 
   // Rows and cards open their issue on click; the title inside is the real link (keyboard, new tab).
   // Clicks on the controls inside them — release menu, labels, expand — handle themselves.
-  const issueHref = (n: number) => `/${owner}/${repo}/issues/${n}`;
+  const issueHrefFor = (n: number, title?: string) => issueHrefOf(owner, repo, n, title);
   const openIssue = (e: React.MouseEvent, href: string) => {
     if (e.defaultPrevented || (e.target as HTMLElement).closest('a, button, [role="menuitem"]')) return;
     if (e.metaKey || e.ctrlKey) { window.open(href, '_blank', 'noopener'); return; }
@@ -924,17 +1055,96 @@ export default function IssuesPage() {
     </DropdownMenu>
   );
 
+  // ── Select several issues and change them together (table view). Tick a row's box (or press X over it);
+  // Shift-click ticks the range from the last ticked row. The BulkBar floats at the bottom while any are ticked.
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const lastTicked = useRef<number | null>(null);
+  const hoveredRow = useRef<number | null>(null);
+  const rowOrder = useRef<number[]>([]);   // rows in the order shown, for Shift-click ranges
+  const selecting = selected.size > 0;
+  const toggleSelect = (n: number, range = false) => {
+    setSelected((cur) => {
+      const next = new Set(cur);
+      const order = rowOrder.current;
+      if (range && lastTicked.current != null && order.includes(lastTicked.current) && order.includes(n)) {
+        const [a, b] = [order.indexOf(lastTicked.current), order.indexOf(n)].sort((x, y) => x - y);
+        for (const k of order.slice(a, b + 1)) next.add(k);
+      } else if (next.has(n)) next.delete(n);
+      else next.add(n);
+      return next;
+    });
+    lastTicked.current = n;
+  };
+  const setGroupSelected = (numbers: number[], on: boolean) =>
+    setSelected((cur) => { const next = new Set(cur); for (const k of numbers) (on ? next.add(k) : next.delete(k)); return next; });
+  const clearSelection = () => { setSelected(new Set()); lastTicked.current = null; };
+  // Only the table selects; switching layout clears it. Ticked issues that leave the list (filters, deletes) drop out.
+  useEffect(() => { if (view !== 'table') clearSelection(); }, [view]);
+  const shownNumbers = useMemo(() => new Set(filteredAndSorted.map((i) => i.number)), [filteredAndSorted]);
+  const selectedIssues = useMemo(
+    () => filteredAndSorted.filter((i) => selected.has(i.number)),
+    [filteredAndSorted, selected],
+  );
+  useEffect(() => {
+    if ([...selected].some((k) => !shownNumbers.has(k))) setSelected((cur) => new Set([...cur].filter((k) => shownNumbers.has(k))));
+  }, [shownNumbers, selected]);
+  useEffect(() => setPaletteTarget(() => (
+    selected.size === 0 && hoveredRow.current != null ? { owner, repo, number: hoveredRow.current } : null
+  )), [owner, repo, selected]);
+  // X ticks the row under the pointer (as in Linear).
+  useEffect(() => {
+    if (view !== 'table') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.key.toLowerCase() !== 'x') return;
+      const t = e.target as HTMLElement | null;
+      if (t && t.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]')) return;
+      if (hoveredRow.current != null) { e.preventDefault(); toggleSelect(hoveredRow.current, e.shiftKey); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [view]);
+  // The issue and its shown sub-issues, for a group's "select all".
+  const withShownKids = (list: Issue[]): number[] => {
+    const out: number[] = [];
+    const walk = (i: Issue) => { out.push(i.number); if (showSubIssues) (childrenByParent.get(i.number) ?? []).forEach(walk); };
+    list.forEach(walk);
+    return out;
+  };
+
   // A table row. `depth` indents nested children; a chevron toggles an epic/parent's children (that
   // column only shows when this page has epics). Children ride under their parent via renderNode.
   const renderIssueRow = (issue: Issue, depth: number, childCount: number) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
+    const isSel = selected.has(issue.number);
+    rowOrder.current.push(issue.number);
     return (
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
-        className="relative flex cursor-pointer items-center gap-3.5 overflow-hidden rounded-lg py-2.5 pr-6 transition-colors hover:bg-muted/70 [&:first-child_.row-line]:hidden"
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
+        aria-selected={selecting ? isSel : undefined}
+        className={cn(
+          'group/row relative flex cursor-pointer items-center gap-3.5 overflow-hidden rounded-lg py-2.5 pr-6 transition-colors [&:first-child_.row-line]:hidden',
+          isSel ? 'bg-primary/[0.07] hover:bg-primary/10' : 'hover:bg-muted/70',
+        )}
         style={{ paddingLeft: 44 + depth * 28 }}
       >
+        {/* Tick box: shows on hover, and on every row once any is ticked. Shift-click ticks a range. */}
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isSel}
+          aria-label={`Select ${issueKeyOf(issue.number)}`}
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); toggleSelect(issue.number, e.shiftKey); }}
+          className={cn(
+            'absolute left-3 top-1/2 z-[1] grid h-4 w-4 -translate-y-1/2 place-items-center rounded-[4.5px] border-[1.5px] outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
+            isSel ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/45 bg-card',
+            isSel || selecting ? 'opacity-100' : 'opacity-0 group-hover/row:opacity-100',
+          )}
+        >
+          {isSel && <Check aria-hidden className="h-3 w-3" strokeWidth={3} />}
+        </button>
         {/* A sub-issue hangs off its parent with a small elbow (└), one step in per level. */}
         {depth > 0 && (
           <span aria-hidden className="pointer-events-none absolute top-0 h-1/2 w-3 rounded-bl-md border-b border-l border-border"
@@ -1002,6 +1212,8 @@ export default function IssuesPage() {
           )}
         </span>
 
+        {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+        {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
         {readyMode && <span className="flex w-[68px] shrink-0 justify-end">{claimButton(issue)}</span>}
         {/* Issue type (Bug, Epic, …; plain tasks show nothing), just before the assignee. */}
         {show('type') && <span className="hidden shrink-0 md:flex"><IssueTypeBadge type={issue.type} hideTask /></span>}
@@ -1029,13 +1241,17 @@ export default function IssuesPage() {
     );
   };
 
-  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || specDocId || searchQuery.trim();
+  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || typeFilter || statusFilter || dueFilter || specDocId || searchQuery.trim();
   const clearFilters = () => {
     setSearchQuery('');
     setLabelFilter(null);
     setAssigneeFilter(null);
     setMilestoneFilter(null);
     setReleaseFilter(null);
+    setTypeFilter(null);
+    setStatusFilter(null);
+    setDueFilter(null);
+    setActiveViewId(null);
     setSpecDocId(null);
     setSpecTitle(null);
     setSpecNumbers(null);
@@ -1076,7 +1292,7 @@ export default function IssuesPage() {
   ];
   const activeState = stateOptions.find((o) => o.key === activeTab)!;
   // How many filters are in use (a non-default status counts as one), for the Filters button.
-  const activeFilterCount = [labelFilter, assigneeFilter, milestoneFilter, releaseFilter].filter(Boolean).length + (activeTab !== 'open' ? 1 : 0);
+  const activeFilterCount = [labelFilter, assigneeFilter, milestoneFilter, releaseFilter, typeFilter, statusFilter, dueFilter].filter(Boolean).length + (activeTab !== 'open' ? 1 : 0);
 
   // All issues · Assigned · Created · Subscribed — the tabs under the search (Linear's "My issues").
   const viewTabs: { key: Involvement; label: string; icon: typeof AlertCircle }[] = [
@@ -1088,12 +1304,14 @@ export default function IssuesPage() {
 
   // Cards view: one card per issue.
   const renderCard = (issue: Issue) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
     const hasTags = issue.labels.length > 0 || issue.isLocked || issue.createdVia === 'agent' || (issue.type && issue.type !== 'task');
     return (
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
         className="flex cursor-pointer flex-col gap-2.5 rounded-[13px] border border-border bg-card p-4 transition-shadow hover:shadow-md"
       >
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -1123,6 +1341,8 @@ export default function IssuesPage() {
         <div className="mt-auto flex min-w-0 items-center gap-2.5 border-t border-border/70 pt-2.5">
           <span className="min-w-0">{renderRelease(issue)}</span>
           <span className="shrink-0"><PriorityLabel priority={issue.priority} /></span>
+          {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+          {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             {claimButton(issue)}
             <AssigneeStack people={issue.assignees} me={me} />
@@ -1134,12 +1354,14 @@ export default function IssuesPage() {
 
   // Board view: a compact card in its status column.
   const renderBoardCard = (issue: Issue) => {
-    const href = issueHref(issue.number);
+    const href = issueHrefFor(issue.number, issue.title);
     const extra = issue.labels.length - 2;
     return (
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
         className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(16,18,29,0.05)] transition-shadow hover:shadow-md"
       >
         <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
@@ -1169,6 +1391,12 @@ export default function IssuesPage() {
                 +{extra}
               </span>
             )}
+          </div>
+        )}
+        {((show('estimate') && issue.estimate != null) || (show('due') && issue.dueDate)) && (
+          <div className="flex items-center gap-1.5">
+            {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+            {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
           </div>
         )}
         <div className="flex min-w-0 items-center gap-2">
@@ -1266,6 +1494,19 @@ export default function IssuesPage() {
             <X aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-70" />
           </button>
         )}
+
+        <ViewsMenu
+          owner={owner} repo={repo} views={views ?? []} active={activeView} modified={viewModified} current={currentFilters}
+          onApply={applyView}
+          onChanged={(v) => {
+            setViews((cur) => {
+              const rest = (cur ?? []).filter((x) => x.id !== (v?.id ?? activeViewId));
+              return v ? [...rest, v].sort((a, b) => a.name.localeCompare(b.name)) : rest;
+            });
+            setActiveViewId(v?.id ?? null);
+            void loadFavorites(true);
+          }}
+        />
 
         {/* Filters: status (Open / Closed / All · Ready to work / Dev Done), then label, assignee,
             milestone and release as sub-menus. */}
@@ -1386,6 +1627,31 @@ export default function IssuesPage() {
                   ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
+              {([
+                { name: 'Type', Icon: Shapes, value: typeFilter, set: setTypeFilter, all: 'All types',
+                  options: ['task', 'bug', 'feature', 'epic', 'chore', 'ticket'].map((t) => ({ key: t, label: t[0].toUpperCase() + t.slice(1) })) },
+                { name: 'Board status', Icon: Columns, value: statusFilter, set: setStatusFilter, all: 'All board statuses',
+                  options: repoStatuses.statuses.map((s) => ({ key: s.key, label: s.label })) },
+                { name: 'Due date', Icon: CalendarClock, value: dueFilter, set: setDueFilter as (v: string | null) => void, all: 'Any due date',
+                  options: (Object.keys(DUE_FILTER_LABEL) as DueFilter[]).map((k) => ({ key: k, label: DUE_FILTER_LABEL[k] })) },
+              ]).map(({ name, Icon, value, set, all, options }) => (
+                <DropdownMenuSub key={name}>
+                  <DropdownMenuSubTrigger className="cursor-pointer gap-2">
+                    <Icon aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="flex-1">{name}</span>
+                    {value && <span className="max-w-[90px] truncate text-[11.5px] font-medium text-primary">{options.find((o) => o.key === value)?.label ?? value}</span>}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                    <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(set, null)}>{all}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {options.map((o) => (
+                      <DropdownMenuItem key={o.key} className={cn('cursor-pointer', value === o.key && 'font-semibold')} onClick={() => handleFilterChange(set, o.key)}>
+                        {o.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ))}
               {activeFilterCount > 0 && (
                 <>
                   <DropdownMenuSeparator />
@@ -1474,7 +1740,35 @@ export default function IssuesPage() {
       </div>
       </div>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
+        {view === 'table' && selectedIssues.length > 0 && (
+          <BulkBar
+            owner={owner}
+            repo={repo}
+            me={me}
+            issues={selectedIssues.map((i) => ({
+              number: i.number,
+              statusKey: columnOf(i, repoStatuses.statuses.map((st) => st.key)),
+              priority: i.priority,
+              assignees: i.assignees,
+              labels: i.labels,
+              milestoneId: i.milestoneId,
+            }))}
+            statuses={repoStatuses.statuses}
+            statusIcon={statusIcon}
+            labels={(realLabels ?? []).map((l: any) => ({ id: l.id, name: l.name, color: l.color }))}
+            milestones={(realMilestones ?? []).map((m: any) => ({ id: m.id, title: m.title }))}
+            issueKeyOf={issueKeyOf}
+            onClear={clearSelection}
+            onChanged={() => { setReloadKey((x) => x + 1); void repoStatuses.reload(); }}
+            onDeleted={(nums) => {
+              const gone = new Set(nums);
+              setApiIssues((cur) => (cur ? cur.filter((i) => !gone.has(i.number)) : cur));
+              setReadyIssues((cur) => (cur ? cur.filter((i) => !gone.has(i.number)) : cur));
+              setSelected((cur) => new Set([...cur].filter((x) => !gone.has(x))));
+            }}
+          />
+        )}
         {/* The table runs edge to edge (no padding); cards and the board keep their margins. */}
         <div className={cn('relative min-w-0 flex-1', view === 'table' ? 'p-0' : 'px-4 pb-4 pt-3', view === 'board' && !isLoading ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
           {/* Notes: the Ready queue's rule, a capped list, a failed claim. */}
@@ -1542,6 +1836,7 @@ export default function IssuesPage() {
                 {/* Grouped by status, like Linear: a band per status (fold it with the arrow; + adds an issue
                     with that status), then its issues. Sub-issues stay under their parent. */}
                 {(() => {
+                  rowOrder.current = [];
                   const keys = repoStatuses.statuses.map((st) => st.key);
                   const groups = new Map<string, Issue[]>();
                   for (const r of paginatedRoots) {
@@ -1553,9 +1848,12 @@ export default function IssuesPage() {
                     const list = groups.get(k)!;
                     const folded = foldedGroups.has(k);
                     const label = repoStatuses.statuses.find((st) => st.key === k)?.label ?? k.replace(/_/g, ' ');
+                    const groupNums = withShownKids(list);
+                    const groupAll = groupNums.length > 0 && groupNums.every((x) => selected.has(x));
+                    const groupSome = !groupAll && groupNums.some((x) => selected.has(x));
                     return (
                       <section key={k} aria-label={`${label}: ${list.length}`}>
-                        <div className="sticky top-0 z-[1] mx-2 mt-1.5 flex h-10 items-center gap-2.5 rounded-lg bg-muted/70 px-3 backdrop-blur-sm">
+                        <div className="group/band sticky top-0 z-[2] mx-2 mt-1.5 flex h-10 items-center gap-2.5 rounded-lg bg-muted/70 px-3 backdrop-blur-sm">
                           <button type="button" aria-expanded={!folded}
                             aria-label={folded ? `Show ${label}` : `Hide ${label}`}
                             onClick={() => setFoldedGroups((cur) => { const n = new Set(cur); n.has(k) ? n.delete(k) : n.add(k); return n; })}
@@ -1564,6 +1862,18 @@ export default function IssuesPage() {
                             {statusIcon(k)}
                             <span className="truncate text-[13.5px] font-semibold text-foreground">{label}</span>
                             <span className="text-[13px] tabular-nums text-muted-foreground">{list.length}</span>
+                          </button>
+                          {/* Select every issue in this status (shows on hover, or while selecting). */}
+                          <button type="button" role="checkbox" aria-checked={groupAll ? true : groupSome ? 'mixed' : false}
+                            aria-label={`Select all ${label}`} title={groupAll ? `Unselect all ${label}` : `Select all ${label}`}
+                            onClick={() => setGroupSelected(groupNums, !groupAll)}
+                            className={cn(
+                              'grid h-4 w-4 shrink-0 place-items-center rounded-[4.5px] border-[1.5px] outline-none transition-opacity focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring',
+                              groupAll || groupSome ? 'border-primary bg-primary text-primary-foreground' : 'border-muted-foreground/45 bg-card',
+                              selecting ? 'opacity-100' : 'opacity-0 group-hover/band:opacity-100',
+                            )}>
+                            {groupAll && <Check aria-hidden className="h-3 w-3" strokeWidth={3} />}
+                            {groupSome && <span aria-hidden className="h-[2px] w-2 rounded bg-current" />}
                           </button>
                           {k !== 'closed' && (
                             <button type="button" aria-label={`New issue in ${label}`} title={`New issue in ${label}`}

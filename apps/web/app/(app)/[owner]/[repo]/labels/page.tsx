@@ -30,7 +30,7 @@ import {
   RefreshCw,
   Palette,
 } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 
 const PRESET_COLORS = [
   { name: 'Red', value: '#EF4444' },
@@ -202,34 +202,34 @@ export default function LabelsPage() {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="t-h1 flex items-center space-x-2">
-            <Tag className="h-6 w-6" />
+          <h1 className="flex items-center gap-2 text-[18px] font-bold leading-none tracking-tight">
+            <Tag className="h-[18px] w-[18px]" />
             <span>Labels</span>
           </h1>
-          <p className="text-muted-foreground text-sm mt-1">
+          <p className="text-muted-foreground text-[12.5px] mt-1.5">
             {labels.length} labels
           </p>
         </div>
-        <Button onClick={() => { resetForm(); setShowCreateDialog(true); }}>
-          <Plus className="h-4 w-4 mr-2" />
+        <Button size="sm" onClick={() => { resetForm(); setShowCreateDialog(true); }}>
+          <Plus className="h-4 w-4 mr-1.5" />
           New label
         </Button>
       </div>
 
       {/* Search */}
       <div className="relative max-w-md">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
         <Input
           placeholder="Search labels..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="pl-9"
+          className="h-8 pl-8 text-[13px]"
         />
       </div>
 
       {/* Labels list */}
       <div className="rounded-xl border border-border overflow-hidden">
-        <div className="px-4 py-3 bg-muted border-b border-border text-sm font-medium text-muted-foreground">
+        <div className="px-4 py-2 bg-muted border-b border-border text-[12.5px] font-medium text-muted-foreground">
           {sortedLabels.length} label{sortedLabels.length !== 1 ? 's' : ''}
         </div>
 
@@ -237,13 +237,13 @@ export default function LabelsPage() {
           {sortedLabels.map((label) => (
             <div
               key={label.id}
-              className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-muted/60"
+              className="flex items-center justify-between px-4 py-2 transition-colors hover:bg-muted/60"
             >
-              <div className="flex items-center gap-4 flex-1 min-w-0">
+              <div className="flex items-center gap-3 flex-1 min-w-0">
                 {/* Color dot + name badge */}
                 <Badge
                   variant="outline"
-                  className="text-sm px-3 py-1 font-medium"
+                  className="text-[12px] px-2 py-0 font-medium leading-5"
                   style={{
                     backgroundColor: `${label.color}18`,
                     borderColor: label.color,
@@ -254,7 +254,7 @@ export default function LabelsPage() {
                 </Badge>
 
                 {/* Description */}
-                <span className="text-sm text-muted-foreground truncate">
+                <span className="text-[13px] text-muted-foreground truncate">
                   {label.description}
                 </span>
               </div>
@@ -263,7 +263,7 @@ export default function LabelsPage() {
                 {/* Issue count */}
                 <Link
                   href={`/${owner}/${repo}/issues?label=${label.name}`}
-                  className="text-sm text-muted-foreground hover:text-primary"
+                  className="text-[12.5px] tabular-nums text-muted-foreground hover:text-primary"
                 >
                   {label.issueCount} issue{label.issueCount !== 1 ? 's' : ''}
                 </Link>
@@ -271,7 +271,7 @@ export default function LabelsPage() {
                 {/* Actions */}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
+                    <Button variant="ghost" size="sm" className="h-7 w-7 p-0">
                       <MoreHorizontal className="h-4 w-4" />
                     </Button>
                   </DropdownMenuTrigger>

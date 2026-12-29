@@ -7,7 +7,7 @@
 // frame; the text skips its entrance transform).
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { ArrowRight, Sparkles } from 'lucide-react';
 import { HeroCanvas } from './hero-canvas';
 

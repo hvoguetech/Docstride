@@ -9,6 +9,7 @@ import { Reasoning } from '@/components/ai/reasoning';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, Sparkles, HelpCircle, Lock, Check, AlertTriangle } from 'lucide-react';
+import { issueHref } from '@/lib/issue-key';
 
 // Spec Planner (SDLC refiner) — decompose a spec into an epic + INVEST user stories with BDD
 // acceptance criteria. propose→review→create, human-gated. The proposal is produced by a STREAMED
@@ -268,7 +269,7 @@ export function PlanPanel({
       onExit?.();
       if (onCreated) { onCreated(res); return; }  // embedder stays in place + refreshes, no navigation
       const dest = res.epic?.number ?? res.issues[0]?.number;
-      if (dest) router.push(`/${owner}/${repo}/issues/${dest}`);
+      if (dest) router.push(issueHref(owner, repo, dest));
     } catch (e: any) { setError(e?.message || 'Failed to create issues'); }
     finally { setCreating(false); }
   };

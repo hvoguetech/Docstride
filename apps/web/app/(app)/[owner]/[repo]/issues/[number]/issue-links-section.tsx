@@ -1,13 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { Plus, X, Loader2, Link2 } from 'lucide-react';
 import { SideAction, SideSection } from './side-section';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { useIssueKey } from '@/lib/issue-key';
+import { useIssueKey, issueHref } from '@/lib/issue-key';
 
 // Linked-issues panel (atlas #256). Renders the five relationship buckets from GET /links and
 // lets a human add/remove links, reusing the existing /links + /parent endpoints. Directions:
@@ -215,7 +215,7 @@ export function IssueLinksSection({
                 {b.items.map((it) => (
                   <div key={it.number} className="flex items-center gap-2 group">
                     <Link
-                      href={`/${owner}/${repo}/issues/${it.number}`}
+                      href={issueHref(owner, repo, it.number, it.title)}
                       className="flex min-w-0 flex-1 items-center gap-1.5 text-sm hover:text-primary"
                     >
                       <span className="shrink-0 text-muted-foreground">{issueKeyOf(it.number)}</span>

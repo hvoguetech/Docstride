@@ -449,7 +449,8 @@ def resolve_context(db: Session, mention: Mention) -> dict:
     thread_title: Optional[str] = None
 
     def issue_link(issue):
-        return f"/{owner_name}/{repo_name}/issues/{issue.number}" if owner_name and repo_name else None
+        from . import repo_identifier
+        return repo_identifier.issue_path(issue, owner_name, repo_name)
 
     def doc_link(doc_id):
         return f"/{owner_name}/{repo_name}/docs/{doc_id}" if owner_name and repo_name else None

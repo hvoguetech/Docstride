@@ -23,6 +23,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { useEditor, EditorContent, BubbleMenu, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
+import Collaboration from '@tiptap/extension-collaboration';
+import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
+import { initialsOf, type LiveDoc, type LiveUser } from './live-doc';
 import { Markdown } from 'tiptap-markdown';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
 import { Placeholder, Link, DocImage, Callout, RawAngleBrackets, HeadingOutlineIds, CommentHighlights, setCommentHighlights, InlineSlot, setInlineSlot, inlineSlotElement, afterLine, CALLOUT_TYPES, type CalloutType, type CommentAnchor } from './extensions';
@@ -191,7 +194,31 @@ export interface RichDocumentEditorProps {
   slug?: string;
   /** Where the comment box uploads files (`/workspaces/<slug>/documents/<id>/attachments`); without it the box takes none. */
   commentUploadPath?: string;
+  /** Live co-editing (see live-doc.tsx). When set, the shared document owns the content — `value` is only used
+   *  to fill a brand-new shared document — and other people's cursors, selections and margin markers show.
+   *  The editor must be re-mounted (new `key`) when this switches on or off. */
+  live?: LiveDoc;
+  /** Live: replace the shared text for everyone (Discard → back to the published version). Applied once;
+   *  `onLiveResetDone` is called right after so the parent can clear it. */
+  liveReset?: string | null;
+  onLiveResetDone?: () => void;
 }
+
+// A collaborator's cursor: a thin coloured bar with their name ("bob is typing…" while they type).
+function renderCaret(user: LiveUser & { [k: string]: unknown }): HTMLElement {
+  const caret = document.createElement('span');
+  caret.className = 'collaboration-cursor__caret';
+  caret.style.borderColor = user.color;
+  caret.dataset.userId = String(user.id ?? '');
+  const label = document.createElement('span');
+  label.className = 'collaboration-cursor__label';
+  label.style.backgroundColor = user.color;
+  label.textContent = user.typing ? `${user.name} is typing…` : user.name;
+  caret.appendChild(label);
+  return caret;
+}
+
+type MarginMarker = { top: number; people: { id: string; name: string; color: string }[] };
 
 type SlashState = {
   from: number; to: number; query: string; index: number; left: number; top: number;
@@ -209,7 +236,14 @@ type HandleState = { top: number; lineH: number; block: BlockRange; dom: HTMLEle
 export function RichDocumentEditor({
   value, onChange, editable = true, className, autofocus,
   onAddToChat, onAddComment, canComment = false, comments, onCommentClick, inlineThread, slug, commentUploadPath,
+  live, liveReset, onLiveResetDone,
 }: RichDocumentEditorProps) {
+  // Live co-editing: shared content + everyone's cursors. `live` is fixed for this editor's lifetime (the
+  // parent re-mounts the editor when live editing switches on or off), so reading it at creation is safe.
+  const liveRef = useRef(live);
+  liveRef.current = live;
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingRef = useRef(false);
   const lastEmitted = useRef<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<Editor | null>(null);
@@ -331,7 +365,13 @@ export function RichDocumentEditor({
         codeBlock: { HTMLAttributes: { class: 'doc-code' } },
         // A visible drop line while dragging a block by its grip.
         dropcursor: { color: 'hsl(var(--primary))', width: 2 },
+        // Live: the shared document has its own undo, which only undoes YOUR changes.
+        ...(live ? { history: false as const } : {}),
       }),
+      ...(live ? [
+        Collaboration.configure({ document: live.ydoc }),
+        CollaborationCursor.configure({ provider: live.provider, user: live.user, render: renderCaret }),
+      ] : []),
       Markdown.configure({ html: false, linkify: true, breaks: false, transformPastedText: true, transformCopiedText: true }),
       Placeholder,
       RawAngleBrackets,
@@ -346,7 +386,8 @@ export function RichDocumentEditor({
       ...TABLE_EXTENSIONS,
       ...TASK_EXTENSIONS,
     ],
-    content: value || '',
+    // Live: the shared document is the content (filled from `value` once, below, if it's brand new).
+    content: live ? undefined : (value || ''),
     editable,
     autofocus: autofocus ? 'end' : false,
     immediatelyRender: false,
@@ -379,11 +420,23 @@ export function RichDocumentEditor({
         return false;
       },
     },
-    onUpdate: ({ editor }) => {
+    onUpdate: ({ editor, transaction }) => {
       const md = editor.storage.markdown.getMarkdown();
       lastEmitted.current = md;
       onChange?.(md);
       recomputeSlash(editor);
+      // Live: tell the others "<name> is typing…" for a moment after OUR edits (not ones that arrived).
+      const lv = liveRef.current;
+      // Anything the shared-document layer dispatched (loading, others' edits) carries its meta; typing doesn't.
+      const fromSync = transaction.getMeta('y-sync$') != null;
+      if (lv && !fromSync && transaction.docChanged) {
+        if (!typingRef.current) { typingRef.current = true; editor.commands.updateUser({ ...lv.user, typing: true }); }
+        if (typingTimer.current) clearTimeout(typingTimer.current);
+        typingTimer.current = setTimeout(() => {
+          typingRef.current = false;
+          if (!editor.isDestroyed) editor.commands.updateUser({ ...lv.user, typing: false });
+        }, 1500);
+      }
     },
     onSelectionUpdate: ({ editor }) => recomputeSlash(editor),
   });
@@ -400,7 +453,7 @@ export function RichDocumentEditor({
   // A microtask runs once the commit has unwound, so the node views mount cleanly. `cancelled`
   // drops a pending apply that a newer value — or an unmount — has already superseded.
   useEffect(() => {
-    if (!editor || value === lastEmitted.current) return;
+    if (!editor || live || value === lastEmitted.current) return;   // live: the shared document drives content
     lastEmitted.current = value;
     let cancelled = false;
     queueMicrotask(() => {
@@ -409,6 +462,87 @@ export function RichDocumentEditor({
     });
     return () => { cancelled = true; };
   }, [value, editor]);
+
+  // Live: a brand-new shared document starts empty — the first person in fills it with the saved text,
+  // exactly once (a flag in the shared document stops a second person filling it again).
+  // Waits a moment first, so people who opened it at the same instant have appeared — then only one of
+  // them (the leader) fills it.
+  useEffect(() => {
+    if (!editor || !live) return;
+    const t = setTimeout(() => {
+      if (editor.isDestroyed) return;
+      const meta = live.ydoc.getMap<boolean>('docstride');
+      const frag = live.ydoc.getXmlFragment('default');
+      if (frag.length > 0 || meta.get('seeded')) {
+        if (frag.length > 0 && !meta.get('seeded')) meta.set('seeded', true);
+        return;
+      }
+      if (!live.isLeader() || !(value || '').trim()) return;
+      meta.set('seeded', true);
+      editor.commands.setContent(value || '', true);
+    }, 500);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, live]);
+  useEffect(() => () => { if (typingTimer.current) clearTimeout(typingTimer.current); }, []);
+  useEffect(() => {
+    if (!editor || !live || liveReset == null) return;
+    queueMicrotask(() => {
+      if (!editor.isDestroyed) editor.commands.setContent(liveReset, true);
+      onLiveResetDone?.();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, live, liveReset]);
+
+  // Live: margin markers — a small avatar in the left margin beside the paragraph each other person is in
+  // (like Word), so you can see where people are working even when their cursor is off-screen.
+  const [markers, setMarkers] = useState<MarginMarker[]>([]);
+  useEffect(() => {
+    if (!editor || !live) { setMarkers([]); return; }
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const wrap = wrapRef.current;
+        if (!wrap) return;
+        const wr = wrap.getBoundingClientRect();
+        const byBlock = new Map<Element, MarginMarker>();
+        // Who's typing right now (the editor re-uses a cursor's drawn label, so keep its text current here).
+        const typingIds = new Set<string>();
+        live.provider.awareness?.getStates().forEach((st) => {
+          const u = (st as { user?: LiveUser }).user;
+          if (u?.typing && u.id) typingIds.add(u.id);
+        });
+        wrap.querySelectorAll<HTMLElement>('.collaboration-cursor__caret').forEach((caret) => {
+          const labelEl = caret.querySelector('.collaboration-cursor__label');
+          const name = (labelEl?.textContent ?? '').replace(/ is typing…$/, '');
+          const want = typingIds.has(caret.dataset.userId || '') ? `${name} is typing…` : name;
+          if (labelEl && labelEl.textContent !== want) labelEl.textContent = want;
+          const block = caret.closest('.ProseMirror > *');
+          if (!block) return;
+          const m = byBlock.get(block) ?? { top: block.getBoundingClientRect().top - wr.top, people: [] };
+          if (!m.people.some((p) => p.id === caret.dataset.userId)) {
+            m.people.push({ id: caret.dataset.userId || name, name, color: caret.style.borderColor });
+          }
+          byBlock.set(block, m);
+        });
+        const next = [...byBlock.values()];
+        setMarkers((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+      });
+    };
+    measure();
+    editor.on('transaction', measure);
+    live.provider.awareness?.on('change', measure);
+    window.addEventListener('resize', measure);
+    const t = setInterval(measure, 1500);   // catches layout shifts (images loading, comment boxes opening)
+    return () => {
+      cancelAnimationFrame(raf);
+      editor.off('transaction', measure);
+      live.provider.awareness?.off('change', measure);
+      window.removeEventListener('resize', measure);
+      clearInterval(t);
+    };
+  }, [editor, live]);
 
   // Paint the anchored comments as highlights, and keep them in sync as they load / change. A ref
   // signature skips redundant redraws when the parent re-renders with an equivalent list.
@@ -654,6 +788,16 @@ export function RichDocumentEditor({
           onOpenComment={openCommentForSelection}
         />
       </BubbleMenu>
+
+      {/* Live: where the others are — one avatar per person, beside their paragraph, under the hover buttons. */}
+      {markers.map((m) => (
+        <div key={`${m.top}:${m.people.map((p) => p.id).join(',')}`} className="doc-live-marker" style={{ top: m.top }}
+          title={m.people.map((p) => p.name).join(', ')} aria-hidden>
+          {m.people.slice(0, 3).map((p, i) => (
+            <span key={p.id} className="doc-live-marker-avatar" style={{ background: p.color, marginLeft: i ? -6 : 0 }}>{initialsOf(p.name)}</span>
+          ))}
+        </div>
+      ))}
 
       {/* Comment button for the line under the pointer — left of the block handle */}
       {editable && onAddComment && canComment && lineHover && !commentBox && (

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { useDialogs } from '@/components/ui/prompt-dialog';
-import { useRepoIdentifier, issueKey, branchNameFor } from '@/lib/issue-key';
+import { useRepoIdentifier, issueKey, branchNameFor, issueHref, issuePath } from '@/lib/issue-key';
 import { apiFetch, API_URL, getToken } from '@/lib/use-api';
 // The same renderer as documents: tables, checklists, callouts, collapsible sections, diagrams, images.
 import { renderMarkdown } from '@/lib/render-markdown';
@@ -87,7 +87,9 @@ import {
   FileText,
   Plus,
 } from 'lucide-react';
-import Link from 'next/link';
+import { DUE_TONE_CLASS, ESTIMATES, dueTone, formatDue, pointsLabel } from '@/lib/issue-fields';
+import { ISSUES_CHANGED, setPaletteTarget } from '@/lib/palette-bridge';
+import Link from '@/components/app-link';
 import {
   CheckCircle2 as ActCheck, CircleDot as ActOpen, PlusCircle as ActCreated, Pencil as ActEdit, Shapes as ActType,
   Route as ActRoute, FileText as ActDoc, Tag as ActTag, UserPlus as ActAssign, ArrowRightLeft as ActHandOff,
@@ -324,6 +326,10 @@ export default function IssuePage() {
   const [availableReleases, setAvailableReleases] = useState<{ id: string; name: string }[]>([]);
   const [availableGroups, setAvailableGroups] = useState<{ id: string; name: string; path: string }[]>([]);
 
+  const [dueDate, setDueDate] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<number | null>(null);
+  const [dueDraft, setDueDraft] = useState<string | null>(null);   // what is being typed
+
   // Release & group membership (wired to PATCH release_id / group_ids)
   const [releaseId, setReleaseId] = useState<string | null>(null);
   const [groupIds, setGroupIds] = useState<string[]>([]);
@@ -361,12 +367,22 @@ export default function IssuePage() {
         setMilestoneId(data.milestone_id || null);
         setMilestoneTitle(data.milestone ? data.milestone.title : null);
         setReleaseId(data.release_id || null);
+        setDueDate(data.due_date ?? null);
+        setEstimate(data.estimate ?? null);
         setIssueId(data.id || null);
         issueVersion.current = typeof data.version === 'number' ? data.version : null;
         setNotFound(false);
       })
       .catch(() => setNotFound(true)); // issue list is real; a failed fetch means it doesn't exist
   }, [owner, repo, issueNumber, issueTick]);
+
+  // The ⌘K palette acts on this issue, and this page refetches what it changed.
+  useEffect(() => setPaletteTarget(() => ({ owner, repo, number: Number(issueNumber) })), [owner, repo, issueNumber]);
+  useEffect(() => {
+    const reload = () => setIssueTick((t) => t + 1);
+    window.addEventListener(ISSUES_CHANGED, reload);
+    return () => window.removeEventListener(ISSUES_CHANGED, reload);
+  }, []);
 
   // Fetch the repo's milestones for the assignment dropdown
   useEffect(() => {
@@ -622,6 +638,7 @@ export default function IssuePage() {
         artifact_added: 'attached an artifact',
         doc_linked: 'linked a document', doc_unlinked: 'unlinked a document',
         doc_version_changed: 'changed the document version', type_changed: 'changed the type',
+        due_date_changed: 'changed the due date', estimate_changed: 'changed the estimate',
         track_changed: 'changed the track', round_opened: 'opened a round', handed_off: 'handed off', check_recorded: 'recorded a check', artifact_recorded: 'recorded a build', feedback_added: 'gave feedback', feedback_addressed: 'addressed feedback', feedback_updated: 'updated feedback', phases_changed: 'changed the phases', spec_change_decided: 'handled a spec change',
       };
       const activityEvents: TimelineEvent[] = ((act && act.entries) || []).map((e: any, i: number) => {
@@ -996,6 +1013,17 @@ export default function IssuePage() {
     }
   };
 
+  const handleSetDueDate = async (next: string | null) => {
+    const prev = dueDate;
+    if (next === prev) return;
+    await patchIssue({ due_date: next }, () => setDueDate(next), () => setDueDate(prev));
+  };
+  const handleSetEstimate = async (next: number | null) => {
+    const prev = estimate;
+    if (next === prev) return;
+    await patchIssue({ estimate: next }, () => setEstimate(next), () => setEstimate(prev));
+  };
+
   // Assign / clear the issue's milestone (persists via PATCH milestone_id)
   const handleSetMilestone = async (mid: string | null) => {
     const prevId = milestoneId;
@@ -1203,7 +1231,18 @@ export default function IssuePage() {
       toast.error(`Could not copy the ${what}`);
     }
   };
-  const copyLink = () => copyText(window.location.href, 'link', 'Link copied to clipboard.');
+  // The issue's address: /demo-project/issue/DP-9.
+  const copyLink = () => copyText(`${window.location.origin}${issuePath(repoIdent, owner, repo, issueNumber, title)}`, 'link', 'Link copied to clipboard.');
+  // Keep the address's title part current (/demo-project/issue/DP-9/<title>): after a rename, or when the issue
+  // was opened by an older link. Only the address bar changes — no reload, no new history entry.
+  useEffect(() => {
+    if (!repoIdent || !title) return;
+    const want = issuePath(repoIdent, owner, repo, issueNumber, title);
+    const here = window.location.pathname;
+    if (want !== here && /\/issue\/[^/]+(\/[^/]*)?$/.test(here) && !want.includes('/issues/')) {
+      window.history.replaceState(window.history.state, '', want + window.location.search + window.location.hash);
+    }
+  }, [repoIdent, owner, repo, issueNumber, title]);
   // A GitHub-style reference: works in commit messages, PRs and chat.
   // The issue ID (DP-9) — works in commit messages, branch names, search and chat.
   const issueRef = repoIdent ? issueKeyOf(issueNumber) : `${owner}/${repo}#${issueNumber}`;
@@ -1404,6 +1443,8 @@ export default function IssuePage() {
       case 'type_changed': return n ? <>changed the type{o ? <> from <Strong>{o}</Strong></> : null} to <Strong>{n}</Strong></> : <>changed the type</>;
       case 'milestoned': return ev.milestone ? <>added this to <Strong>{ev.milestone}</Strong></> : <>changed the milestone</>;
       case 'release_changed': return <>changed the release</>;
+      case 'due_date_changed': return none(n) ? <>removed the due date</> : <>set the due date to <Strong>{formatDue(n as string)}</Strong></>;
+      case 'estimate_changed': return none(n) ? <>removed the estimate</> : <>set the estimate to <Strong>{pointsLabel(Number(n))}</Strong></>;
       case 'pr_linked':
         return <>linked {ev.linkUrl
           ? <a href={ev.linkUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-foreground hover:text-primary hover:underline">{ev.linkRef}</a>
@@ -1688,7 +1729,7 @@ export default function IssuePage() {
                 <div className="mt-2 flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
                   {issue.parent && (
                     <Link
-                      href={`/${owner}/${repo}/issues/${issue.parent.number}`}
+                      href={issueHref(owner, repo, issue.parent.number, issue.parent.title)}
                       title={issue.parent.title}
                       className="rounded-sm outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                     >
@@ -2161,6 +2202,48 @@ export default function IssuePage() {
                                             </DropdownMenuItem>
                                           ))}
                                         </DropdownMenuContent>
+                  </DropdownMenu>
+                ))}
+                {propRow('Due date', (
+                  <span className={cn(propValue, 'gap-2')}>
+                    <input
+                      type="date"
+                      aria-label="Due date"
+                      // Saves as soon as a whole date is in (a half-typed year like 0202 is not one);
+                      // emptying the field clears it when you leave.
+                      value={dueDraft ?? dueDate ?? ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setDueDraft(v);
+                        if (v >= '2000') void handleSetDueDate(v);
+                      }}
+                      onBlur={() => { if (dueDraft === '') void handleSetDueDate(null); setDueDraft(null); }}
+                      className={cn('bg-transparent text-[13px] outline-none dark:[color-scheme:dark]', dueDate && DUE_TONE_CLASS[dueTone(dueDate, issueState)])}
+                    />
+                    {dueDate && dueTone(dueDate, issueState) === 'overdue' && <span className="text-[12px] text-red-600 dark:text-red-400">overdue</span>}
+                    {dueDate && (
+                      <button type="button" aria-label="Clear due date" onClick={() => { setDueDraft(null); void handleSetDueDate(null); }} className="ml-auto text-muted-foreground hover:text-foreground">
+                        <X aria-hidden className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+                {propRow('Estimate', (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className={propValue}>
+                      {srName('Estimate')}
+                      {estimate != null ? pointsLabel(estimate) : addHint('Set estimate')}
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem className="cursor-pointer text-muted-foreground" onClick={() => void handleSetEstimate(null)}>No estimate</DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      {ESTIMATES.map((n) => (
+                        <DropdownMenuItem key={n} className="cursor-pointer" onClick={() => void handleSetEstimate(n)}>
+                          <span className="flex-1">{pointsLabel(n)}</span>
+                          {estimate === n && <Check aria-hidden className="ml-2 h-4 w-4 text-primary" />}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
                   </DropdownMenu>
                 ))}
                 {propRow('Milestone', (

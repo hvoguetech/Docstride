@@ -7,7 +7,7 @@
  */
 
 import { useState, type ReactNode } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { apiFetch } from '@/lib/use-api';
 import { toast } from 'sonner';
 import { AlertTriangle, Bell, Bot, CheckCircle2, CircleDot, Clock, FastForward, FileText, Hand, HelpCircle, Loader2, MessageSquare, Pause, Play, Repeat, Undo2, Unlock, User, Users } from 'lucide-react';
@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { formatDateTime } from '@/lib/format-date';
 import { ago, type LedgerAction, type LedgerItem, type NextView, type Owner } from './types';
 import { HandTo } from './hand-to';
+import { issueHref } from '@/lib/issue-key';
 
 function OwnerTag({ owner }: { owner: Owner }) {
   if (owner.kind === 'you') {
@@ -209,7 +210,7 @@ export function NextUp({ owner, repo, next, onChanged, extra, actionsExtra, bare
                         if (a.key === 'open_issue') {
                           return (
                             <span key={k + a.number} className="inline-flex items-center gap-1.5">
-                              <Link href={`/${owner}/${repo}/issues/${a.number}`} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
+                              <Link href={issueHref(owner, repo, a.number ?? '')} className="inline-flex h-7 items-center rounded-md border px-2.5 text-xs hover:bg-muted">Open #{a.number}</Link>
                               {item.kind.startsWith('child_') && (
                                 <HandTo owner={owner} repo={repo} issueNumber={a.number!} onChanged={onChanged}
                                   targets={{ people: next.people.people, agents: next.people.routable_agents }}

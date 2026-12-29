@@ -1,6 +1,6 @@
 """Issue related Pydantic schemas."""
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, List
 from pydantic import BaseModel, Field, field_validator
 import uuid
@@ -107,6 +107,8 @@ class IssueCreate(IssueBase):
     group_ids: List[uuid.UUID] = []
     attachment_ids: List[uuid.UUID] = []  # uploaded attachments to link to the issue body
     folder_ids: List[uuid.UUID] = []      # whole folders to attach at creation (atlas #255)
+    due_date: Optional[date] = None
+    estimate: Optional[int] = Field(None, ge=0, le=100)   # size in points
     # Idempotency for agents: if an issue with this key exists in the repo, it's returned instead.
     creation_key: Optional[str] = Field(None, max_length=80)
 
@@ -129,6 +131,9 @@ class IssueUpdate(BaseModel):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     group_ids: Optional[List[uuid.UUID]] = None
+    # Send null to clear either one.
+    due_date: Optional[date] = None
+    estimate: Optional[int] = Field(None, ge=0, le=100)
     # Optimistic concurrency (atlas #347): if provided, the update is rejected 409 unless it
     # matches the issue's current version. Omit it to opt out (backward compatible).
     expected_version: Optional[int] = None
@@ -197,6 +202,8 @@ class IssueResponse(IssueBase):
     milestone_id: Optional[uuid.UUID] = None
     release_id: Optional[uuid.UUID] = None
     closed_at: Optional[datetime] = None
+    due_date: Optional[date] = None
+    estimate: Optional[int] = None
     external_ref: Optional[str] = None
     created_via: Optional[str] = None  # "agent" | "human" — how the issue was created
     created_at: datetime

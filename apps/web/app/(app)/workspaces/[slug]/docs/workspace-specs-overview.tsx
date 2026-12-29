@@ -7,7 +7,7 @@
  * per-repo Specs tab used to provide. Read-only; data from GET /workspaces/{slug}/specs-overview.
  */
 
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useApiQuery } from '@/lib/api-query';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';

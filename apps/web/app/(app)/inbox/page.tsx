@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { CheckCheck, AtSign, ExternalLink, Loader2, Send, ArrowRight, Inbox as InboxIcon, Layers, CircleDot, MessageCircle, Activity } from 'lucide-react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { ReviewRequests } from '@/components/reviews/review-requests';
 import { FleetView } from '../fleet/fleet-view';
 import { NotificationBell } from '@/components/navigation/notification-bell';

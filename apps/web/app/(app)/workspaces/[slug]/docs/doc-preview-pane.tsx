@@ -12,7 +12,7 @@
  * the canonical DocumentView (where editing, comments and the AI rail live).
  */
 
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { useApiQuery } from '@/lib/api-query';
 import { renderMarkdown } from '@/lib/render-markdown';
 import { Button } from '@/components/ui/button';

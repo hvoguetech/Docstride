@@ -41,8 +41,8 @@ import {
   Layers,
   Loader2,
 } from 'lucide-react';
-import Link from 'next/link';
-import { useIssueKey } from '@/lib/issue-key';
+import Link from '@/components/app-link';
+import { useIssueKey, issueHref } from '@/lib/issue-key';
 
 // Map API group response to the shape the UI expects
 function mapApiGroup(apiGroup: any, groupId: string): any {
@@ -476,7 +476,7 @@ export default function GroupDetailPage() {
                         <div className="flex items-center space-x-3 min-w-0">
                           <Circle className="h-4 w-4 text-green-500 flex-shrink-0" />
                           <Link
-                            href={`/${owner}/${repo}/issues/${issue.number}`}
+                            href={issueHref(owner, repo, issue.number, issue.title)}
                             className="font-medium hover:underline truncate text-sm"
                           >
                             {issue.title}
@@ -532,7 +532,7 @@ export default function GroupDetailPage() {
                         <div className="flex items-center space-x-3 min-w-0">
                           <CheckCircle2 className="h-4 w-4 text-purple-500 flex-shrink-0" />
                           <Link
-                            href={`/${owner}/${repo}/issues/${issue.number}`}
+                            href={issueHref(owner, repo, issue.number, issue.title)}
                             className="font-medium hover:underline truncate text-sm line-through decoration-muted-foreground/40"
                           >
                             {issue.title}

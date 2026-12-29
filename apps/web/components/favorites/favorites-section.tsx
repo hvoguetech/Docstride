@@ -1,13 +1,14 @@
 'use client';
 
 /**
- * The sidebar's Favourites: your starred projects and issues, in your order. Drag a row to reorder it;
+ * The sidebar's Favourites: your starred projects, issues and saved views, in your order. Drag a row to reorder it;
  * the ✕ on hover removes it. Hidden when you have none.
  */
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
+import Link from '@/components/app-link';
 import { usePathname } from 'next/navigation';
-import { X } from 'lucide-react';
+import { issuePath, projectPath, useIssueLinkUpdates } from '@/lib/issue-key';
+import { Bookmark, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { StatusGlyph } from '@/components/issues/status-glyph';
 import { loadFavorites, removeFavorite, reorderFavorites, useFavorites, type Favorite } from '@/lib/favorites';
@@ -15,6 +16,7 @@ import { loadFavorites, removeFavorite, reorderFavorites, useFavorites, type Fav
 export function FavoritesSection() {
   const favs = useFavorites();
   const pathname = usePathname();
+  useIssueLinkUpdates();
   const [drag, setDrag] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   // Refresh on navigation so a starred issue's status and title stay current.
@@ -22,8 +24,12 @@ export function FavoritesSection() {
   if (!favs || favs.length === 0) return null;
 
   const hrefOf = (f: Favorite) => {
-    const base = `/${f.repository.owner}/${f.repository.name}/issues`;
-    return f.kind === 'issue' && f.issue ? `${base}/${f.issue.number}` : base;
+    if (f.kind === 'issue' && f.issue) {
+      const id = f.issue.identifier && !f.issue.identifier.startsWith('#') ? f.issue.identifier.replace(/-\d+$/, '') : null;
+      return issuePath(id, f.repository.owner ?? '', f.repository.name ?? '', f.issue.number, f.issue.title);
+    }
+    const list = projectPath(f.repository.owner ?? '', f.repository.name ?? '', '/issues');
+    return f.kind === 'view' && f.view ? `${list}?view=${f.view.id}` : list;
   };
   const drop = (targetId: string) => {
     if (!drag || drag === targetId) return;
@@ -40,7 +46,7 @@ export function FavoritesSection() {
       {favs.map((f) => {
         const href = hrefOf(f);
         const active = pathname === href;
-        const label = f.kind === 'issue' && f.issue ? `${f.issue.identifier || '#' + f.issue.number} ${f.issue.title}` : `${f.repository.owner}/${f.repository.name}`;
+        const label = f.kind === 'view' && f.view ? `${f.view.name} (${f.repository.name})` : f.kind === 'issue' && f.issue ? `${f.issue.identifier || '#' + f.issue.number} ${f.issue.title}` : `${f.repository.owner}/${f.repository.name}`;
         return (
           <div
             key={f.id}
@@ -60,6 +66,11 @@ export function FavoritesSection() {
                   <StatusGlyph statusKey={f.issue.status} color={f.issue.status_color} predefined={f.issue.status_predefined} className="h-[13px] w-[13px]" />
                   <span className="min-w-0 flex-1 truncate">{f.issue.title}</span>
                   <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground group-hover:hidden">{f.issue.identifier || `#${f.issue.number}`}</span>
+                </>
+              ) : f.kind === 'view' && f.view ? (
+                <>
+                  <Bookmark aria-hidden className="h-[13px] w-[13px] shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{f.view.name}</span>
                 </>
               ) : (
                 <>
