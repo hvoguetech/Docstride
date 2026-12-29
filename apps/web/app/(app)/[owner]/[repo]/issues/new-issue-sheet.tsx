@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  FileText,
   Flame,
   Folder,
   Layers,
@@ -40,6 +41,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { issueHref } from '@/lib/issue-key';
+import { ESTIMATES, pointsLabel } from '@/lib/issue-fields';
+import { TemplatesDialog, type IssueTemplate } from './templates-dialog';
 
 type Priority = 'low' | 'normal' | 'high' | 'critical';
 type IssueType = 'task' | 'bug' | 'feature' | 'epic' | 'chore' | 'ticket';
@@ -115,6 +118,12 @@ export function NewIssueSheet({
   // plus the signed-in user (same approach as the full New issue page).
   const { data: issuesData } = useApi<{ issues: any[] }>(base && `${base}/issues?state=all&limit=100`);
 
+  const { data: templatesResp, refetch: reloadTemplates } = useApi<{ templates: IssueTemplate[] }>(base && `${base}/issue-templates`);
+  const templates = templatesResp?.templates ?? [];
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templateName, setTemplateName] = useState('');
+  const [dueDate, setDueDate] = useState('');
+  const [estimate, setEstimate] = useState<number | null>(null);
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [type, setType] = useState<IssueType>('task');
@@ -156,10 +165,22 @@ export function NewIssueSheet({
     set(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
 
   const clearText = () => { setTitle(''); setBody(''); setAttachments([]); setError(''); };
+  // A template fills the fields it sets; assignee, milestone and the rest stay as you had them.
+  const applyTemplate = (t: IssueTemplate) => {
+    setTemplateName(t.name);
+    setTitle(t.title);
+    setBody(t.body);
+    setType(t.type as IssueType);
+    setPriority(t.priority as Priority);
+    setEstimate(t.estimate);
+    setLabels(availableLabels.filter((l) => t.label_ids.includes(l.id)).map((l) => l.name));
+    setError('');
+  };
   const clearAll = () => {
     clearText();
     setType('task'); setPriority('normal'); setLabels([]); setAssignees([]);
     setMilestone(''); setRelease(''); setGroups([]); setFolders([]);
+    setDueDate(''); setEstimate(null); setTemplateName('');
   };
 
   const submit = async () => {
@@ -181,6 +202,8 @@ export function NewIssueSheet({
           priority,
           label_ids: availableLabels.filter((l) => labels.includes(l.name)).map((l) => l.id),
           assignee_ids: assignees,
+          due_date: dueDate || null,
+          estimate,
           milestone_id: milestone || null,
           release_id: release || null,
           group_ids: groups,
@@ -278,6 +301,34 @@ export function NewIssueSheet({
 
             {/* relative: keeps absolutely positioned screen-reader text inside this scroll area */}
             <div className="relative min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-4">
+              <div className="mb-2 flex justify-end">
+                <DropdownMenu onOpenChange={trackMenu}>
+                  <DropdownMenuTrigger className="inline-flex h-7 max-w-[240px] items-center gap-1.5 rounded-md border border-border px-2 text-[12.5px] text-muted-foreground outline-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+                    <FileText aria-hidden className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{templateName || 'Template'}</span>
+                    <ChevronDown aria-hidden className="h-3.5 w-3.5" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="max-h-[320px] w-60 overflow-y-auto">
+                    {templates.length === 0 && <DropdownMenuItem disabled>No templates yet</DropdownMenuItem>}
+                    {templates.map((t) => (
+                      <DropdownMenuItem key={t.id} className="cursor-pointer gap-2" onSelect={() => applyTemplate(t)}>
+                        <span className="truncate">{t.name}</span>
+                        <Tick on={templateName === t.name} />
+                      </DropdownMenuItem>
+                    ))}
+                    <DropdownMenuItem className="cursor-pointer border-t border-border text-muted-foreground" onSelect={() => setTemplatesOpen(true)}>
+                      Manage templates…
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              <TemplatesDialog
+                owner={owner} repo={repo} open={templatesOpen} onOpenChange={setTemplatesOpen}
+                templates={templates} onChanged={() => void reloadTemplates()}
+                draft={{ id: null, name: '', title, body, type, priority, estimate,
+                  label_ids: availableLabels.filter((l) => labels.includes(l.name)).map((l) => l.id) }}
+              />
+
               <label htmlFor="new-issue-title" className="sr-only">Title (required)</label>
               <input
                 id="new-issue-title"
@@ -409,6 +460,34 @@ export function NewIssueSheet({
                             {p.icon}
                             {p.label}
                             <Tick on={priority === p.id} />
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </PropRow>
+
+                  <PropRow label="Due date">
+                    <span className={propValue}>
+                      <input type="date" aria-label="Due date" value={dueDate} onChange={(e) => setDueDate(e.target.value)}
+                        className="bg-transparent text-[13px] outline-none dark:[color-scheme:dark]" />
+                    </span>
+                  </PropRow>
+
+                  <PropRow label="Estimate">
+                    <DropdownMenu onOpenChange={trackMenu}>
+                      <DropdownMenuTrigger className={propValue}>
+                        <SrName>Estimate</SrName>
+                        {estimate != null ? pointsLabel(estimate) : <AddHint>Set estimate</AddHint>}
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="w-44">
+                        <DropdownMenuItem className="cursor-pointer gap-2 text-muted-foreground" onSelect={() => setEstimate(null)}>
+                          No estimate
+                          <Tick on={estimate == null} />
+                        </DropdownMenuItem>
+                        {ESTIMATES.map((n) => (
+                          <DropdownMenuItem key={n} className="cursor-pointer gap-2" onSelect={() => setEstimate(n)}>
+                            {pointsLabel(n)}
+                            <Tick on={estimate === n} />
                           </DropdownMenuItem>
                         ))}
                       </DropdownMenuContent>

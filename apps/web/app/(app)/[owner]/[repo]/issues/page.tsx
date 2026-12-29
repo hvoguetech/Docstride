@@ -76,7 +76,16 @@ import {
   PenLine,
   Bell,
   Layers,
+  CalendarClock,
+  Columns,
+  Shapes,
+  Triangle,
 } from 'lucide-react';
+import { ViewsMenu } from './views-menu';
+import { readFilters, sameFilters, type SavedView, type ViewFilters } from '@/lib/saved-views';
+import { DUE_FILTER_LABEL, DUE_TONE_CLASS, dueTone, formatDue, matchesDue, pointsLabel, type DueFilter } from '@/lib/issue-fields';
+import { ISSUES_CHANGED, NEW_ISSUE, setPaletteTarget } from '@/lib/palette-bridge';
+import { loadFavorites } from '@/lib/favorites';
 import Link from '@/components/app-link';
 import {
   DndContext, DragOverlay, KeyboardSensor, PointerSensor, useDraggable, useDroppable, useSensor, useSensors,
@@ -116,6 +125,8 @@ interface Issue {
   parentNumber: number | null;
   // The release this issue is committed to, or null = backlog (uncommitted).
   releaseId: string | null;
+  dueDate: string | null;
+  estimate: number | null;
 }
 
 // Maps a raw API issue (snake_case) to the client Issue shape. Shared by the
@@ -149,6 +160,8 @@ function mapIssue(iss: any): Issue {
     lockedAt: iss.locked_at ?? null,
     parentNumber: iss.parent?.number ?? null,
     releaseId: iss.release_id ?? null,
+    dueDate: iss.due_date ?? null,
+    estimate: iss.estimate ?? null,
   };
 }
 
@@ -274,7 +287,7 @@ const PROPS_KEY = 'settings.issuesHiddenProps';
 const SUBS_KEY = 'settings.issuesShowSubIssues';
 const DISPLAY_PROPS = [
   ['id', 'ID'], ['priority', 'Priority'], ['status', 'Status'], ['subissues', 'Sub-issues'], ['labels', 'Labels'],
-  ['milestone', 'Milestone'], ['type', 'Type'], ['assignee', 'Assignee'], ['created', 'Created'],
+  ['milestone', 'Milestone'], ['due', 'Due date'], ['estimate', 'Estimate'], ['type', 'Type'], ['assignee', 'Assignee'], ['created', 'Created'],
 ] as const;
 type DisplayProp = (typeof DISPLAY_PROPS)[number][0];
 const VIEWS = [['table', Table, 'Table'], ['cards', LayoutGrid, 'Cards'], ['board', SquareKanban, 'Board by status']] as const;
@@ -317,13 +330,15 @@ function BoardCardDrag({ number, label, children }: { number: number; label: str
 }
 
 
-type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented';
+type SortKey = 'newest' | 'oldest' | 'recently-updated' | 'most-commented' | 'due' | 'estimate';
 
 const sortLabels: Record<SortKey, string> = {
   newest: 'Newest',
   oldest: 'Oldest',
   'recently-updated': 'Recently updated',
   'most-commented': 'Most commented',
+  due: 'Due date',
+  estimate: 'Estimate',
 };
 
 // The API returns issues in windows (skip/limit + total). We load up to MAX_LOADED
@@ -332,6 +347,27 @@ const sortLabels: Record<SortKey, string> = {
 // MAX_LOADED surface an explicit notice — no silent truncation.
 const PAGE = 100;
 const MAX_LOADED = 2000;
+
+/** The estimate as a small numbered pill. */
+function EstimatePill({ value }: { value: number }) {
+  return (
+    <span className={cn(rowPill, 'tabular-nums')} title={pointsLabel(value)} aria-label={pointsLabel(value)}>
+      <Triangle aria-hidden className="h-3 w-3 text-muted-foreground" />
+      {value}
+    </span>
+  );
+}
+
+/** The due date: red once it has passed, amber when it is close. */
+function DuePill({ day, state }: { day: string; state: string }) {
+  const tone = dueTone(day, state);
+  return (
+    <span className={cn(rowPill, DUE_TONE_CLASS[tone])} title={`Due ${formatDue(day)}${tone === 'overdue' ? ' (overdue)' : ''}`}>
+      <CalendarClock aria-hidden className="h-3.5 w-3.5 shrink-0" />
+      {formatDue(day)}
+    </span>
+  );
+}
 
 // ---------- Component ----------
 
@@ -351,6 +387,12 @@ export default function IssuesPage() {
   // Release filter: null = all, '__backlog__' = no release (uncommitted), else a release id.
   const [releaseFilter, setReleaseFilter] = useState<string | null>(null);
   const [movingNum, setMovingNum] = useState<number | null>(null);  // per-row release change in flight
+  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string | null>(null);
+  const [dueFilter, setDueFilter] = useState<DueFilter | null>(null);
+  // Saved views of this project, and the one the list was last set from.
+  const [views, setViews] = useState<SavedView[] | null>(null);
+  const [activeViewId, setActiveViewId] = useState<string | null>(null);
   // Spec filter (deep-linked from a spec's coverage panel): scope the list to one document's
   // issues. `specNumbers` null = still loading / not set; a Set = the doc's issue numbers.
   const [specDocId, setSpecDocId] = useState<string | null>(null);
@@ -479,6 +521,81 @@ export default function IssuesPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Saved views.
+  useEffect(() => {
+    let cancelled = false;
+    setViews(null);
+    setActiveViewId(null);
+    apiFetch<{ views: SavedView[] }>(`/repos/${owner}/${repo}/views`)
+      .then((r) => { if (!cancelled) setViews(r?.views ?? []); })
+      .catch(() => { if (!cancelled) setViews([]); });
+    return () => { cancelled = true; };
+  }, [owner, repo]);
+
+  const currentFilters: ViewFilters = {
+    state: stateFilter, mode: readyMode ? 'ready' : devDoneMode ? 'devdone' : null, involvement,
+    search: searchQuery, label: labelFilter, assignee: assigneeFilter, milestone: milestoneFilter,
+    release: releaseFilter, type: typeFilter, status: statusFilter, due: dueFilter, layout: view,
+  };
+  const applyView = (v: SavedView) => {
+    const f = readFilters(v.filters);
+    setStateFilter(f.state);
+    setReadyMode(f.mode === 'ready');
+    setDevDoneMode(f.mode === 'devdone');
+    setInvolvement(f.involvement);
+    setSearchQuery(f.search);
+    setLabelFilter(f.label);
+    setAssigneeFilter(f.assignee);
+    setMilestoneFilter(f.milestone);
+    setReleaseFilter(f.release);
+    setTypeFilter(f.type);
+    setStatusFilter(f.status);
+    setDueFilter(f.due);
+    if (f.layout) setView(f.layout);   // not remembered: your own layout choice stays
+    setPage(1);
+    setActiveViewId(v.id);
+  };
+  const activeView = views?.find((v) => v.id === activeViewId) ?? null;
+  const viewModified = !!activeView && !sameFilters(readFilters(activeView.filters), currentFilters);
+
+  // ?view=<id> (a favourite or a copied link) applies that view, then leaves the address, so picking the
+  // same favourite again re-applies it.
+  const viewParam = searchParams.get('view');
+  useEffect(() => {
+    if (!viewParam || !views) return;
+    const apply = (v: SavedView) => {
+      applyView(v);
+      window.history.replaceState(null, '', window.location.pathname);
+    };
+    const hit = views.find((v) => v.id === viewParam);
+    if (hit) { apply(hit); return; }
+    // Starred after this page loaded the list: look again before giving up.
+    apiFetch<{ views: SavedView[] }>(`/repos/${owner}/${repo}/views`).then((r) => {
+      const found = r?.views?.find((v) => v.id === viewParam);
+      setViews(r?.views ?? []);
+      if (found) apply(found); else toast.error('That view no longer exists, or is private.');
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewParam, views === null]);
+
+  // The ⌘K palette: what it changes is refetched here, and "Create issue" opens this page's sheet.
+  useEffect(() => {
+    const reload = () => setReloadKey((k) => k + 1);
+    const create = (e: Event) => {
+      const d = (e as CustomEvent<{ owner: string; repo: string }>).detail;
+      if (d.owner === owner && d.repo === repo) { e.preventDefault(); setNewIssueOpen(true); }
+    };
+    window.addEventListener(ISSUES_CHANGED, reload);
+    window.addEventListener(NEW_ISSUE, create);
+    return () => { window.removeEventListener(ISSUES_CHANGED, reload); window.removeEventListener(NEW_ISSUE, create); };
+  }, [owner, repo]);
+  const wantsNew = searchParams.get('new') === '1';
+  useEffect(() => {
+    if (!wantsNew) return;
+    setNewIssueOpen(true);
+    window.history.replaceState(null, '', window.location.pathname);
+  }, [wantsNew]);
 
   // When scoping to a spec, resolve its issue numbers (reverse of the issue→spec link).
   useEffect(() => {
@@ -714,6 +831,13 @@ export default function IssuesPage() {
       result = result.filter((i) => i.releaseId === releaseFilter);
     }
 
+    if (typeFilter) result = result.filter((i) => i.type === typeFilter);
+    if (statusFilter) {
+      const keys = repoStatuses.statuses.map((s) => s.key);
+      result = result.filter((i) => columnOf(i, keys) === statusFilter);
+    }
+    if (dueFilter) result = result.filter((i) => matchesDue(dueFilter, i.dueDate, i.state));
+
     // Spec scope — only this document's issues (deep-linked from its coverage panel).
     if (specDocId && specNumbers) {
       result = result.filter((i) => specNumbers.has(i.number));
@@ -737,8 +861,12 @@ export default function IssuesPage() {
       });
     }
 
+    // Due date: soonest first; Estimate: largest first. Issues without one go last, in the order above.
+    if (sortBy === 'due') result.sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
+    if (sortBy === 'estimate') result.sort((a, b) => (b.estimate ?? -1) - (a.estimate ?? -1));
+
     return result;
-  }, [baseList, readyMode, devDoneMode, stateFilter, involvement, me, subscribedNums, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy]);
+  }, [baseList, readyMode, devDoneMode, stateFilter, involvement, me, subscribedNums, searchQuery, labelFilter, assigneeFilter, milestoneFilter, releaseFilter, specDocId, specNumbers, sortBy, typeFilter, statusFilter, dueFilter, repoStatuses.statuses]);
 
   // Epic→children tree. Only in the normal state views — Ready mode keeps the server's
   // priority order and Dev Done is a flat review queue, so both render flat.
@@ -960,6 +1088,9 @@ export default function IssuesPage() {
   useEffect(() => {
     if ([...selected].some((k) => !shownNumbers.has(k))) setSelected((cur) => new Set([...cur].filter((k) => shownNumbers.has(k))));
   }, [shownNumbers, selected]);
+  useEffect(() => setPaletteTarget(() => (
+    selected.size === 0 && hoveredRow.current != null ? { owner, repo, number: hoveredRow.current } : null
+  )), [owner, repo, selected]);
   // X ticks the row under the pointer (as in Linear).
   useEffect(() => {
     if (view !== 'table') return;
@@ -1081,6 +1212,8 @@ export default function IssuesPage() {
           )}
         </span>
 
+        {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+        {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
         {readyMode && <span className="flex w-[68px] shrink-0 justify-end">{claimButton(issue)}</span>}
         {/* Issue type (Bug, Epic, …; plain tasks show nothing), just before the assignee. */}
         {show('type') && <span className="hidden shrink-0 md:flex"><IssueTypeBadge type={issue.type} hideTask /></span>}
@@ -1108,13 +1241,17 @@ export default function IssuesPage() {
     );
   };
 
-  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || specDocId || searchQuery.trim();
+  const hasActiveFilters = labelFilter || assigneeFilter || milestoneFilter || releaseFilter || typeFilter || statusFilter || dueFilter || specDocId || searchQuery.trim();
   const clearFilters = () => {
     setSearchQuery('');
     setLabelFilter(null);
     setAssigneeFilter(null);
     setMilestoneFilter(null);
     setReleaseFilter(null);
+    setTypeFilter(null);
+    setStatusFilter(null);
+    setDueFilter(null);
+    setActiveViewId(null);
     setSpecDocId(null);
     setSpecTitle(null);
     setSpecNumbers(null);
@@ -1155,7 +1292,7 @@ export default function IssuesPage() {
   ];
   const activeState = stateOptions.find((o) => o.key === activeTab)!;
   // How many filters are in use (a non-default status counts as one), for the Filters button.
-  const activeFilterCount = [labelFilter, assigneeFilter, milestoneFilter, releaseFilter].filter(Boolean).length + (activeTab !== 'open' ? 1 : 0);
+  const activeFilterCount = [labelFilter, assigneeFilter, milestoneFilter, releaseFilter, typeFilter, statusFilter, dueFilter].filter(Boolean).length + (activeTab !== 'open' ? 1 : 0);
 
   // All issues · Assigned · Created · Subscribed — the tabs under the search (Linear's "My issues").
   const viewTabs: { key: Involvement; label: string; icon: typeof AlertCircle }[] = [
@@ -1173,6 +1310,8 @@ export default function IssuesPage() {
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
         className="flex cursor-pointer flex-col gap-2.5 rounded-[13px] border border-border bg-card p-4 transition-shadow hover:shadow-md"
       >
         <div className="flex min-w-0 items-center gap-1.5 text-[12px] text-muted-foreground">
@@ -1202,6 +1341,8 @@ export default function IssuesPage() {
         <div className="mt-auto flex min-w-0 items-center gap-2.5 border-t border-border/70 pt-2.5">
           <span className="min-w-0">{renderRelease(issue)}</span>
           <span className="shrink-0"><PriorityLabel priority={issue.priority} /></span>
+          {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+          {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
           <span className="ml-auto flex shrink-0 items-center gap-2">
             {claimButton(issue)}
             <AssigneeStack people={issue.assignees} me={me} />
@@ -1219,6 +1360,8 @@ export default function IssuesPage() {
       <div
         key={issue.id}
         onClick={(e) => openIssue(e, href)}
+        onMouseEnter={() => { hoveredRow.current = issue.number; }}
+        onMouseLeave={() => { if (hoveredRow.current === issue.number) hoveredRow.current = null; }}
         className="flex cursor-pointer flex-col gap-2 rounded-[10px] border border-border bg-card px-3 py-2.5 shadow-[0_1px_2px_rgba(16,18,29,0.05)] transition-shadow hover:shadow-md"
       >
         <div className="flex items-center gap-1.5 text-[11.5px] text-muted-foreground">
@@ -1248,6 +1391,12 @@ export default function IssuesPage() {
                 +{extra}
               </span>
             )}
+          </div>
+        )}
+        {((show('estimate') && issue.estimate != null) || (show('due') && issue.dueDate)) && (
+          <div className="flex items-center gap-1.5">
+            {show('estimate') && issue.estimate != null && <EstimatePill value={issue.estimate} />}
+            {show('due') && issue.dueDate && <DuePill day={issue.dueDate} state={issue.state} />}
           </div>
         )}
         <div className="flex min-w-0 items-center gap-2">
@@ -1345,6 +1494,19 @@ export default function IssuesPage() {
             <X aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-70" />
           </button>
         )}
+
+        <ViewsMenu
+          owner={owner} repo={repo} views={views ?? []} active={activeView} modified={viewModified} current={currentFilters}
+          onApply={applyView}
+          onChanged={(v) => {
+            setViews((cur) => {
+              const rest = (cur ?? []).filter((x) => x.id !== (v?.id ?? activeViewId));
+              return v ? [...rest, v].sort((a, b) => a.name.localeCompare(b.name)) : rest;
+            });
+            setActiveViewId(v?.id ?? null);
+            void loadFavorites(true);
+          }}
+        />
 
         {/* Filters: status (Open / Closed / All · Ready to work / Dev Done), then label, assignee,
             milestone and release as sub-menus. */}
@@ -1465,6 +1627,31 @@ export default function IssuesPage() {
                   ))}
                 </DropdownMenuSubContent>
               </DropdownMenuSub>
+              {([
+                { name: 'Type', Icon: Shapes, value: typeFilter, set: setTypeFilter, all: 'All types',
+                  options: ['task', 'bug', 'feature', 'epic', 'chore', 'ticket'].map((t) => ({ key: t, label: t[0].toUpperCase() + t.slice(1) })) },
+                { name: 'Board status', Icon: Columns, value: statusFilter, set: setStatusFilter, all: 'All board statuses',
+                  options: repoStatuses.statuses.map((s) => ({ key: s.key, label: s.label })) },
+                { name: 'Due date', Icon: CalendarClock, value: dueFilter, set: setDueFilter as (v: string | null) => void, all: 'Any due date',
+                  options: (Object.keys(DUE_FILTER_LABEL) as DueFilter[]).map((k) => ({ key: k, label: DUE_FILTER_LABEL[k] })) },
+              ]).map(({ name, Icon, value, set, all, options }) => (
+                <DropdownMenuSub key={name}>
+                  <DropdownMenuSubTrigger className="cursor-pointer gap-2">
+                    <Icon aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span className="flex-1">{name}</span>
+                    {value && <span className="max-w-[90px] truncate text-[11.5px] font-medium text-primary">{options.find((o) => o.key === value)?.label ?? value}</span>}
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="max-h-80 overflow-y-auto">
+                    <DropdownMenuItem className="cursor-pointer" onClick={() => handleFilterChange(set, null)}>{all}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {options.map((o) => (
+                      <DropdownMenuItem key={o.key} className={cn('cursor-pointer', value === o.key && 'font-semibold')} onClick={() => handleFilterChange(set, o.key)}>
+                        {o.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              ))}
               {activeFilterCount > 0 && (
                 <>
                   <DropdownMenuSeparator />

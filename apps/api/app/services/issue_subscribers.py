@@ -39,6 +39,8 @@ EVENT_TEXT = {
     "assigned": "changed the assignees of",
     "labeled": "changed the labels of",
     "priority_changed": "changed the priority of",
+    "due_date_changed": "changed the due date of",
+    "estimate_changed": "changed the estimate of",
     "milestoned": "changed the milestone of",
     "release_changed": "changed the release of",
     "title_changed": "renamed",

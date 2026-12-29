@@ -195,6 +195,8 @@ from .api.issue_subscribers import router as issue_subscribers_router
 from .api.issue_reactions import router as issue_reactions_router
 from .api.issue_time_in_status import router as issue_time_in_status_router
 from .api.favorites import router as favorites_router
+from .api.issue_templates import router as issue_templates_router
+from .api.saved_views import router as saved_views_router
 from .api.issue_subscribed import router as issue_subscribed_router
 from .api.comment_actions import router as comment_actions_router
 from .api.issue_keys import suggest_router as repo_identifier_router, keys_router as issue_keys_router, names_router as project_names_router
@@ -278,6 +280,8 @@ app.include_router(repo_statuses_router, prefix=f"{settings.API_V1_STR}/repos/{{
 app.include_router(issue_subscribers_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/subscribers", tags=["issues"])
 app.include_router(issue_reactions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/reactions", tags=["issues"])
 app.include_router(issue_time_in_status_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/time-in-status", tags=["issues"])
+app.include_router(issue_templates_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issue-templates", tags=["issues"])
+app.include_router(saved_views_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/views", tags=["issues"])
 app.include_router(favorites_router, prefix=f"{settings.API_V1_STR}/favorites", tags=["favorites"])
 app.include_router(issue_subscribed_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/subscribed-issues", tags=["issues"])
 app.include_router(comment_actions_router, prefix=f"{settings.API_V1_STR}/repos/{{owner}}/{{repo}}/issues/{{number}}/comments/{{comment_id}}", tags=["issues"])

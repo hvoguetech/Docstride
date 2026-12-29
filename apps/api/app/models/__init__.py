@@ -18,6 +18,8 @@ from .repository_status import RepositoryStatus
 from .issue_subscriber import IssueSubscriber
 from .issue_reaction import IssueReaction
 from .issue_status_period import IssueStatusPeriod
+from .saved_view import SavedView
+from .issue_template import IssueTemplate
 from .user_favorite import UserFavorite
 from .comment_reaction import CommentReaction
 from .issue_file import IssueFileLook, IssueFileRead, WorkInput, WORK_OUTPUT_KINDS
