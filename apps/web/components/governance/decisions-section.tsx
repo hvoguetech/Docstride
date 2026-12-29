@@ -14,6 +14,7 @@ const SOURCES: Array<{ key: string; label: string }> = [
   { key: '', label: 'All' },
   { key: 'askuserquestion', label: 'In-session' },
   { key: 'spec_mcq', label: 'Spec questions' },
+  { key: 'issue_question', label: 'Issue questions' },
   { key: 'proposal', label: 'Proposals' },
 ];
 

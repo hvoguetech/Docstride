@@ -1,0 +1,11 @@
+{
+  "name": "docstride",
+  "description": "Write PRDs your agents can build from. Brainstorm a PRD from your notes (Obsidian vault, repo), publish it to Docstride for visual review — annotate passages, mockups and diagrams, submit all your comments at once — and the agent picks the review up and applies it in one revision.",
+  "version": "0.1.0",
+  "author": {
+    "name": "hvogue"
+  },
+  "homepage": "https://github.com/hvoguetech/Docstride",
+  "repository": "https://github.com/hvoguetech/Docstride",
+  "keywords": ["prd", "spec", "review", "mcp"]
+}

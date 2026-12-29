@@ -76,7 +76,7 @@ Ports and commands come from the Dockerfiles and `railway.json` files. Sizes sta
 | web | `apps/web` | 3000 | `app.` | `node server.js` | 0.5/1 × 2 | arm64 |
 | api | `apps/api` | 4000 | `api.` (health `/health`) | `uvicorn app.main:app --workers 2` | 1/2 × 2–6 (autoscale) | arm64 |
 | worker | `apps/api` | — | none | `celery -A … worker -B` ¹ | 1/2 × 1 | arm64 |
-| mcp | `apps/mcp` | 8000 | `mcp.` (`/mcp`, streamable-http) | `python server.py` | 0.5/1 × 2 | arm64 |
+| mcp | served by **api** at `/mcp` (`apps/api/app/mcp_server.py`) | — | `api.` (`/mcp`) | — | — | — |
 | hocuspocus | `hocuspocus/` | 3000 | `collab.` (wss, **stickiness on**) | `node server.js` (health `/healthz`) | 0.5/1 × 2 | arm64 |
 | litellm | `apps/litellm-proxy` | 4000 | internal; `llm.` optional | config.yaml, 2 workers | **1/3** × 2 | **x86** |
 | parse-svc | `apps/parse-svc` | 8000 | internal | uvicorn | 1/4 × 1 (Docling needs memory) | arm64 |

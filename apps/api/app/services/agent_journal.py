@@ -644,6 +644,14 @@ def answer_question(db: Session, issue: Issue, user, *, question_id: str, choice
     else:
         meta["status"] = "answered"
     q.meta = meta
+    if direction == "to_person":
+        # A person's answer to an agent's question is a decision about this issue: record it in the
+        # decisions table, linked to the issue, so it shows up in Governance and the decision graph
+        # rather than only as a comment pair.
+        from ..models.repository import Repository
+        from . import decision_capture
+        decision_capture.record_issue_question_decision(
+            db, issue, db.get(Repository, issue.repository_id), q, user, choice=choice, text=text)
     old_status = issue.status
     if direction == "to_person" and issue.status == "waiting" and _open_question(db, issue) is None:
         from .issue_status import set_status

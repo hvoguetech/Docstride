@@ -76,7 +76,8 @@ export function generateBreadcrumbs(pathname: string, params?: Record<string, st
 
     // Customize display names for common routes
     const routeDisplayNames: Record<string, string> = {
-      'repos': 'Repositories',
+      'repos': 'Projects',
+      'repositories': 'Projects',
       'issues': 'Issues',
       'projects': 'Projects',
       'groups': 'Groups',

@@ -1,17 +1,19 @@
-"""MCP server for AI-Enabled Git Project Management.
+"""The Docstride MCP server (the `ros` server agents connect to).
 
 Exposes the agent development loop as typed MCP tools so any MCP-capable agent can
 drive spec work without hand-rolling HTTP. Each tool is a thin, typed wrapper over an
 existing FastAPI endpoint (auth + gates + enforcement all stay server-side).
 
-Run as stdio (local agents / Claude Code via .mcp.json):
-    python apps/mcp/server.py
+Served by the API itself at ``/mcp`` (streamable HTTP; see ``mount_on`` and app/main.py), so a
+running API is all an agent needs: ``http://localhost:4000/mcp`` locally.
 
-Run as streamable-HTTP (hosted, for remote agents):
-    MCP_TRANSPORT=streamable-http python apps/mcp/server.py
+It can still run on its own, e.g. as stdio for a local agent, from apps/api:
+    python -m app.mcp_server
+or as a separate streamable-HTTP server:
+    MCP_TRANSPORT=streamable-http python -m app.mcp_server
 
 Config (env):
-    GPM_API_URL   base API URL                      (default http://localhost:4000)
+    GPM_API_URL   base API URL                      (default: this API, http://127.0.0.1:$PORT)
     GPM_API_KEY   agent API key (gpc_...)            fallback credential (stdio/local)
     GPM_OWNER     default repository owner           (optional; tools/headers override)
     GPM_REPO      default repository name            (optional; tools/headers override)
@@ -45,7 +47,9 @@ import anyio.to_thread
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-API_URL = os.environ.get("GPM_API_URL", "http://localhost:4000").rstrip("/")
+# Served from inside the API, the tools call that same API over loopback (on its own port), so each
+# call goes through the normal auth, gates and enforcement with the caller's own key.
+API_URL = (os.environ.get("GPM_API_URL") or f"http://127.0.0.1:{os.environ.get('PORT', '4000')}").rstrip("/")
 API_KEY = os.environ.get("GPM_API_KEY", "")
 DEFAULT_OWNER = os.environ.get("GPM_OWNER", "")
 DEFAULT_REPO = os.environ.get("GPM_REPO", "")
@@ -638,8 +642,9 @@ def close_work(bead_id: str, reason: str = "", owner: str = "", repo: str = "") 
 
 @mcp.tool()
 def mark_dev_done(issue_number: int, owner: str = "", repo: str = "") -> Any:
-    """Hand off finished code for human review — sets the issue's board status to
-    'dev_done' and releases your claim-lock. This is an agent's terminal step: you signal
+    """Hand off finished code to the next check — the next phase a person owns or that produces
+    something (on a plain track, the person's review). It never jumps past a check. Handing to a
+    person sets the board status to 'dev_done'; your claim-lock is released. This is an agent's terminal step: you signal
     the code is complete, but you do NOT close the issue — a human closes it after review.
     Does not flip state or run the close gate. Before calling, make sure every acceptance
     criterion is met-with-evidence and any PR/commit is linked, so the reviewer's queue
@@ -657,7 +662,10 @@ def hand_off(issue_number: int, phase: str = "", to: str = "", commit: str = "",
     person). Say what the next phase works from (commit / artifact_id / pr) and anything it
     should know (note). Handing to a person is the review hand-off, same as mark_dev_done:
     open questions from people must be answered first. If the next phase has an auto
-    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is."""
+    command, it starts the next agent. get_issue_next → round.handoff says whose turn it is.
+    Refused (422, with the reason) when you'd skip a person's phase or one that produces
+    something, when your phase produces an artifact/check you haven't recorded this round, when
+    the next phase requires one not done this round, or when it waits for open subtasks."""
     o, r = _repo(owner, repo)
     body = {k: v for k, v in {"phase": phase, "to": to, "commit": commit, "artifact_id": artifact_id,
                               "pr": pr or None, "note": note}.items() if v}
@@ -1829,6 +1837,155 @@ def resolve_document_comment(doc_id: str, comment_id: str, resolved: bool = True
                     params=params)
 
 
+def _review_batches(comments: list) -> dict:
+    """Group a document's comments into submitted review batches: ``{batch_id: [root threads]}``.
+    A thread belongs to the batch of its ROOT comment; replies (an agent's answers included) travel
+    with it whatever their own batch."""
+    by_id = {c.get("id"): c for c in comments}
+
+    def root_of(c):
+        seen = set()
+        while c.get("parent_comment_id") and c["parent_comment_id"] in by_id and c["id"] not in seen:
+            seen.add(c["id"])
+            c = by_id[c["parent_comment_id"]]
+        return c
+
+    replies: dict = {}
+    for c in comments:
+        if c.get("parent_comment_id"):
+            replies.setdefault(root_of(c)["id"], []).append(c)
+    batches: dict = {}
+    for c in comments:
+        if c.get("parent_comment_id") or not c.get("batch_id") or c.get("pending"):
+            continue
+        batches.setdefault(c["batch_id"], []).append({**c, "replies": replies.get(c["id"], [])})
+    return batches
+
+
+@mcp.tool()
+def get_document_review(doc_id: str, batch_id: str = "", workspace: str = "",
+                        owner: str = "", repo: str = "") -> Any:
+    """The feedback a reviewer SUBMITTED AS ONE BATCH on a document (they annotated many passages with
+    "Add to review", then "Submit review"). Returns the latest batch by default, or ``batch_id``'s.
+
+    Apply the whole batch in ONE revision: read the document (get_document), make every change, save
+    it with update_document (``draft=True`` for a larger rewrite, so a human sees the diff before it
+    lands), then for EACH thread reply with add_document_comment(parent_comment_id=<thread id>) saying
+    what you changed (or why not) and resolve_document_comment it.
+
+    Returns ``{batch_id, reviewer, submitted_at, open, threads, other_batches}``. Each thread is the
+    reviewer's comment (``body``; where it points: ``anchor_text`` = the quoted passage, ``section_ref``,
+    ``line_start``/``line_end``; ``resolved``) with its ``replies``. A thread with no anchor is the
+    review's overall note. ``open`` counts the unresolved threads. ``other_batches`` lists earlier
+    batches (id, reviewer, size, when). ``batch_id`` is null when nothing has been submitted yet.
+    Pass ``workspace`` (its slug) for a workspace document; otherwise the repo (owner/repo) is used."""
+    comments = _document_comments(doc_id, workspace, owner, repo)
+    if isinstance(comments, dict) and comments.get("error"):
+        return comments
+    return _review_payload(_review_batches(comments), batch_id)
+
+
+def _document_comments(doc_id: str, workspace: str, owner: str, repo: str) -> Any:
+    if workspace:
+        res = _request("GET", f"/workspaces/{workspace}/documents/{doc_id}/comments")
+    else:
+        o, r = _repo(owner, repo)
+        res = _request("GET", f"/repos/{o}/{r}/documents/{doc_id}/comments")
+    return res if isinstance(res, (list, dict)) else []
+
+
+def _batch_submitted_at(threads: list) -> str:
+    """When the batch was submitted. ``submitted_at`` is stamped on submit; batches from before it
+    existed fall back to the latest comment's ``created_at`` (when it was drafted)."""
+    return max((t.get("submitted_at") or t.get("created_at") or "") for t in threads)
+
+
+def _review_payload(batches: dict, batch_id: str = "") -> dict:
+    ordered = sorted(batches.items(), key=lambda kv: _batch_submitted_at(kv[1]), reverse=True)
+    if batch_id:
+        if batch_id not in batches:
+            raise ValueError(f"No submitted review batch {batch_id} on this document")
+        chosen = batch_id
+    elif ordered:
+        chosen = ordered[0][0]
+    else:
+        return {"batch_id": None, "reviewer": None, "submitted_at": None, "open": 0, "threads": [],
+                "other_batches": [], "note": "No review has been submitted on this document yet."}
+    threads = batches[chosen]
+    return {
+        "batch_id": chosen,
+        "reviewer": threads[0].get("author_username"),
+        "submitted_at": _batch_submitted_at(threads),
+        "open": sum(1 for t in threads if not t.get("resolved")),
+        "threads": threads,
+        "other_batches": [
+            {"batch_id": b, "reviewer": ts[0].get("author_username"), "threads": len(ts),
+             "submitted_at": _batch_submitted_at(ts)}
+            for b, ts in ordered if b != chosen
+        ],
+    }
+
+
+WAIT_POLL_SECONDS = 5.0
+# Under the ~5-minute idle limit MCP clients put on a remote tool call (Claude Code's default): a longer
+# wait is cut off by the client and looks like a failure. The caller loops instead (see the docstring).
+WAIT_MAX_SECONDS = 270
+
+
+@mcp.tool()
+async def wait_for_document_review(doc_id: str, after_batch_id: str = "", timeout_seconds: int = 240,
+                                   workspace: str = "", owner: str = "", repo: str = "") -> Any:
+    """WAIT until a reviewer submits a NEW review on a document, then return it (same shape as
+    get_document_review). Use it right after you publish or revise a spec and ask a human to review
+    it: the human annotates in the browser and presses "Submit review"; this call returns as soon as
+    that batch lands, so you can apply it without the human coming back to tell you.
+
+    "New" means submitted after the newest batch that existed when you started waiting — or after
+    ``after_batch_id`` if you pass it (pass the ``batch_id`` of the last review you applied, so a
+    review submitted between two calls is never missed).
+
+    Returns the review as soon as one arrives. If ``timeout_seconds`` (max 270, kept under the
+    client's tool-call time limit) pass with nothing new,
+    returns ``{"batch_id": null, "waiting": true, "after_batch_id": ...}``: call again with that
+    ``after_batch_id`` to keep waiting, or tell the human you'll pick it up later."""
+    import asyncio
+    import time
+
+    def batches_now():
+        res = _document_comments(doc_id, workspace, owner, repo)
+        if isinstance(res, dict) and res.get("error"):
+            return res
+        return _review_batches(res)
+
+    first = await asyncio.to_thread(batches_now)
+    if isinstance(first, dict) and first.get("error") is True:
+        return first
+    if after_batch_id and after_batch_id not in first:
+        raise ValueError(f"No submitted review batch {after_batch_id} on this document")
+    if after_batch_id:
+        baseline = _batch_submitted_at(first[after_batch_id])
+        seen = {b for b, ts in first.items() if _batch_submitted_at(ts) <= baseline}
+    else:
+        seen = set(first)
+        latest = _review_payload(first)
+        after_batch_id = latest["batch_id"] or ""
+    current = first
+    deadline = time.monotonic() + max(1, min(int(timeout_seconds or 0), WAIT_MAX_SECONDS))
+    while True:
+        new = {b: ts for b, ts in current.items() if b not in seen} if isinstance(current, dict) else {}
+        if new:
+            newest = max(new.items(), key=lambda kv: _batch_submitted_at(kv[1]))[0]
+            return _review_payload(current, newest)
+        if time.monotonic() >= deadline:
+            return {"batch_id": None, "waiting": True, "after_batch_id": after_batch_id or None,
+                    "note": "No new review yet. Call wait_for_document_review again with this "
+                            "after_batch_id to keep waiting."}
+        await asyncio.sleep(WAIT_POLL_SECONDS)
+        polled = await asyncio.to_thread(batches_now)
+        if not (isinstance(polled, dict) and polled.get("error") is True):
+            current = polled
+
+
 @mcp.tool()
 def update_document(doc_id: str, content: str, summary: str = "", draft: bool = False,
                     owner: str = "", repo: str = "") -> Any:
@@ -1931,9 +2088,9 @@ def update_acceptance_criterion_text(doc_id: str, section_id: str, ac_id: str, d
 
 @mcp.tool()
 def get_document_template(category: str = "", owner: str = "", repo: str = "") -> Any:
-    """Templates for new documents. With `category` (a document type slug/name, e.g. 'prd',
-    'architecture'), the first entry is that type's skeleton — the sections a document of that type
-    must have. Use it before create_document(category=...) so the body follows the expected structure."""
+    """Templates for new documents. With `category` (a document type slug/name, e.g.
+    'product-spec', 'architecture'; list_document_categories shows them all), the first entry is
+    that type's skeleton — the sections a document of that type must have. Use it before create_document(category=...) so the body follows the expected structure."""
     o, r = _repo(owner, repo)
     return _request("GET", f"/repos/{o}/{r}/documents/templates", params={"category": category} if category else None)
 
@@ -2315,7 +2472,9 @@ class InboundGuard:
         self._hits: dict[str, tuple[float, int]] = {}
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not scope.get("path", "").startswith(self.mount):
+        path = scope.get("path", "")
+        guarded = self.mount in ("", "/") or path == self.mount or path.startswith(self.mount.rstrip("/") + "/")
+        if scope.get("type") != "http" or not guarded:
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
         cred = headers.get("x-api-key") or headers.get("authorization")
@@ -2370,6 +2529,26 @@ def _hosted_app(transport: str) -> "InboundGuard":
         rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
         burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
     )
+
+
+def mount_on(app) -> Any:
+    """Serve the MCP endpoint from an existing Starlette/FastAPI app at ``/mcp`` (streamable HTTP),
+    behind the same :class:`InboundGuard` as the standalone server.
+
+    Returns the SDK's session manager: the host app must run it for its lifetime
+    (``async with mcp_server.mount_on(app).run(): ...`` in its lifespan), because a mounted app's
+    own lifespan isn't run by the host."""
+    inner = mcp.streamable_http_app()
+    path = getattr(getattr(mcp, "settings", None), "streamable_http_path", "/mcp") or "/mcp"
+    for route in inner.routes:
+        app.router.routes.append(route)
+    app.add_middleware(
+        InboundGuard, mount=path,
+        shared_token=os.environ.get("MCP_INBOUND_TOKEN") or None,
+        rpm=int(os.environ.get("MCP_RATE_LIMIT_RPM", "300")),
+        burst=int(os.environ.get("MCP_RATE_LIMIT_BURST", "60")),
+    )
+    return mcp.session_manager
 
 
 def main() -> None:

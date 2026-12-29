@@ -186,9 +186,11 @@ def test_send_back_is_a_blocker(client, db, ws_repo, mobile, crew, make_issue, o
     assert _agent(client, ws_repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
     client.set_user(crew["builder"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201   # Build APK produces the apk
     assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(ws_repo, issue)}/checks", json={"kind": "device_test", "status": "pass"}).status_code == 201   # Device test produces a passing check
     assert _agent(client, ws_repo, issue, "hand-off", note="passed").status_code == 200
     client.set_user(owner)
     r = client.post(f"{_iss(ws_repo, issue)}/next/send-back", json={"reason": "Login crashes on Android 14"})

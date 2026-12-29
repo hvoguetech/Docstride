@@ -76,6 +76,7 @@ def _to_device_test(client, repo, issue, crew):
     assert _agent(client, repo, issue, "hand-off", commit="a1b2c3d4e5").status_code == 200
     client.set_user(crew["builder"])
     assert _agent(client, repo, issue, "claim-handoff").status_code == 200
+    assert client.post(f"{_iss(repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201   # Build APK produces the apk
     assert _agent(client, repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, repo, issue, "claim-handoff").status_code == 200
@@ -242,6 +243,7 @@ def test_a_check_on_an_earlier_build_stays_with_its_round(client, db, ws_repo, m
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200
     b = client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "preview_url", "url": "https://r1.preview.demo.app/"})
     assert b.status_code == 201, b.text
+    assert client.post(f"{_iss(ws_repo, issue)}/builds", json={"kind": "apk", "url": "https://example.test/app.apk"}).status_code == 201
     assert _agent(client, ws_repo, issue, "hand-off").status_code == 200
     client.set_user(crew["tester"])
     assert _agent(client, ws_repo, issue, "claim-handoff").status_code == 200

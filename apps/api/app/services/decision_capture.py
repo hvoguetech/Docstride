@@ -192,3 +192,40 @@ def record_proposal_decision(db: Session, proposal) -> None:
     row.status = "decided"
     row.decided_by = proposal.decided_by
     row.decided_at = datetime.now(timezone.utc)
+
+
+def record_issue_question_decision(db: Session, issue, repository, question, user, *,
+                                   choice: Optional[str], text: Optional[str]) -> Decision:
+    """Dual-write a person's answer to an agent's question on an issue into ``decisions``
+    (source ``issue_question``), linked to the issue.
+
+    ``question`` is the question Comment (``kind='question'``, ``direction='to_person'``); its
+    ``meta.options`` are the choices offered. A picked option lands in ``chosen.labels``, free text
+    in ``chosen.other`` (no option picked) or ``chosen.notes`` (alongside an option). The question's
+    ``notify`` target, when set, is the decision's owner (the person it was put to). Idempotent by
+    the question id. Call inside the answer transaction (before commit)."""
+    from ..models.user import User
+
+    meta = question.meta or {}
+    row = _upsert(db, "issue_question", str(question.id))
+    row.issue_id = issue.id
+    row.repository_id = issue.repository_id
+    row.workspace_id = getattr(repository, "workspace_id", None)
+    row.run_id = None
+    row.header = f"#{issue.number}"[:255]
+    row.prompt = question.body or "(question)"
+    opts = [str(o) for o in (meta.get("options") or []) if str(o).strip()]
+    row.options = [{"label": o, "description": None, "preview": None} for o in opts] or None
+    row.multi_select = False
+    chosen: dict = {"labels": [choice] if choice else []}
+    if text:
+        chosen["notes" if choice else "other"] = text
+    row.chosen = chosen
+    row.status = "decided"
+    row.decided_by = user.id
+    row.decided_at = datetime.now(timezone.utc)
+    notify = meta.get("notify")
+    if notify and row.owner_id is None:
+        owner = db.query(User).filter(User.username == notify).first()
+        row.owner_id = owner.id if owner is not None else None
+    return row

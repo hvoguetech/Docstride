@@ -124,7 +124,8 @@ def _doc_comment_thread(db: Session, comment):
     comment sharing that root, oldest-first. Returns (root_comment, [comments])."""
     from ..models.document import DocumentComment
     all_c = (db.query(DocumentComment)
-             .filter(DocumentComment.document_id == comment.document_id)
+             .filter(DocumentComment.document_id == comment.document_id,
+                     DocumentComment.pending.is_(False))   # other people's unsent review drafts stay private
              .order_by(DocumentComment.created_at).all())
     by_id = {str(x.id): x for x in all_c}
 

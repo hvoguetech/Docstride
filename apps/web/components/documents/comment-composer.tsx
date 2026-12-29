@@ -7,6 +7,9 @@
  *   • a formatting toolbar (heading, bold, italic, quote, code, link, lists, @mention);
  *   • the commented text shown above the box when the comment is about a specific line;
  *   • Cancel / Comment buttons — ⌘/Ctrl + Enter also submits, Esc cancels;
+ *   • batch review (when `onAddToReview` is given): an "Add to review" button that holds the comment
+ *     as a private draft until the review is submitted. Once a review is under way (`reviewing`),
+ *     "Add to review" becomes the primary action (and ⌘/Ctrl + Enter), "Comment now" the secondary;
  *   • @-mentions of people, issues and docs through the shared MentionTextarea;
  *   • files: a 📎 button, "Paste, drop, or click to add files", drag-and-drop onto the box and pasted
  *     screenshots (when `uploadPath` is given). Files upload as they are added; their ids go to
@@ -49,13 +52,17 @@ export interface CommentComposerProps {
   quote?: string | null;
   placeholder?: string;
   submitLabel?: string;
+  /** Batch review: hold the comment as a pending draft (sent later with "Submit review"). */
+  onAddToReview?: (body: string, attachmentIds: string[]) => Promise<void> | void;
+  /** A review is already under way, so adding to it is the primary action. */
+  reviewing?: boolean;
   autoFocus?: boolean;
   className?: string;
 }
 
 export function CommentComposer({
   slug, onSubmit, uploadPath, onCancel, quote, placeholder = 'Leave a comment… @ to mention',
-  submitLabel = 'Comment', autoFocus = true, className,
+  submitLabel = 'Comment', onAddToReview, reviewing = false, autoFocus = true, className,
 }: CommentComposerProps) {
   const [body, setBody] = useState('');
   const [tab, setTab] = useState<'write' | 'preview'>('write');
@@ -94,15 +101,19 @@ export function CommentComposer({
     setBody(r.value);
   };
 
-  const submit = async () => {
+  const send = async (to: 'now' | 'review') => {
     const text = body.trim();
     if (!text || busy || files.uploading) return;
+    const post = to === 'review' && onAddToReview ? onAddToReview : onSubmit;
     setBusy(true);
-    try { await onSubmit(text, files.ids); } finally { setBusy(false); }
+    try { await post(text, files.ids); } finally { setBusy(false); }
   };
+  // Which action the primary button and ⌘/Ctrl + Enter take.
+  const reviewFirst = !!onAddToReview && reviewing;
+  const primary = () => send(reviewFirst ? 'review' : 'now');
 
   const onTextKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(); }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void primary(); }
     else if (e.key === 'Escape') { e.preventDefault(); onCancel(); }
   };
 
@@ -189,16 +200,26 @@ export function CommentComposer({
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 pb-2.5">
         <span className="text-[11.5px] text-muted-foreground">
-          {files.uploading ? 'Uploading files…' : 'Markdown is supported · ⌘/Ctrl + Enter to comment'}
+          {files.uploading ? 'Uploading files…'
+            : `Markdown is supported · ⌘/Ctrl + Enter to ${reviewFirst ? 'add to your review' : 'comment'}`}
         </span>
         <div className="flex gap-2">
           <button type="button" onClick={onCancel}
             className="rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px] font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
             Cancel
           </button>
-          <button type="button" onClick={() => void submit()} disabled={!body.trim() || busy || files.uploading}
+          {onAddToReview && (
+            <button type="button" onClick={() => void send(reviewFirst ? 'now' : 'review')}
+              disabled={!body.trim() || busy || files.uploading}
+              title={reviewFirst ? 'Post this comment on its own, right away'
+                : 'Save as a draft; send it with your other comments when you submit the review'}
+              className="rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px] font-medium hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50">
+              {reviewFirst ? 'Comment now' : 'Add to review'}
+            </button>
+          )}
+          <button type="button" onClick={() => void primary()} disabled={!body.trim() || busy || files.uploading}
             className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-[12.5px] font-semibold text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50">
-            {busy && <Loader2 aria-hidden className="h-3 w-3 animate-spin" />} {submitLabel}
+            {busy && <Loader2 aria-hidden className="h-3 w-3 animate-spin" />} {reviewFirst ? 'Add to review' : submitLabel}
           </button>
         </div>
       </div>

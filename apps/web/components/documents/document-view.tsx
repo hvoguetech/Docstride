@@ -62,6 +62,7 @@ import { DocumentReadingSurface } from '@/components/documents/document-reading-
 import { RichDocumentEditor } from '@/components/documents/editor/rich-document-editor';
 import { LivePresence, useLiveDoc } from '@/components/documents/editor/live-doc';
 import { renderMarkdown } from '@/lib/render-markdown';
+import { describeVisualAnchor } from '@/lib/visual-anchor';
 import { EnhancementsPanel } from '@/components/documents/enhancements-panel';
 import { MentionTextarea } from '@/components/mention-textarea';
 import { MarkdownText } from '@/components/markdown-text';
@@ -78,10 +79,10 @@ import {
   ArrowRight, Radar, Network, Activity, CheckCircle2, Share2, Check, Clock, UserCheck,
   History, ArrowLeft, FileText, GitCommitHorizontal, BookOpen,
   LayoutGrid, ScrollText, Monitor, SlidersHorizontal, GitPullRequestArrow,
-  X, ChevronDown, Eye, Tag, RotateCcw, Upload, AlertTriangle,
+  X, ChevronDown, Eye, Tag, RotateCcw, Upload, AlertTriangle, PencilLine,
 } from 'lucide-react';
 
-interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string }
+interface Revision { id?: string; revision_number?: number; base_revision_number?: number | null; content_html?: string; content_text?: string; editor_username?: string | null; summary?: string | null }
 interface WorkspaceDoc {
   id: string; title: string; readiness?: string | null; is_locked?: boolean;
   scaffold_generated?: boolean;
@@ -131,6 +132,14 @@ function canEditDocDirectly(
   return canEdit && !approved && !doc.is_locked && !isUploadedKnowledge && (!!md || !html);
 }
 
+// Whether `username` has been asked to review this doc and hasn't answered yet (their latest review
+// request is still pending). Such a reviewer opens the doc in the reading view, not the editor.
+export function hasPendingReviewFor(reviews: unknown, username: string | null | undefined): boolean {
+  if (!username || !Array.isArray(reviews)) return false;
+  const mine = (reviews as ReviewLite[]).find((rv) => rv?.reviewer_username === username);
+  return mine?.status === 'pending';
+}
+
 // Aggregated emoji reactions, keyed by emoji (matches the comments API's _reactions_map).
 type Reactions = Record<string, { count: number; mine: boolean }>;
 interface DocComment {
@@ -140,7 +149,49 @@ interface DocComment {
   revision_number?: number | null;   // the version this comment belongs to (set on create)
   created_at?: string; edited_at?: string | null; reactions?: Reactions;
   attachments?: CommentFileItem[];   // files on the comment
+  pending?: boolean;   // an unsubmitted batch-review draft (the API only returns your own)
+  batch_id?: string | null;       // the submitted review this comment went out with
+  submitted_at?: string | null;
+  resolved_by_username?: string | null;
 }
+
+/** A submitted review, for the Resolved tab: its comments, numbered in the order reviews were submitted. */
+export interface ReviewRound<C> {
+  key: string; n: number | null; author: string | null; version: number | null; submittedAt: string | null;
+  comments: C[]; resolvedBy: string[];
+}
+
+/**
+ * Group resolved top-level comments by the review they were submitted in. Rounds are numbered over ALL
+ * of the document's submitted reviews (open ones included, so a round keeps its number), newest first;
+ * comments that weren't part of a review come last, as one group with no number.
+ */
+export function groupByRound<C extends { batch_id?: string | null; submitted_at?: string | null; author_username?: string;
+  revision_number?: number | null; resolved_by_username?: string | null; created_at?: string }>(allTop: C[], resolved: C[]): ReviewRound<C>[] {
+  const first = new Map<string, C>();
+  for (const c of allTop) {
+    if (!c.batch_id) continue;
+    const cur = first.get(c.batch_id);
+    if (!cur || (c.submitted_at ?? '') < (cur.submitted_at ?? '')) first.set(c.batch_id, c);
+  }
+  const order = [...first.entries()].sort((a, b) => (a[1].submitted_at ?? a[1].created_at ?? '').localeCompare(b[1].submitted_at ?? b[1].created_at ?? ''));
+  const num = new Map(order.map(([id], i) => [id, i + 1]));
+  const groups = new Map<string, ReviewRound<C>>();
+  for (const c of resolved) {
+    const key = c.batch_id && num.has(c.batch_id) ? c.batch_id : '';
+    let g = groups.get(key);
+    if (!g) {
+      const head = key ? first.get(key)! : null;
+      g = { key, n: key ? num.get(key)! : null, author: head?.author_username ?? null,
+        version: head?.revision_number ?? null, submittedAt: head?.submitted_at ?? null, comments: [], resolvedBy: [] };
+      groups.set(key, g);
+    }
+    g.comments.push(c);
+    if (c.resolved_by_username && !g.resolvedBy.includes(c.resolved_by_username)) g.resolvedBy.push(c.resolved_by_username);
+  }
+  return [...groups.values()].sort((a, b) => (b.n ?? 0) - (a.n ?? 0));   // newest first; no round (0) last
+}
+
 interface Participant { user_id: string; username: string; type: string; role: string | null; source: string }
 interface ParticipantsResp { me?: { username?: string; capabilities?: string[] }; participants?: Participant[] }
 // A per-reviewer review (the review model behind "Request review" → approve / request changes).
@@ -178,9 +229,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const hasTabs = useHasDocumentTabs();
   // With tabs the row is exactly a tab tall (h-11), so the tabs sit right under the app's top bar.
   const headerRow = cn('flex shrink-0 gap-2', hasTabs ? cn('h-11 items-stretch pr-4', TAB_STRIP_HEADER) : 'h-14 items-center border-b border-border bg-card px-5');
-  const { data: participants, refetch: refetchParticipants } =
+  const { data: participants, loading: participantsLoading, refetch: refetchParticipants } =
     useApi<ParticipantsResp>(`/workspaces/${slug}/documents/${docId}/participants`);
-  const { data: reviews, refetch: refetchReviews } =
+  const { data: reviews, loading: reviewsLoading, refetch: refetchReviews } =
     useApi<Review[]>(`/workspaces/${slug}/documents/${docId}/reviews`);
   const [tab, setTab] = useState<Tab>('ai');
   const [shareOpen, setShareOpen] = useState(false);
@@ -230,7 +281,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   }, [commentList, currentRevNumber]);
   // Unresolved top-level threads (current version) — the badge on the Comments rail toggle.
   const openCommentCount = useMemo(
-    () => visibleComments.filter((c) => !c.parent_comment_id && !c.resolved).length,
+    () => visibleComments.filter((c) => !c.parent_comment_id && !c.resolved && !c.pending).length,
     [visibleComments],
   );
   const outline: OutlineItem[] = useMemo(() => {
@@ -367,7 +418,10 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [hasUnpublished, setHasUnpublished] = useState(false);   // a draft is auto-saved but not yet published as a version
   const [pubOpen, setPubOpen] = useState(false);                 // the "Publish as version N?" confirm popover
-  const [historyOpen, setHistoryOpen] = useState(false);         // History popover — the CHANGES made in each version (read-only diffs)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [proposalBusy, setProposalBusy] = useState<null | 'publish' | 'discard'>(null);   // banner Publish / Discard in flight
+  const [discardAsk, setDiscardAsk] = useState(false);
+  const [proposalOpen, setProposalOpen] = useState(false);       // the "See changes" diff of a draft someone else proposed         // History popover — the CHANGES made in each version (read-only diffs)
   const [versionOpen, setVersionOpen] = useState(false);         // Version pill popover — the version list (pick a past version to OPEN/preview)
   // Previewing a PAST version: its content is shown in the editor without minting anything. `viewingRev`
   // is the version number being previewed (null = on the live version); `viewingMd` is its content, fed
@@ -578,15 +632,36 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
     setLiveMd(null); setSaveState('idle'); setHasUnpublished(false); refetch();
   }, [editBasePath, refetch]);
 
-  // Open straight into edit mode (documentation.ai-style) — no separate "Edit" click. Enters editing
-  // once the doc is loaded AND directly editable (same gate as the render, via the shared helper);
-  // read-only docs (approved / locked / uploaded knowledge / no edit right) stay in reading view. The
-  // ref makes it one-shot per document, so pressing Done isn't immediately undone.
-  const autoEnteredRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (autoEnteredRef.current === docId) return;
-    if (!doc || !canEditDocDirectly(doc, reviews, myCaps)) return;
-    autoEnteredRef.current = docId;
+  // The proposed-revision banner (reading view): publish the draft as it stands, or throw it away —
+  // no round-trip through the editor. Same endpoints the editor's Publish / Discard use.
+  const publishProposal = useCallback(async () => {
+    setProposalBusy('publish');
+    try {
+      const published = await apiFetch<Revision>(`${editBasePath()}/publish`, { method: 'POST', body: JSON.stringify({}) });
+      toast.success(`Published version ${published.revision_number}`);
+      hasDraftRef.current = false; draftMdRef.current = null;
+      setProposalOpen(false);
+      await refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not publish the revision');
+    } finally { setProposalBusy(null); }
+  }, [editBasePath, refetch]);
+  const discardProposal = useCallback(async () => {
+    setProposalBusy('discard');
+    try {
+      await apiFetch(`${editBasePath()}/draft`, { method: 'DELETE' });
+      toast('Revision discarded');
+      hasDraftRef.current = false; draftMdRef.current = null;
+      setDiscardAsk(false); setProposalOpen(false);
+      await refetch();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not discard the revision');
+    } finally { setProposalBusy(null); }
+  }, [editBasePath, refetch]);
+
+  // Load the editor with the doc's working draft (or its current version) and switch to editing.
+  const enterEditing = useCallback(() => {
+    if (!doc) return;
     setSaveState('idle');
     const draft = doc.draft_revision;
     const text = draft?.content_text ?? doc.current_revision?.content_text ?? '';
@@ -603,7 +678,23 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
       }
     }
     setEditing(true);
-  }, [doc, docId, reviews, myCaps]);
+  }, [doc]);
+
+  // Open straight into edit mode (documentation.ai-style) — no separate "Edit" click. Enters editing
+  // once the doc is loaded AND directly editable (same gate as the render, via the shared helper);
+  // read-only docs (approved / locked / uploaded knowledge / no edit right) stay in reading view. The
+  // ref makes it one-shot per document, so switching to Review isn't immediately undone.
+  // EXCEPT for someone asked to review it (a pending review request): they open in the reading view,
+  // where they can annotate text, mockups and diagrams and submit it all as one review.
+  const autoEnteredRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (autoEnteredRef.current === docId) return;
+    if (!doc || !canEditDocDirectly(doc, reviews, myCaps)) return;
+    if (reviewsLoading || participantsLoading) return;   // decide once we know whether I'm a reviewer
+    autoEnteredRef.current = docId;
+    if (hasPendingReviewFor(reviews, participants?.me?.username)) return;
+    enterEditing();
+  }, [doc, docId, reviews, myCaps, reviewsLoading, participantsLoading, participants, enterEditing]);
 
   // Deep link to a specific version (`?v=N`) — e.g. an issue that refers to the version it was linked
   // at. Editors land on that version as a preview (same as opening it from the version pill, so nothing
@@ -688,7 +779,9 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
   // file is the source of truth, and the Knowledge base is kept read-only by design (atlas #654). So
   // no inline editing on it, regardless of the caller's edit capability.
   const isUploadedKnowledge = !!doc.parse_status;
-  const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);   // shared gate (mirrors `approved` above)
+  const canEditDirect = canEditDocDirectly(doc, reviews, myCaps);
+  // A saved draft revision the reader isn't editing — someone (often an agent) proposed it.
+  const proposed = !editing && doc?.draft_revision?.content_text != null ? doc.draft_revision : null;   // shared gate (mirrors `approved` above)
 
   // Status pills (stage + progress, lock, knowledge). Always in the fixed toolbar under the tab bar —
   // while editing and while reading (approved / locked / in progress) alike.
@@ -875,6 +968,32 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                 </TooltipTrigger>
                 <TooltipContent side="bottom">Share</TooltipContent>
               </Tooltip>
+              {/* Review ↔ Edit: the reading view is where comments on text, mockups and diagrams
+                  are made and sent as one review; the editor is for changing the text. */}
+              {canEditDirect && (editing ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label="Switch to review" disabled={publishing || hasUnpublished || isPreviewing}
+                      onClick={() => setEditing(false)}
+                      className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12.5px] font-medium text-foreground disabled:opacity-50')}>
+                      <MessageSquare aria-hidden className="h-4 w-4" /> Review
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {hasUnpublished || isPreviewing ? 'Publish or discard your changes first' : 'Read and comment: annotate text, mockups and diagrams'}
+                  </TooltipContent>
+                </Tooltip>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" aria-label="Switch to editing" onClick={enterEditing}
+                      className={cn(SEGMENT, 'inset-well-item gap-1.5 px-2.5 text-[12.5px] font-medium text-foreground')}>
+                      <PencilLine aria-hidden className="h-4 w-4" /> Edit
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">Edit the document</TooltipContent>
+                </Tooltip>
+              ))}
             </TooltipProvider>
             {editing && (
               <Popover open={pubOpen} onOpenChange={setPubOpen}>
@@ -941,6 +1060,65 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               <OutlineRailDock containerRef={scrollRef} items={outline} />
             </div>
             <div className="flex min-w-0 flex-1 flex-col">
+            {/* A proposed revision (e.g. an agent applying a review with update_document(draft=True)) isn't
+                live yet: the reader sees the current version, so say there's a draft and show its diff. */}
+            {proposed && (
+              <div className="mb-4 flex items-center gap-3 rounded-[13px] border border-primary/40 bg-primary/10 px-4 py-3" data-proposed-revision>
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/20 text-primary"><Sparkles className="h-4 w-4" /></span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13px] font-semibold leading-[18px] text-foreground">
+                    {proposed.editor_username || 'Someone'} proposed a revision
+                  </p>
+                  <p className="truncate text-[12px] leading-[17px] text-muted-foreground">
+                    {proposed.summary || 'Not published yet: you are reading the current version.'}
+                  </p>
+                </div>
+                <Popover open={proposalOpen} onOpenChange={setProposalOpen}>
+                  <PopoverTrigger asChild>
+                    <Button variant="outline" size="sm" className="h-8 shrink-0 gap-1.5 bg-card px-3">
+                      <History aria-hidden className="h-3.5 w-3.5" /> See changes
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" sideOffset={6} className="w-[560px] max-w-[calc(100vw-2rem)] p-0">
+                    <DocumentHistory slug={slug} docId={docId}
+                      workingDraft={{ text: proposed.content_text ?? '', base: proposed.base_revision_number ?? revNum,
+                        author: proposed.editor_username, summary: proposed.summary }} />
+                  </PopoverContent>
+                </Popover>
+                {canEditDirect && (
+                  <>
+                    <Button variant="ghost" size="sm" className="h-8 shrink-0 gap-1.5 px-2.5" onClick={enterEditing}
+                      disabled={proposalBusy != null} title="Open the proposed revision in the editor to change it before publishing">
+                      <PencilLine aria-hidden className="h-3.5 w-3.5" /> Edit
+                    </Button>
+                    <Popover open={discardAsk} onOpenChange={setDiscardAsk}>
+                      <PopoverTrigger asChild>
+                        <Button variant="ghost" size="sm" className="h-8 shrink-0 px-2.5 text-muted-foreground hover:text-destructive"
+                          disabled={proposalBusy != null} data-proposal-discard>
+                          {proposalBusy === 'discard' ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : 'Discard'}
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent align="end" sideOffset={6} className="w-72 p-3">
+                        <p className="text-[13px] font-semibold">Discard this revision?</p>
+                        <p className="mt-1 text-[12px] text-muted-foreground">
+                          {proposed.editor_username ? `${proposed.editor_username}\u2019s` : 'The'} proposed changes are deleted. The current version stays as it is.
+                        </p>
+                        <div className="mt-3 flex justify-end gap-2">
+                          <Button variant="outline" size="sm" className="h-7" onClick={() => setDiscardAsk(false)}>Keep it</Button>
+                          <Button variant="destructive" size="sm" className="h-7" onClick={() => void discardProposal()}
+                            disabled={proposalBusy != null} data-proposal-discard-confirm>Discard</Button>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                    <Button size="sm" className="h-8 shrink-0 gap-1.5 px-3" onClick={() => void publishProposal()}
+                      disabled={proposalBusy != null} data-proposal-publish
+                      title="Publish the proposed revision as the next version">
+                      {proposalBusy === 'publish' ? <Loader2 aria-hidden className="h-3.5 w-3.5 animate-spin" /> : <Check aria-hidden className="h-3.5 w-3.5" />} Publish
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
             {/* Previewing a past version — you're looking at it, nothing's been changed. Edit + Publish
                 to adopt it as a new version, or go back to the current one. */}
             {isPreviewing && (
@@ -1001,6 +1179,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
                   canComment={canComment} canEdit={canEdit} readOnly={approved}
                   revisionNumber={currentRevNumber}
                   onDocChanged={refetch}
+                  onCommentsChanged={refetchComments}
                   onAddToChat={(quote) => { showRailTab('ai'); setChatSeed({ text: quote, nonce: Date.now() }); }}
                 />
               ) : html ? (
@@ -1045,7 +1224,7 @@ export function DocumentView({ slug, docId }: { slug: string; docId: string }) {
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto p-3">
                 <CommentsList slug={slug} uploadPath={commentFilesPath} canComment={canComment}
-                  comments={visibleComments}
+                  comments={visibleComments} everyComment={commentList}
                   onReply={replyComment} onReact={reactComment}
                   onToggleResolve={toggleResolveComment} onAddTopLevel={addTopLevelComment}
                   focus={focused} onFocusComment={focusFromRail} />
@@ -1608,10 +1787,12 @@ function EditableTitle({ title, editBasePath, canEdit, onRenamed }: {
 // highlight) switches to the tab holding it and scrolls its card into view + flashes it; clicking a
 // card's anchor calls `onFocusComment` to reveal it back in the document.
 function CommentsList({
-  slug, uploadPath, canComment, comments, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
+  slug, uploadPath, canComment, comments, everyComment, onReply, onReact, onToggleResolve, onAddTopLevel, focus, onFocusComment,
 }: {
   slug: string; uploadPath: string; canComment: boolean;
   comments: DocComment[];
+  /** Every version's comments: the Resolved tab is the review history, so it includes earlier versions' rounds. */
+  everyComment?: DocComment[];
   onReply: (parentId: string, body: string, attachmentIds: string[]) => Promise<void>;
   onReact: (id: string, emoji: string) => void;
   onToggleResolve: (id: string) => void;
@@ -1622,9 +1803,14 @@ function CommentsList({
   const all = comments;
   const top = all.filter((c) => !c.parent_comment_id);
   const open = top.filter((c) => !c.resolved);
-  const resolved = top.filter((c) => c.resolved);
-  const childrenOf = (id: string) => all.filter((c) => c.parent_comment_id === id);
+  // Resolved = this version's resolved threads + earlier versions' (their review rounds), never drafts.
+  const here = new Set(all.map((c) => c.id));
+  const history = everyComment ?? all;
+  const historyTop = history.filter((c) => !c.parent_comment_id && !c.pending);
+  const resolved = historyTop.filter((c) => c.resolved);
+  const childrenOf = (id: string) => history.filter((c) => c.parent_comment_id === id);
   const [tab, setTab] = useState<'open' | 'resolved'>('open');
+  const [openRounds, setOpenRounds] = useState<Set<string>>(() => new Set());   // older rounds the reader unfolded
   const listRef = useRef<HTMLDivElement>(null);
   const handledNonce = useRef<number | null>(null);
 
@@ -1636,6 +1822,7 @@ function CommentsList({
     if (!c) return;   // data not loaded yet — try again when `all` updates
     handledNonce.current = focus.nonce;
     setTab(c.resolved ? 'resolved' : 'open');
+    if (c.resolved && c.batch_id) setOpenRounds((cur) => new Set(cur).add(c.batch_id!));   // unfold its round
     const t = window.setTimeout(() => {
       const el = listRef.current?.querySelector<HTMLElement>(`[data-comment-id="${focus.id}"]`);
       if (!el) return;
@@ -1647,6 +1834,7 @@ function CommentsList({
   }, [focus, all]);
 
   const shown = tab === 'open' ? open : resolved;
+  const rounds = groupByRound(historyTop, resolved);
 
   return (
     <div className="space-y-2.5" ref={listRef}>
@@ -1668,10 +1856,42 @@ function CommentsList({
           {tab === 'open' ? 'No open comments.' : 'Nothing resolved yet.'}
         </p>
       )}
-      {shown.map((c) => (
+      {tab === 'open' && shown.map((c) => (
         <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} uploadPath={uploadPath} canComment={canComment}
           onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
           onFocus={c.anchor_text ? () => onFocusComment(c.id) : undefined} />
+      ))}
+      {/* Resolved, grouped by the review each comment went out in: newest round open, older ones folded. */}
+      {tab === 'resolved' && rounds.map((g, i) => (
+        <details key={g.key || 'other'} open={i === 0 || rounds.length === 1 || openRounds.has(g.key)} data-review-round={g.n ?? 'other'}
+          onToggle={(e) => { const isOpen = (e.currentTarget as HTMLDetailsElement).open; setOpenRounds((cur) => {
+            const next = new Set(cur); if (isOpen) next.add(g.key); else next.delete(g.key); return next; }); }}
+          className="group rounded-[10px] border border-border/70">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-2 [&::-webkit-details-marker]:hidden">
+            <ChevronRight aria-hidden className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[12px] font-semibold">
+                {g.n != null ? `Round ${g.n}` : 'Other comments'}
+                {g.author && <span className="font-normal text-muted-foreground"> · {g.author}</span>}
+                {g.version != null && <span className="font-normal text-muted-foreground"> · on v{g.version}</span>}
+              </span>
+              <span className="block truncate text-[11px] text-muted-foreground">
+                {g.comments.length} comment{g.comments.length === 1 ? '' : 's'}
+                {g.resolvedBy.length > 0 && ` · resolved by ${g.resolvedBy.join(', ')}`}
+                {g.submittedAt && ` · ${when(g.submittedAt).rel}`}
+              </span>
+            </span>
+          </summary>
+          <div className="space-y-2.5 px-1 pb-1">
+            {g.comments.map((c) => (
+              // A thread from an earlier version is history: no highlight here to jump to, and reopening it
+              // would send it to a version nobody is reading — so it's read-only.
+              <CommentThread key={c.id} c={c} childrenOf={childrenOf} slug={slug} uploadPath={uploadPath} canComment={canComment && here.has(c.id)}
+                onReply={onReply} onReact={onReact} onToggleResolve={onToggleResolve}
+                onFocus={c.anchor_text && here.has(c.id) ? () => onFocusComment(c.id) : undefined} />
+            ))}
+          </div>
+        </details>
       ))}
 
       {/* New comments are always "open", so the composer lives on the Comments tab. */}
@@ -1727,7 +1947,7 @@ function InlineThread({
         {top.anchor_text && (
           <div title={top.anchor_text}
             className="mb-2 truncate rounded-md border-l-2 border-warning bg-warning/10 px-2 py-1 text-[12px] italic text-muted-foreground">
-            “{top.anchor_text}”
+            “{describeVisualAnchor(top.anchor_text)}”
           </div>
         )}
         <PopoverMessage c={top} slug={slug} childrenOf={childrenOf} canComment={canComment} onReact={onReact} />
@@ -1829,7 +2049,11 @@ function CommentThread({
           {c.created_at && <span title={when(c.created_at).abs}>· {when(c.created_at).rel}</span>}
           {c.edited_at && <span title={`Edited ${when(c.edited_at).abs}`}>· edited</span>}
           {c.resolved && <span className="text-success">· resolved</span>}
-          {canComment && (
+          {c.pending && (
+            <span title="Only you can see this until you submit your review"
+              className="rounded-full border border-dashed border-primary/60 px-1.5 text-[10.5px] font-medium text-primary">Pending</span>
+          )}
+          {canComment && !c.pending && (
             <button type="button" className="ml-auto hover:text-foreground" onClick={() => onToggleResolve(c.id)}>
               {c.resolved ? 'Reopen' : 'Resolve'}
             </button>
@@ -1839,10 +2063,10 @@ function CommentThread({
         {c.anchor_text && (onFocus ? (
           <button type="button" onClick={onFocus} title="Jump to this text in the document"
             className="mb-1 block w-full truncate rounded bg-warning/10 px-1.5 py-0.5 text-left text-[11px] text-warning hover:bg-warning/20">
-            “{c.anchor_text}”
+            “{describeVisualAnchor(c.anchor_text)}”
           </button>
         ) : (
-          <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{c.anchor_text}”</div>
+          <div className="mb-1 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning">“{describeVisualAnchor(c.anchor_text)}”</div>
         ))}
         {editing
           ? <CommentEditBox id={c.id} slug={slug} initial={c.body} onDone={() => setEditing(false)} />
@@ -2244,7 +2468,7 @@ function VersionSwitcher({ slug, docId, currentRev, viewingRev, canOpen, onOpen,
 
 function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDraft, viewingRev }: {
   slug: string; docId: string; canRestore?: boolean; onRestore?: (revisionNumber: number) => void;
-  workingDraft?: { text: string; base: number } | null;
+  workingDraft?: { text: string; base: number; author?: string | null; summary?: string | null } | null;
   viewingRev?: number | null;
 }) {
   const { data, loading, error } = useApi<DocWithRevisions>(`/workspaces/${slug}/documents/${docId}`);
@@ -2252,9 +2476,9 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
     const saved = (data?.revisions ?? []).filter((r) => !r.is_draft);
     if (!workingDraft) return saved;
     return [{ id: 'working-draft', revision_number: Math.max(0, ...saved.map((r) => r.revision_number)) + 1,
-      base_revision_number: workingDraft.base, editor_id: '', editor_username: 'You',
-      summary: 'Unpublished changes', created_at: new Date().toISOString(), is_draft: true }, ...saved];
-  }, [data, workingDraft?.text, workingDraft?.base]);
+      base_revision_number: workingDraft.base, editor_id: '', editor_username: workingDraft.author || 'You',
+      summary: workingDraft.summary || 'Unpublished changes', created_at: new Date().toISOString(), is_draft: true }, ...saved];
+  }, [data, workingDraft?.text, workingDraft?.base, workingDraft?.author, workingDraft?.summary]);
   const currentId = data?.current_revision?.id;
   const currentText = data?.current_revision?.content_text || '';
   const base = `/workspaces/${slug}/documents/${docId}`;
@@ -2275,13 +2499,15 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
   // (the popover remounts on reopen, so it always lands on the current version again).
   const autoPickedRef = useRef(false);
   useEffect(() => {
-    if (autoPickedRef.current || revisions.length === 0) return;
+    // Wait for the saved versions: a working draft is listed before they load, and picking it then
+    // would diff it against nothing (every line "added").
+    if (autoPickedRef.current || loading || revisions.length === 0) return;
     const current = revisions.find((r) => r.is_draft)
       ?? revisions.find((r) => r.revision_number === viewingRev)
       ?? revisions.find((r) => r.is_live)
       ?? [...revisions].sort((a, b) => b.revision_number - a.revision_number)[0];
     if (current) { autoPickedRef.current = true; setSelected(current); setMode('diff'); }
-  }, [revisions]);
+  }, [revisions, loading]);
 
   // The revision immediately before the selected one (by number) — the diff's base ("what changed").
   const prevOf = (rev: HistoryRevision): HistoryRevision | null => {
@@ -2316,7 +2542,7 @@ function DocumentHistory({ slug, docId, canRestore = false, onRestore, workingDr
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, compareId, workingDraft?.text]);
+  }, [selected?.id, compareId, workingDraft?.text, currentId]);
 
   return (
     <div className="flex max-h-[70vh] flex-col text-sm">

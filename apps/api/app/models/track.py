@@ -59,6 +59,7 @@ class PhaseTemplate(Base):
     produces = Column(JSONB, nullable=True)
     requires = Column(JSONB, nullable=True)
     auto = Column(JSONB, nullable=True)
+    after_subtasks = Column(Boolean, nullable=False, default=False, server_default="false")
     # On a child track: the phase of the flattened list this one follows (NULL = first). Phase 2.
     after_key = Column(String(40), nullable=True)
 
@@ -72,4 +73,6 @@ class PhaseTemplate(Base):
             out["requires"] = self.requires
         if self.auto:
             out["auto"] = self.auto
+        if self.after_subtasks:
+            out["after_subtasks"] = True
         return out

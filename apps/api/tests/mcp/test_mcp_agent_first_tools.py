@@ -6,7 +6,7 @@ import json as _json
 import httpx
 import pytest
 
-import server
+from app import mcp_server as server  # noqa: E402
 
 LABELS = [{"id": "L-bug", "name": "bug"}, {"id": "L-ui", "name": "ui"}, {"id": "L-p0", "name": "p0"}]
 MEMBERS = [{"id": "U-alice", "username": "alice"}, {"id": "U-bob", "username": "bob"}]

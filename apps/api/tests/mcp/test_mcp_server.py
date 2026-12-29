@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-import server
+from app import mcp_server as server  # noqa: E402
 
 
 # ── transport mock ─────────────────────────────────────────────────────────────
@@ -922,3 +922,120 @@ def test_async_tool_is_registered_as_is(monkeypatch):
 
     assert server._tool()(native) is native
     assert registered == [native]
+
+
+# ── batch review ────────────────────────────────────────────────────────────────
+
+
+def _cmt(id, batch=None, parent=None, created="2026-12-01", **extra):
+    return {"id": id, "batch_id": batch, "parent_comment_id": parent, "created_at": created,
+            "author_username": "pm", "resolved": False, "pending": False, "body": id, **extra}
+
+
+def test_get_document_review_returns_latest_batch_with_replies(api):
+    api.respond(json=[
+        _cmt("old", batch="b1", created="2026-11-01"),
+        _cmt("a", batch="b2", created="2026-12-01", anchor_text="the login flow"),
+        _cmt("b", batch="b2", created="2026-12-01", resolved=True),
+        _cmt("reply", parent="a", created="2026-12-02", author_username="agent"),
+        _cmt("loose"),                              # posted on its own, not in any batch
+    ])
+    out = server.get_document_review("d1")
+    req = api.requests[-1]
+    assert req.method == "GET" and req.url.path == "/api/v1/repos/alice/repo/documents/d1/comments"
+    assert "open_only" not in req.url.params        # resolved threads in the batch still count
+    assert out["batch_id"] == "b2" and out["open"] == 1 and out["reviewer"] == "pm"
+    assert [t["id"] for t in out["threads"]] == ["a", "b"]
+    assert [r["id"] for r in out["threads"][0]["replies"]] == ["reply"]
+    assert [b["batch_id"] for b in out["other_batches"]] == ["b1"]
+
+
+def test_get_document_review_by_id_on_workspace_doc(api):
+    api.respond(json=[_cmt("old", batch="b1", created="2026-11-01"), _cmt("a", batch="b2")])
+    out = server.get_document_review("d1", batch_id="b1", workspace="acme")
+    assert api.requests[-1].url.path == "/api/v1/workspaces/acme/documents/d1/comments"
+    assert out["batch_id"] == "b1" and [t["id"] for t in out["threads"]] == ["old"]
+    with pytest.raises(ValueError):
+        server.get_document_review("d1", batch_id="nope", workspace="acme")
+
+
+def test_get_document_review_when_nothing_submitted(api):
+    api.respond(json=[_cmt("loose")])
+    out = server.get_document_review("d1")
+    assert out["batch_id"] is None and out["threads"] == []
+
+
+def test_get_document_review_orders_batches_by_submission_not_drafting(api):
+    # b1's comment was drafted last but b2 was SUBMITTED last: b2 is the latest review.
+    api.respond(json=[
+        _cmt("x", batch="b1", created="2026-12-05", submitted_at="2026-12-05T10:00:00+00:00"),
+        _cmt("y", batch="b2", created="2026-12-01", submitted_at="2026-12-06T09:00:00+00:00"),
+    ])
+    out = server.get_document_review("d1")
+    assert out["batch_id"] == "b2" and out["submitted_at"] == "2026-12-06T09:00:00+00:00"
+
+
+def _feed(monkeypatch, *snapshots):
+    """Make each poll of the document's comments return the next snapshot (the last one repeats)."""
+    calls = []
+    seq = list(snapshots)
+
+    def fake(doc_id, workspace, owner, repo):
+        calls.append((doc_id, workspace))
+        return seq.pop(0) if len(seq) > 1 else seq[0]
+
+    monkeypatch.setattr(server, "_document_comments", fake)
+    monkeypatch.setattr(server, "WAIT_POLL_SECONDS", 0.01)
+    return calls
+
+
+def test_wait_for_document_review_returns_the_new_batch(monkeypatch):
+    old = _cmt("a", batch="b1", submitted_at="2026-12-01T00:00:00+00:00")
+    new = _cmt("n", batch="b2", created="2026-11-20", submitted_at="2026-12-20T00:00:00+00:00")
+    calls = _feed(monkeypatch, [old], [old], [old, new])
+    out = asyncio.run(server.wait_for_document_review("d1", timeout_seconds=5))
+    assert out["batch_id"] == "b2" and [t["id"] for t in out["threads"]] == ["n"]
+    assert len(calls) == 3
+
+
+def test_wait_for_document_review_times_out_with_a_resume_token(monkeypatch):
+    old = _cmt("a", batch="b1", submitted_at="2026-12-01T00:00:00+00:00")
+    _feed(monkeypatch, [old])
+    out = asyncio.run(server.wait_for_document_review("d1", timeout_seconds=1))
+    assert out == {"batch_id": None, "waiting": True, "after_batch_id": "b1", "note": out["note"]}
+
+
+def test_wait_for_document_review_stays_under_the_client_tool_timeout(monkeypatch):
+    # Claude Code cuts a remote MCP tool call off after ~5 idle minutes; a longer wait reads as a failure.
+    assert server.WAIT_MAX_SECONDS < 300
+    # …and a bigger timeout_seconds is held to the cap.
+    import time
+    monkeypatch.setattr(server, "WAIT_MAX_SECONDS", 1)
+    monkeypatch.setattr(server, "WAIT_POLL_SECONDS", 0.05)
+    _feed(monkeypatch, [_cmt("a", batch="b1", submitted_at="2026-12-01T00:00:00+00:00")])
+    t0 = time.monotonic()
+    out = asyncio.run(server.wait_for_document_review("d1", timeout_seconds=100_000))
+    assert out["waiting"] is True and time.monotonic() - t0 < 5
+
+
+def test_wait_for_document_review_after_batch_catches_one_submitted_between_calls(monkeypatch):
+    # The agent applied b1, its wait timed out, and b2 was submitted before it called again:
+    # passing after_batch_id=b1 returns b2 at once instead of waiting for a third review.
+    b1 = _cmt("a", batch="b1", submitted_at="2026-12-01T00:00:00+00:00")
+    b2 = _cmt("n", batch="b2", submitted_at="2026-12-02T00:00:00+00:00")
+    calls = _feed(monkeypatch, [b1, b2])
+    out = asyncio.run(server.wait_for_document_review("d1", after_batch_id="b1", workspace="acme"))
+    assert out["batch_id"] == "b2" and calls == [("d1", "acme")]
+    with pytest.raises(ValueError):
+        asyncio.run(server.wait_for_document_review("d1", after_batch_id="nope"))
+
+
+def test_wait_for_document_review_passes_api_errors_through(monkeypatch):
+    _feed(monkeypatch, {"error": True, "status": 404, "detail": "Document not found"})
+    out = asyncio.run(server.wait_for_document_review("d1"))
+    assert out["status"] == 404
+
+
+def test_wait_for_document_review_is_a_native_async_tool():
+    import inspect
+    assert inspect.iscoroutinefunction(server.wait_for_document_review)

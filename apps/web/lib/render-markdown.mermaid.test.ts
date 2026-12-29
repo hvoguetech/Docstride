@@ -6,7 +6,8 @@ describe('renderMarkdown — mermaid fences', () => {
     const md = ['# Title', '', '```mermaid', 'flowchart LR', '  A --> B', '```', '', 'After.'].join('\n');
     const html = renderMarkdown(md);
     // The placeholder the read surface hydrates:
-    expect(html).toContain('<div class="doc-mermaid" data-mermaid>');
+    // The placeholder also carries the block's kind / hash / label, so it can be commented on as a whole.
+    expect(html).toMatch(/<div class="doc-mermaid" data-mermaid data-block-kind="mermaid" data-block-hash="[0-9a-f]{8}" data-block-label="[^"]*">/);
     // …keeps the source as a <pre><code> fallback (degrades to code if JS never runs):
     expect(html).toContain('flowchart LR');
     expect(html).toContain('A --&gt; B'); // escaped inside the code fallback

@@ -382,15 +382,60 @@ def on_release(db: Session, issue) -> None:
 
 
 class HandOffPlan:
-    """A validated hand-off, not yet recorded: from the open hand-off ``current`` to ``phase``."""
+    """A validated hand-off, not yet recorded: from the open hand-off ``current`` to ``phase``.
+    ``skipped`` = the phases between them that nobody worked (a person may skip; see plan_hand_off)."""
 
-    def __init__(self, rnd: IssueRound, current: Handoff, phase: dict, to_user):
+    def __init__(self, rnd: IssueRound, current: Handoff, phase: dict, to_user, skipped: Optional[list] = None):
         self.round, self.current, self.phase, self.to_user = rnd, current, phase, to_user
+        self.skipped = skipped or []
 
     def to_person(self) -> bool:
         if self.to_user is not None:
             return not is_agent_account(self.to_user)
         return (self.phase.get("owner") or {}).get("kind") == "person"
+
+
+def _is_check(p: dict) -> bool:
+    """A phase nobody may jump past without doing it: a person's check, or a phase that produces something."""
+    return (p.get("owner") or {}).get("kind") == "person" or bool(p.get("produces"))
+
+
+def _done_in_round(rnd: IssueRound) -> set:
+    """Phases worked in this round — plus those before the phase the round started at, which it never revisits."""
+    worked = [x for x in rnd.handoffs if x.status != "cancelled" and not (x.result or {}).get("check_in")]
+    done = {x.phase_key for x in worked if x.status == "done"}
+    if worked:
+        start = _index(rnd, worked[0].phase_key)
+        done |= {p["key"] for p in (rnd.phases or [])[:max(start, 0)]}
+    return done
+
+
+def _missing_output(db: Session, issue, rnd: IssueRound, p: dict) -> Optional[str]:
+    """What phase ``p`` declares it produces but hasn't, in this round; None when there's nothing missing."""
+    want = p.get("produces") or {}
+    if want.get("artifact"):
+        from ..models.artifact import Artifact
+        kind = want["artifact"]
+        have = db.query(Artifact.id).filter(Artifact.owner_type == "issue", Artifact.owner_id == issue.id,
+                                            Artifact.round_id == rnd.id, Artifact.kind == kind).first()
+        return None if have else f"a {kind.replace('_', ' ')} (record_artifact kind={kind})"
+    if want.get("check"):
+        from ..models.check import Check
+        kind = want["check"]
+        latest = (db.query(Check).filter(Check.issue_id == issue.id, Check.round_id == rnd.id, Check.kind == kind)
+                  .order_by(Check.created_at.desc()).first())
+        if latest is None:
+            return f"a passing {kind.replace('_', ' ')} check (record_check kind={kind})"
+        if latest.status != "pass":
+            return f"a passing {kind.replace('_', ' ')} check — the latest one is {latest.status}"
+    return None
+
+
+def open_subtasks(db: Session, issue) -> list:
+    """The issue's subtasks that are still open, oldest first."""
+    from . import issue_graph
+    return [c for c in issue_graph.get_children(db, issue.id)
+            if getattr(c.state, "value", c.state) != "closed"]
 
 
 def plan_hand_off(db: Session, issue, repository, actor, *, phase: Optional[str] = None,
@@ -424,9 +469,34 @@ def plan_hand_off(db: Session, issue, repository, actor, *, phase: Optional[str]
             _conflict(f"{_label(rnd, h.phase_key)} is the last phase of round {rnd.number} — "
                       "the accountable person accepts the round by closing the issue")
     nxt = rnd.phases[i]
-    late = [r for r in (nxt.get("requires") or []) if _index(rnd, r) > cur]
+    here = rnd.phases[cur] if 0 <= cur < len(rnd.phases) else {}
+    # 1) Only a person may jump past a check — a person's phase, or one that produces something.
+    skipped = list(rnd.phases[cur + 1:i])
+    if skipped and is_agent_account(actor):
+        checks = [p for p in skipped if _is_check(p)]
+        if checks:
+            raise HTTPException(status_code=422, detail=(
+                f"An agent can't skip {', '.join(p.get('label') or p['key'] for p in checks)} — hand off to "
+                f"{checks[0].get('label') or checks[0]['key']} (the next phase by default); a person can skip it"))
+    # 2) The phase being left must have produced what it says it produces.
+    missing = _missing_output(db, issue, rnd, here) if here.get("produces") else None
+    if missing:
+        raise HTTPException(status_code=422, detail=f"{here.get('label') or here.get('key')} produces {missing}, "
+                                                    f"and there isn't one in round {rnd.number} yet")
+    # 3) ``requires`` = those phases were done in this round, not just that they come earlier.
+    done = _done_in_round(rnd) | {h.phase_key}
+    late = [r for r in (nxt.get("requires") or []) if r not in done]
     if late:
-        raise HTTPException(status_code=422, detail=f"{nxt.get('label')} requires {', '.join(late)}, which isn't done yet")
+        labels = [phase_of(rnd, r).get("label") if phase_of(rnd, r) else r for r in late]
+        raise HTTPException(status_code=422, detail=f"{nxt.get('label')} requires {', '.join(labels)}, "
+                                                    f"which {'isn' if len(late) == 1 else 'aren'}'t done in round {rnd.number}")
+    # 4) A phase that waits for the subtasks can't be handed to while any is open.
+    if nxt.get("after_subtasks"):
+        still = open_subtasks(db, issue)
+        if still:
+            raise HTTPException(status_code=422, detail=(
+                f"{nxt.get('label')} waits for the subtasks — still open: "
+                + ", ".join(f"#{c.number}" for c in still[:10]) + (" …" if len(still) > 10 else "")))
     to_user = None
     if to:
         to_user = _user(db, to)
@@ -434,12 +504,12 @@ def plan_hand_off(db: Session, issue, repository, actor, *, phase: Optional[str]
             raise HTTPException(status_code=422, detail=f"No user named '{to}'")
         if not is_agent_account(to_user) and to_user.username not in {p["username"] for p in people_with_access(db, repository)}:
             raise HTTPException(status_code=422, detail=f"{to_user.username} doesn't have access to this project")
-    return HandOffPlan(rnd, h, nxt, to_user)
+    return HandOffPlan(rnd, h, nxt, to_user, skipped=skipped)
 
 
 def plan_review(db: Session, issue, repository, actor) -> HandOffPlan:
-    """``mark_dev_done``: hand to the round's review — its last phase owned by a person (else its last
-    phase). Opens round 1 first when the issue has none (work claimed before rounds existed)."""
+    """``mark_dev_done``: hand to the round's next check — the next phase a person owns or that produces
+    something (else its last phase); it never jumps past a check. Opens round 1 first when the issue has none (work claimed before rounds existed)."""
     rnd = current_round(db, issue)
     if rnd is None or open_handoff(db, rnd) is None:
         on_claim(db, issue, repository, actor)
@@ -449,8 +519,9 @@ def plan_review(db: Session, issue, repository, actor) -> HandOffPlan:
     if h.status == "pending" and may_take(db, h, actor, issue, repository):
         _claim(db, h, actor)
     cur = _index(rnd, h.phase_key)
-    people = [i for i, p in enumerate(rnd.phases) if (p.get("owner") or {}).get("kind") == "person" and i > cur]
-    target = people[-1] if people else (len(rnd.phases) - 1 if len(rnd.phases) - 1 > cur else None)
+    # The next check — a person's phase or one that produces something — never past one check to a later one.
+    people = [i for i, p in enumerate(rnd.phases) if _is_check(p) and i > cur]
+    target = people[0] if people else (len(rnd.phases) - 1 if len(rnd.phases) - 1 > cur else None)
     if target is None:
         _conflict(f"{_label(rnd, h.phase_key)} is the last phase of round {rnd.number} — nothing to hand to")
     return plan_hand_off(db, issue, repository, actor, phase=rnd.phases[target]["key"])
@@ -473,7 +544,10 @@ def hand_off(db: Session, issue, repository, actor, plan: HandOffPlan, *, about=
     activity_log.record_event(db, "handed_off", issue=issue, actor=actor.username, actor_id=actor.id,
                               old_value=_label(rnd, h.phase_key), new_value=plan.phase.get("label"),
                               comment=f"Round {rnd.number}: {plan.phase.get('label')} handed to "
-                                      f"{target_text(db, new, issue, repository)}" + (f" — {note}" if note else ""))
+                                      f"{target_text(db, new, issue, repository)}"
+                                      + (f" (skipped {', '.join(p.get('label') or p['key'] for p in plan.skipped)})"
+                                         if plan.skipped else "")
+                                      + (f" — {note}" if note else ""))
     return new
 
 
@@ -686,13 +760,19 @@ def round_view(db: Session, issue, repository, me) -> Optional[dict]:
     phase_h = open_h if open_h is not None and not (open_h.result or {}).get("check_in") else None
     accepted = rnd.outcome == "accepted" or (closed_issue and rnd.closed_at is None)
     cur = _index(rnd, phase_h.phase_key) if phase_h is not None else -1
+    worked_upto = max([_index(rnd, x.phase_key) for x in hs] or [-1])
+    start = _index(rnd, hs[0].phase_key) if hs else 0
     steps = []
     for i, p in enumerate(rnd.phases or []):
         mine = [x for x in hs if x.phase_key == p["key"]]
         last = mine[-1] if mine else None
         if not accepted and last is not None and (last.result or {}).get("check_failed"):
             state = "failed"
-        elif accepted or (last is not None and last.status == "done") or (0 <= i < cur):
+        elif last is not None and last.status == "done":
+            state = "done"
+        elif last is None and start <= i and (0 <= i < cur or (accepted and i < worked_upto)):
+            state = "skipped"            # nobody worked it this round (a person jumped past it)
+        elif accepted or (0 <= i < cur):
             state = "done"
         elif phase_h is not None and phase_h.phase_key == p["key"]:
             state = "current" if phase_h.status == "claimed" else "waiting"

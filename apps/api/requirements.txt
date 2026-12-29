@@ -1,6 +1,6 @@
 # FastAPI and core dependencies
-fastapi[all]==0.104.1
-uvicorn[standard]==0.24.0
+fastapi[all]==0.115.6
+uvicorn[standard]==0.32.1
 python-dotenv==1.0.0
 
 # Database
@@ -12,13 +12,13 @@ psycopg2-binary==2.9.9
 python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1  # passlib 1.7.4 is incompatible with bcrypt>=4.1 (5.x raises the 72-byte error during hashing)
-python-multipart==0.0.6
+python-multipart==0.0.12
 
 # Validation and serialization. Bumped 2.5.0 → 2.13.4 when adopting LangGraph (atlas #259 M5):
 # langgraph 1.x pulls langchain-core 1.x which floors pydantic>=2.7.4. The full app test suite
 # passes on 2.13.4.
 pydantic==2.13.4
-pydantic-settings==2.1.0
+pydantic-settings==2.6.1
 
 # HTTP client for external APIs. Pinned <0.28: 0.28 dropped the httpx.Client(app=)
 # shortcut that starlette 0.27's TestClient relies on. 0.27.2 also satisfies litellm.
@@ -88,3 +88,7 @@ openfga-sdk>=0.9,<1.0
 # Testing
 pytest==7.4.3
 pytest-asyncio==0.21.1
+
+# The MCP server agents connect to, served by this API at /mcp (app/mcp_server.py). Stay on 1.x:
+# mcp 2.0 dropped ``mcp.server.fastmcp``. Needs anyio>=4.5, hence FastAPI 0.115 (0.104 capped anyio<4).
+mcp>=1.2.0,<2

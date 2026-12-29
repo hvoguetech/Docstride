@@ -123,8 +123,8 @@ export default function OnboardingPage() {
             <div className="space-y-1.5 text-center">
               <h1 className="t-display-lg">Welcome{ws?.name ? ` to ${ws.name}` : ''}</h1>
               <p className="t-body text-muted-foreground">
-                Invite your team — optional, you can add people later in settings. Add repositories anytime
-                from Repositories.
+                Invite your team — optional, you can add people later in settings. Add projects anytime
+                from Projects.
               </p>
             </div>
             <div className="space-y-2">

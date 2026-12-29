@@ -55,7 +55,7 @@ def create_seed_data():
         repo = Repository(
             owner_id=user_alice.id,
             name="demo-project",
-            description="A full-featured demo project for testing GitHub Projects clone",
+            description="Demo project: sample specs, reviews and issues to try Docstride with",
             visibility=RepositoryVisibility.PUBLIC
         )
         db.add(repo)

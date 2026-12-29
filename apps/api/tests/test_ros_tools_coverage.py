@@ -1,7 +1,7 @@
 """Agent-first P0.1 guard: the tool-enforcement map covers the whole MCP surface.
 
 With AGENT_TOOL_ENFORCEMENT=enforce (the default), a bound agent's WRITE is refused unless its route
-maps to an allow-listed ros tool. These tests parse apps/mcp/server.py and fail when:
+maps to an allow-listed ros tool. These tests parse app/mcp_server.py and fail when:
   * an MCP tool makes a write call whose route isn't mapped (that tool would 403 for every agent);
   * a mapped route doesn't exist in the API (typo / renamed route → silently unenforced);
   * a built-in role grants a tool but not the other tools that tool's calls resolve to
@@ -19,8 +19,7 @@ from app.models.agent_definition import BUILTIN_AGENTS
 from app.models.agent_role import BUILTIN_ROLES
 from app.services import ros_tools
 
-MCP_SERVER = Path(__file__).resolve().parents[2] / "mcp" / "server.py"
-pytestmark = pytest.mark.skipif(not MCP_SERVER.exists(), reason="apps/mcp not present in this checkout")
+MCP_SERVER = Path(__file__).resolve().parents[1] / "app" / "mcp_server.py"
 
 
 def _render(node) -> str | None:

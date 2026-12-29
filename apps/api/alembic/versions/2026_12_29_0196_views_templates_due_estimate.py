@@ -1,7 +1,7 @@
 """Issue due dates and estimates, issue templates, and saved views (which can be starred).
 
-Revision ID: 0192
-Revises: 0191
+Revision ID: 0196
+Revises: 0195
 """
 
 from alembic import op
@@ -9,8 +9,8 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 
-revision = "0192"
-down_revision = "0191"
+revision = "0196"
+down_revision = "0195"
 branch_labels = None
 depends_on = None
 

@@ -31,7 +31,7 @@ const LAST_PROJECT = 'settings.paletteLastProject';
 const PAGES = [
   { label: 'Documents', hint: 'Open the library', href: '/documents', Icon: FileText },
   { label: 'Inbox', hint: 'Mentions & reviews', href: '/inbox', Icon: InboxIcon },
-  { label: 'Repositories', hint: 'Issues, boards & releases', href: '/repositories', Icon: FolderGit2 },
+  { label: 'Projects', hint: 'Issues, boards & releases', href: '/repositories', Icon: FolderGit2 },
   { label: 'Settings', hint: 'Preferences & workspace', href: '/settings', Icon: Settings },
 ];
 const PRIORITIES = [['critical', 'Critical'], ['high', 'High'], ['normal', 'Normal'], ['low', 'Low']] as const;

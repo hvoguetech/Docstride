@@ -45,6 +45,7 @@ from ..schemas.document import (
     DocumentReviewCreate,
     DocumentReviewResponse,
     DocumentCommentCreate,
+    DocumentReviewBatchSubmit,
     DocumentCommentUpdate,
     DocumentSuggestionCreate,
     FolderCreate,
@@ -611,6 +612,35 @@ async def list_workspace_documents_enriched(
                 _waiting_doc_ids.add(did)
     waiting_on_me = len(_waiting_doc_ids)
 
+    # Spec progress (PRD views): open threads, the proposed revision's author, linked issues, ACs.
+    from ..services.comment_threads import open_thread_counts
+    from ..models.reference import issue_document_table as _idt
+    from ..models.document import AcceptanceCriterion, SpecSection, ACStatus
+    open_threads = open_thread_counts(db, doc_ids)
+    draft_ids = {d.draft_revision_id for d in docs if getattr(d, "draft_revision_id", None)}
+    draft_by: dict = {}
+    if draft_ids:
+        for rid, uname in (db.query(DocumentRevision.id, User.username)
+                           .join(User, User.id == DocumentRevision.editor_id)
+                           .filter(DocumentRevision.id.in_(draft_ids)).all()):
+            draft_by[rid] = uname
+    issue_counts: dict = {}
+    for did, istate, n in (db.query(_idt.c.document_id, Issue.state, func.count(Issue.id))
+                           .join(Issue, Issue.id == _idt.c.issue_id)
+                           .filter(_idt.c.document_id.in_(doc_ids))
+                           .group_by(_idt.c.document_id, Issue.state).all()):
+        tot, closed = issue_counts.get(did, (0, 0))
+        is_closed = (istate.value if hasattr(istate, "value") else str(istate)) == "closed"
+        issue_counts[did] = (tot + n, closed + (n if is_closed else 0))
+    ac_counts: dict = {}
+    for did, astatus, n in (db.query(SpecSection.document_id, AcceptanceCriterion.status, func.count(AcceptanceCriterion.id))
+                            .join(AcceptanceCriterion, AcceptanceCriterion.section_id == SpecSection.id)
+                            .filter(SpecSection.document_id.in_(doc_ids))
+                            .group_by(SpecSection.document_id, AcceptanceCriterion.status).all()):
+        tot, met = ac_counts.get(did, (0, 0))
+        done = (astatus.value if hasattr(astatus, "value") else str(astatus)) in (ACStatus.met.value, ACStatus.waived.value)
+        ac_counts[did] = (tot + n, met + (n if done else 0))
+
     # Stages: one workspace stage list, resolved per doc (no per-row query).
     from ..services import document_lifecycle as _lifecycle
     _stages = _lifecycle.list_stages(db, workspace.id)
@@ -632,6 +662,14 @@ async def list_workspace_documents_enriched(
             comment_count=comment_counts.get(d.id, 0),
             reviewers=reviewers_by_doc.get(d.id, []),
             parse_status=d.parse_status,   # None = authored spec; set = uploaded knowledge (atlas #654)
+            readiness=getattr(d.readiness, "value", d.readiness),
+            open_threads=open_threads.get(d.id, 0),
+            draft_by=draft_by.get(getattr(d, "draft_revision_id", None)),
+            issues_total=issue_counts.get(d.id, (0, 0))[0],
+            issues_closed=issue_counts.get(d.id, (0, 0))[1],
+            acs_total=ac_counts.get(d.id, (0, 0))[0],
+            acs_met=ac_counts.get(d.id, (0, 0))[1],
+            waiting_on_me=d.id in _waiting_doc_ids,
         ))
 
     return DocumentListingResponse(documents=rows, total=len(rows), waiting_on_me=waiting_on_me)
@@ -3091,6 +3129,7 @@ async def add_workspace_document_comment(
         body=data.body, section_ref=data.section_ref,
         line_start=data.line_start, line_end=data.line_end, anchor_text=data.anchor_text,
         revision_number=data.revision_number, parent_comment_id=data.parent_comment_id,
+        pending=data.pending,
     )
     db.add(comment)
     db.flush()
@@ -3103,11 +3142,13 @@ async def add_workspace_document_comment(
     db.commit()
     db.refresh(comment)
     # @mentions in the comment → inbox + best-effort Slack (workspace-scoped, repo-independent).
+    # A pending (unsubmitted review) comment notifies nobody until the review is submitted.
     from ..services import mentions
-    mentions.sync_workspace_mentions_safe(
-        db, source_type="doc_comment", source_id=comment.id,
-        text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
-    )
+    if not comment.pending:
+        mentions.sync_workspace_mentions_safe(
+            db, source_type="doc_comment", source_id=comment.id,
+            text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+        )
     return {
         "id": str(comment.id),
         "body": comment.body,
@@ -3121,12 +3162,47 @@ async def add_workspace_document_comment(
         "resolved_at": None,
         "revision_number": comment.revision_number,
         "parent_comment_id": str(comment.parent_comment_id) if comment.parent_comment_id else None,
+        "pending": comment.pending,
+        "batch_id": None,
+        "submitted_at": None,
         "reactions": {},
         "created_at": str(comment.created_at),
         "edited_at": None,
         "attachments": attachments_service.workspace_serialized_by_comment(
             db, [comment.id], slug, document.id).get(str(comment.id), []),
     }
+
+
+@router.post("/documents/{doc_id}/comments/submit-review")
+async def submit_workspace_document_comment_review(
+    slug: str, doc_id: str, data: DocumentReviewBatchSubmit,
+    db: Session = Depends(get_db), current_user: User = Depends(get_current_user_or_api_key),
+):
+    """Submit the caller's pending comments on this workspace spec as ONE review (batch review): they
+    become visible to everyone, share a ``batch_id`` and notify their @mentions. An optional
+    ``summary`` is posted as a document-level comment in the same batch. An agent fetches the batch
+    with the ros MCP ``get_document_review`` tool. 400 if there is nothing pending and no summary."""
+    from ..services.comment_threads import submit_review_batch
+    from ..services import mentions
+    workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
+    try:
+        batch_id, comments = submit_review_batch(
+            db, document, current_user, summary=data.summary, revision_number=data.revision_number)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    db.commit()
+    for c in comments:
+        mentions.sync_workspace_mentions_safe(
+            db, source_type="doc_comment", source_id=c.id,
+            text=c.body, author_id=current_user.id, workspace_id=workspace.id,
+        )
+    await event_bus.emit("document_review_submitted", {
+        "document": {"id": str(document.id), "title": document.title},
+        "review": {"batch_id": str(batch_id), "count": len(comments)},
+        "actor": {"id": str(current_user.id), "username": current_user.username},
+        "workspace": {"id": str(workspace.id), "slug": slug},
+    })
+    return {"batch_id": str(batch_id), "count": len(comments), "comment_ids": [str(c.id) for c in comments]}
 
 
 @router.post("/documents/{doc_id}/attachments")
@@ -3188,10 +3264,11 @@ async def list_workspace_document_comments(
     """List all comments on a workspace spec, with per-comment emoji reactions. ``open_only=true``
     keeps only the threads that block approval (services/comment_threads) plus their replies."""
     from .documents import _in_open_threads, _reactions_map
+    from ..services.comment_threads import visible_to
     _workspace, document = _ws_doc_or_403(slug, doc_id, db, current_user)
-    comments = db.query(DocumentComment).filter(
+    comments = visible_to(db.query(DocumentComment).filter(
         DocumentComment.document_id == document.id,
-    ).order_by(DocumentComment.created_at).all()
+    ), current_user).order_by(DocumentComment.created_at).all()
     if open_only:
         from ..services.comment_threads import open_thread_ids
         comments = _in_open_threads(comments, open_thread_ids(db, document))
@@ -3215,6 +3292,9 @@ async def list_workspace_document_comments(
             "resolved_at": str(c.resolved_at) if c.resolved_at else None,
             "revision_number": c.revision_number,
             "parent_comment_id": str(c.parent_comment_id) if c.parent_comment_id else None,
+            "pending": bool(c.pending),
+            "batch_id": str(c.batch_id) if c.batch_id else None,
+            "submitted_at": c.submitted_at.isoformat() if c.submitted_at else None,
             "reactions": reactions.get(str(c.id), {}),
             "created_at": str(c.created_at),
             "edited_at": str(c.edited_at) if c.edited_at else None,
@@ -3254,11 +3334,12 @@ async def edit_workspace_document_comment(
         comment.edited_at = datetime.now(timezone.utc)
         db.commit()
         db.refresh(comment)
-        from ..services import mentions
-        mentions.sync_workspace_mentions_safe(
-            db, source_type="doc_comment", source_id=comment.id,
-            text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
-        )
+        if not comment.pending:   # a pending review comment's mentions sync when it's submitted
+            from ..services import mentions
+            mentions.sync_workspace_mentions_safe(
+                db, source_type="doc_comment", source_id=comment.id,
+                text=comment.body, author_id=current_user.id, workspace_id=workspace.id,
+            )
     return {"id": str(comment.id), "body": comment.body,
             "edited_at": str(comment.edited_at) if comment.edited_at else None}
 

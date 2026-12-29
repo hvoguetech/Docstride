@@ -9,12 +9,13 @@ import styles from './landing.module.css';
 import { APP_NAME, DocstrideGlyph } from '@/components/brand/docstride-logo';
 
 export const metadata: Metadata = {
-  title: `${APP_NAME} — from a shared spec to working software`,
-  description: 'Bring product knowledge, specs, reviews, and agent-assisted development together. Keep every change connected to the plan.',
+  title: `${APP_NAME} — write PRDs your agents can build from`,
+  description: 'Brainstorm a spec with your agent in Claude Code or Antigravity, review it visually — text, mockups and diagrams — and submit once. The agent applies the review.',
 };
 
 const questions = [
-  { question: 'Can I start without a repository?', answer: 'Yes. Start with product knowledge and documents. Connect repositories when you are ready to link the plan to implementation.' },
+  { question: 'Where does my agent run?', answer: 'Wherever you already work: Claude Code or Antigravity, from your terminal or editor. It reads your notes and code itself and talks to Docstride over MCP. Docstride holds the spec and the review, not your agent.' },
+  { question: 'Can I start without a repository?', answer: 'Yes. Start with a spec. Connect code repositories when you are ready to link the plan to implementation.' },
   { question: 'Where do people review the work?', answer: 'Discuss and approve specs in the workspace, then follow agent runs and linked pull requests as implementation progresses.' },
   { question: 'Can I return to an earlier spec?', answer: 'Published versions stay available. Start from an earlier version and publish your changes as a new one.' },
 ];
@@ -42,8 +43,8 @@ export default async function LandingPage() {
       <main id="main-content" tabIndex={-1}>
         <section className={styles.hero} aria-labelledby="hero-heading">
           <div className={styles.heroCopy}>
-            <h1 id="hero-heading">From a clear spec<br />to working<br /><span>software.</span></h1>
-            <p>Plan with your team. Build with agents. Keep every change connected to the decisions behind it.</p>
+            <h1 id="hero-heading">Write PRDs<br />your agents can<br /><span>build from.</span></h1>
+            <p>Brainstorm the spec with your agent in Claude Code or Antigravity. Review it here: comment on the text, the mockups and the diagrams, then submit once. The agent applies your review.</p>
             <div className={styles.heroActions}><Link href={appHref} className={styles.primaryButton}>{user ? 'Open your workspace' : 'Start a workspace'}<ArrowRight size={17} /></Link><a href="#knowledge" className={styles.textLink}>See how it works<ArrowDown size={15} /></a></div>
           </div>
           <div className={styles.heroExample}><SpecHandoff /></div>
@@ -66,7 +67,7 @@ export default async function LandingPage() {
             <div className={styles.sectionCopy}>
               <h2 id="specs-heading">Make the<br />intent clear.</h2>
               <p>Write the behavior you want and the criteria that matter. Work through the details in the document everyone builds from.</p>
-              <ul className={styles.simpleList}><li>Rich text, tables, code, and diagrams</li><li>Comments alongside the spec</li><li>A published version to refer back to</li></ul>
+              <ul className={styles.simpleList}><li>Rich text, tables, code, diagrams and HTML mockups</li><li>Acceptance criteria an agent can check its work against</li><li>A published version to refer back to</li></ul>
             </div>
           </div>
         </section>
@@ -74,8 +75,8 @@ export default async function LandingPage() {
         <section id="reviews" className={styles.reviews} aria-labelledby="reviews-heading">
           <div className={styles.sectionInner}>
             <div className={styles.sectionCopy}>
-              <h2 id="reviews-heading">Better decisions<br />leave a record.</h2>
-              <p>Feedback changes the spec. Version history keeps the reasoning available when the next question comes up.</p>
+              <h2 id="reviews-heading">Review once.<br />The agent revises.</h2>
+              <p>Point at anything — a line, a button in a mockup, a box in a diagram — and comment. Submit the whole review at once: your agent picks it up, proposes a revision, and you publish it with one click. Every round stays in the version history.</p>
               <a href="/user-guide.html" className={styles.textLink}>Explore document reviews<ArrowUpRight size={15} /></a>
             </div>
             <DecisionReview />
@@ -107,7 +108,7 @@ export default async function LandingPage() {
           <div className={styles.questionList}>{questions.map(({question,answer}) => <details key={question}><summary>{question}<ChevronDown size={18} /></summary><p>{answer}</p></details>)}</div>
         </section>
 
-        <section className={styles.closing} aria-labelledby="closing-heading"><h2 id="closing-heading">Start with a spec.<br /><span>Build from there.</span></h2><Link href={appHref} className={styles.primaryButton}>{user ? 'Open your workspace' : 'Start a workspace'}<ArrowUpRight size={18} /></Link></section>
+        <section className={styles.closing} aria-labelledby="closing-heading"><h2 id="closing-heading">Start with a spec.<br /><span>Let your agent build from it.</span></h2><Link href={appHref} className={styles.primaryButton}>{user ? 'Open your workspace' : 'Start a workspace'}<ArrowUpRight size={18} /></Link></section>
       </main>
 
       <footer className={styles.footer}><Brand /><nav aria-label="Footer navigation"><a href="#knowledge">Knowledge</a><a href="#specs">Specs</a><a href="#reviews">Reviews</a><a href="/user-guide.html">Documentation<ArrowUpRight size={13} /></a></nav><span>© {new Date().getFullYear()} {APP_NAME}</span></footer>

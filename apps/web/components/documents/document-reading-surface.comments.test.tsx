@@ -95,6 +95,7 @@ describe('commenting on a line', () => {
     expect(init.method).toBe('POST');
     expect(JSON.parse(init.body)).toEqual({
       body: 'Which team?', anchor_text: 'This workspace is where your team writes specs.', attachment_ids: [], revision_number: 3,
+      pending: false,   // "Comment" posts it right away; "Add to review" would send pending: true
     });
     expect(boxHost()).toBeNull();
     expect(m.refetch).toHaveBeenCalled();
@@ -225,5 +226,184 @@ describe('opening a comment thread from a highlight', () => {
     act(() => { mark().click(); });
     act(() => { (threadHost()!.querySelector('button[aria-label="Close thread"]') as HTMLButtonElement).click(); });
     expect(threadHost()).toBeNull();
+  });
+});
+
+describe('batch review', () => {
+  const openBox = () => {
+    hoverOver(host.querySelector('p')!);
+    act(() => { gutterButton()!.click(); });
+    return boxHost()!;
+  };
+  const reviewBar = () => host.querySelector('[aria-label="Your review"]') as HTMLElement | null;
+
+  it('"Add to review" saves the comment as a pending draft instead of posting it', async () => {
+    render();
+    const box = openBox();
+    type(box.querySelector('textarea')!, 'tighten this');
+    await act(async () => { byText(box, 'Add to review').click(); });
+    const [url, init] = m.apiFetch.mock.calls[0] as [string, { method: string; body: string }];
+    expect(url).toBe(COMMENTS_URL);
+    expect(JSON.parse(init.body)).toMatchObject({ body: 'tighten this', pending: true, revision_number: 3 });
+    expect(m.toast.success).not.toHaveBeenCalled();   // nothing was published
+  });
+
+  it('with drafts: the review bar shows the count, "Add to review" becomes the primary action', () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace', pending: true }];
+    render();
+    expect(reviewBar()!.textContent).toContain('1 pending comment');
+    expect(host.querySelector('mark.doc-cmt--pending')).not.toBeNull();
+    const box = openBox();
+    expect(byText(box, 'Comment now')).toBeTruthy();
+    const buttons = Array.from(box.querySelectorAll('button')).map((b) => b.textContent?.trim());
+    expect(buttons[buttons.length - 1]).toBe('Add to review');   // the primary (last) button
+  });
+
+  it('"Submit review" sends the drafts with the summary', async () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace', pending: true }];
+    m.apiFetch.mockResolvedValue({ count: 2 });
+    const onCommentsChanged = vi.fn();
+    render({ onCommentsChanged });
+    act(() => { byText(reviewBar()!, 'Finish review').click(); });
+    type(reviewBar()!.querySelector('textarea')!, 'Overall: close');
+    await act(async () => { byText(reviewBar()!, 'Submit review').click(); });
+    const [url, init] = m.apiFetch.mock.calls[0] as [string, { method: string; body: string }];
+    expect(url).toBe(`${COMMENTS_URL}/submit-review`);
+    expect(JSON.parse(init.body)).toEqual({ summary: 'Overall: close', revision_number: 3 });
+    expect(onCommentsChanged).toHaveBeenCalled();
+    expect(m.toast.success).toHaveBeenCalledWith('Review submitted · 2 comments');
+  });
+
+  it('no review bar without drafts', () => {
+    m.comments = [{ id: 'c1', parent_comment_id: null, body: 'x', anchor_text: 'This workspace' }];
+    render();
+    expect(reviewBar()).toBeNull();
+  });
+});
+
+describe('commenting on visual blocks (mockups, diagrams, tables)', () => {
+  const MOCKUP = '<title>Checkout</title><button>Pay now</button>';
+  const VMD = `# Spec\n\nIntro line.\n\n\`\`\`mockup\n${MOCKUP}\n\`\`\`\n\n| Reason | Share |\n| --- | --- |\n| Timeout | 74% |\n`;
+  const bar = (kind: string) => host.querySelector(`[data-visual-bar="${kind}"]`) as HTMLElement | null;
+
+  it('each visual block gets a Comment control; a comment on it is anchored to the block', async () => {
+    render({ md: VMD });
+    expect(bar('mockup')).not.toBeNull();
+    expect(bar('table')).not.toBeNull();
+    act(() => { byText(bar('mockup')!, 'Comment').click(); });
+    const box = boxHost()!;
+    expect(box).not.toBeNull();
+    expect(box.previousElementSibling?.matches('.doc-visual')).toBe(true);     // right under the mockup
+    expect(box.textContent).toContain('Mockup: Checkout');                     // readable, no hash
+    type(box.querySelector('textarea')!, 'Make the CTA bigger');
+    await act(async () => { byText(box, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toMatch(/^\[Mockup: Checkout\] #[0-9a-f]{8}$/);
+  });
+
+  it('tables are labelled by their header row', async () => {
+    render({ md: VMD });
+    act(() => { byText(bar('table')!, 'Comment').click(); });
+    type(boxHost()!.querySelector('textarea')!, 'Add the p90 column');
+    await act(async () => { byText(boxHost()!, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toMatch(/^\[Table: Reason \| Share\] #[0-9a-f]{8}$/);
+  });
+
+  it('existing comments on a block show as numbered chips that open the thread under it', () => {
+    render({ md: VMD });
+    const anchor = (document.querySelector('[data-block-kind="mockup"]') as HTMLElement).dataset.blockHash!;
+    m.comments = [
+      { id: 'v1', parent_comment_id: null, body: 'Bigger CTA', anchor_text: `[Mockup: Checkout] #${anchor}` },
+      { id: 'v2', parent_comment_id: null, body: 'Wrong colour', anchor_text: `[Mockup: Checkout] #${anchor} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)` },
+    ];
+    render({ md: VMD + '\n' });           // new md → re-render with the comments
+    const chips = Array.from(bar('mockup')!.querySelectorAll('button[data-thread]'));
+    expect(chips.map((c) => c.textContent)).toEqual(['1', '2']);
+    act(() => { (chips[1] as HTMLButtonElement).click(); });
+    const thread = host.querySelector('[data-inline-thread="v2"]')!;
+    expect(thread).not.toBeNull();
+    expect(thread.textContent).toContain('Mockup: Checkout › button "Pay now"');
+    expect(thread.textContent).not.toContain('nth-of-type');
+    // Visual anchors never turn into text highlights.
+    expect(host.querySelector('mark[data-thread]')).toBeNull();
+  });
+
+  it('a comment on an earlier version of a block stays on it, marked as such', () => {
+    render({ md: VMD });
+    const current = (document.querySelector('[data-block-kind="mockup"]') as HTMLElement).dataset.blockHash!;
+    const old = current === '00000000' ? '11111111' : '00000000';
+    m.comments = [
+      { id: 'o1', parent_comment_id: null, body: 'Bigger CTA', anchor_text: `[Mockup: Checkout] #${old}` },     // same label
+      { id: 'o2', parent_comment_id: null, body: 'Order', anchor_text: `[Table: Old header] #${old}` },         // only table
+      { id: 'o3', parent_comment_id: null, body: 'Gone', anchor_text: `[Diagram: flowchart] #${old}` },        // no diagram left
+      { id: 'c1', parent_comment_id: null, body: 'Fine', anchor_text: `[Mockup: Checkout] #${current}` },
+    ];
+    render({ md: VMD + '\n' });
+    const chips = Array.from(bar('mockup')!.querySelectorAll('button[data-thread]'));
+    expect(chips.map((c) => [c.getAttribute('data-thread'), c.hasAttribute('data-changed')]))
+      .toEqual([['o1', true], ['c1', false]]);
+    expect(chips[0].getAttribute('title')).toContain('earlier version of this mockup');
+    expect(bar('table')!.querySelector('button[data-thread="o2"]')?.hasAttribute('data-changed')).toBe(true);
+    expect(host.querySelector('button[data-thread="o3"]')).toBeNull();
+
+    act(() => { (chips[0] as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-inline-thread="o1"] [data-earlier-version]')).not.toBeNull();
+    act(() => { (chips[1] as HTMLButtonElement).click(); });
+    expect(host.querySelector('[data-inline-thread="c1"] [data-earlier-version]')).toBeNull();
+  });
+
+  it('a point-and-comment inside the mockup anchors to the picked element', async () => {
+    render({ md: VMD });
+    const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
+    const frame = document.createElement('iframe');          // what hydration mounts (mocked out here)
+    frame.setAttribute('data-mockup-frame', '');
+    block.appendChild(frame);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'docstride-mockup', type: 'picked', description: 'button "Pay now"', selector: 'body:nth-of-type(1) > button:nth-of-type(1)' },
+        source: frame.contentWindow,
+      }));
+    });
+    const box = boxHost()!;
+    expect(box.textContent).toContain('Mockup: Checkout › button "Pay now"');
+    type(box.querySelector('textarea')!, 'Use the brand colour');
+    await act(async () => { byText(box, 'Comment').click(); });
+    const [, init] = m.apiFetch.mock.calls[0] as [string, { body: string }];
+    expect(JSON.parse(init.body).anchor_text).toBe(
+      `[Mockup: Checkout] #${block.dataset.blockHash} › button "Pay now" @body:nth-of-type(1) > button:nth-of-type(1)`);
+  });
+
+  it('the full-size mockup view asks for Point with an event, and the frame is told to pick', () => {
+    render({ md: VMD });
+    const block = document.querySelector('[data-block-kind="mockup"]') as HTMLElement;
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-mockup-frame', '');
+    const viewer = document.createElement('div');           // stands in for the hydrated viewer
+    viewer.appendChild(frame);
+    block.appendChild(viewer);
+    expect(block.closest('[data-visual-commentable]')).not.toBeNull();
+    const sent: unknown[] = [];
+    frame.contentWindow!.postMessage = ((d: unknown) => { sent.push(d); }) as typeof window.postMessage;
+    act(() => { viewer.dispatchEvent(new CustomEvent('docstride:mockup-point', { bubbles: true })); });
+    expect(sent).toContainEqual({ target: 'docstride-mockup', type: 'pick' });
+  });
+
+  it('ignores picks from frames that are not this document\'s mockups', () => {
+    render({ md: VMD });
+    const stranger = document.createElement('iframe');
+    document.body.appendChild(stranger);
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        data: { source: 'docstride-mockup', type: 'picked', description: 'x', selector: 'y' }, source: stranger.contentWindow,
+      }));
+    });
+    expect(boxHost()).toBeNull();
+  });
+
+  it('no Comment controls when the viewer cannot comment', () => {
+    render({ md: VMD, canComment: false });
+    expect(bar('mockup')).toBeNull();
+    expect(document.querySelector('[data-visual-commentable]')).toBeNull();
   });
 });

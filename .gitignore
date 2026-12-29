@@ -31,6 +31,8 @@ pnpm-debug.log*
 *.pem
 # Local MCP config — holds a gpc_ agent key (commit .mcp.json.example instead)
 .mcp.json
+# The Claude Code plugin ships its MCP config (env-var references only, no keys).
+!plugins/docstride/.mcp.json
 
 # Testing / coverage
 coverage/

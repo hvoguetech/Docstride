@@ -48,6 +48,12 @@ SPEC_READINESS_TRANSITIONS = {
     "done": {"in_progress"},  # reopen
 }
 
+# Readiness states in which a (locked) spec may be claimed: approved and nobody has started
+# (agent_ready), or approved and another issue linked to the same spec has already started
+# (in_progress). A spec shared by sibling subtasks moves to in_progress on the FIRST claim, so
+# the claim gate must not treat that as "not approved" for the remaining siblings.
+SPEC_CLAIMABLE_READINESS = frozenset({"agent_ready", "in_progress"})
+
 
 class ContextType(str, enum.Enum):
     """Canonical taxonomy of agent context (context supply chain, Phase 0)."""
@@ -658,6 +664,18 @@ class DocumentComment(Base):
 
     # Set when the author rewrites the comment text; shown as "edited" next to the time.
     edited_at = Column(DateTime(timezone=True), nullable=True)
+
+    # Batch review: a reviewer can collect comments ("Add to review") and send them together
+    # ("Submit review"), like a GitHub PR review. Until then the comment is ``pending``: only its
+    # author sees it, it notifies nobody and it does not block approval. Submitting clears
+    # ``pending`` on all of the author's pending comments on the document and stamps them with one
+    # ``batch_id``, so an agent can fetch the whole batch (ros MCP ``get_document_review``) and
+    # apply it in one revision. NULL batch_id = a comment posted on its own.
+    pending = Column(Boolean, nullable=False, default=False, server_default="false", index=True)
+    batch_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    # When the batch was submitted (same for every comment in it). ``created_at`` is when the comment
+    # was drafted, so batches are ordered — and waiting agents woken — by this instead.
+    submitted_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationships. Two FKs to users (author + resolver), so foreign_keys must be explicit.
     document = relationship("Document", backref="doc_comments")

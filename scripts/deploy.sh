@@ -8,7 +8,7 @@
 #      `rootDirectory` in Railway → its build falls back to Railpack on the repo root →
 #      "No start command detected" → deploy FAILS, and the service stays broken for
 #      every future deploy until rootDirectory is restored (see docs at bottom).
-#   3. api/mcp/worker/web ALL build via their own apps/<svc>/Dockerfile from a repo-root
+#   3. api/worker/web ALL build via their own apps/<svc>/Dockerfile from a repo-root
 #      upload — their service `rootDirectory` (/apps/<svc>) points Railway at the right dir.
 #      (web used to be Railpack-special with `--path-as-root`; it now has its own Dockerfile,
 #      so it deploys like the rest — do NOT re-add --path-as-root for web, it breaks the
@@ -18,7 +18,7 @@
 #      `railway deployment list` (the only trustworthy status).
 #
 # USAGE
-#   scripts/deploy.sh api mcp worker web     # specific services
+#   scripts/deploy.sh api worker web         # specific services
 #   scripts/deploy.sh all                    # all code services
 #   REF=<git-ref> scripts/deploy.sh api      # deploy a specific commit (default: HEAD)
 #
@@ -30,7 +30,8 @@ PROJECT_ID="14f5d98c-5a24-4fd0-aa12-214359362ffd"
 ENVIRONMENT="${ENVIRONMENT:-production}"   # override: ENVIRONMENT=qa scripts/deploy.sh api
 REF="${REF:-HEAD}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ALL_SERVICES=(api mcp worker web)
+# No separate mcp service: the api serves the MCP endpoint at /mcp (apps/api/app/mcp_server.py).
+ALL_SERVICES=(api worker web)
 # The ONLY ref `web` may ship to PRODUCTION — enforced by the mainline guard in main (every prod-web
 # clobber this session came from deploying a stale/feature worktree). Override branch with MAINLINE=…,
 # bypass entirely with ALLOW_NONMAINLINE=1.
@@ -49,7 +50,7 @@ up_args() {   # `railway up` args, run from INSIDE the worktree
     # make Railway look for that subdir INSIDE the already-scoped snapshot → "lstat …/snapshot-
     # target-unpack/<dir>: no such file" build failure (web 2026-07-21; freestyle-svc 2026-07-28).
     # Do NOT re-add --path-as-root for these.
-    api|mcp|worker|web|freestyle-svc) echo "--service $1" ;;
+    api|worker|web|freestyle-svc) echo "--service $1" ;;
     # litellm-proxy (atlas #490): own apps/litellm-proxy/Dockerfile + pinned rootDirectory, builds
     # from a repo-root upload like api/web. Not in ALL_SERVICES (infra, deploy explicitly).
     litellm-proxy)      echo "--service $1" ;;
@@ -127,7 +128,7 @@ deploy_one() {
 }
 
 # ── main ──────────────────────────────────────────────────────────────────────
-[ $# -eq 0 ] && { echo "usage: [REF=<ref>] scripts/deploy.sh <api|mcp|worker|web|all>…"; exit 2; }
+[ $# -eq 0 ] && { echo "usage: [REF=<ref>] scripts/deploy.sh <api|worker|web|all>…"; exit 2; }
 services=(); for a in "$@"; do [ "$a" = "all" ] && services=("${ALL_SERVICES[@]}") || services+=("$a"); done
 
 # ── Mainline guard ──────────────────────────────────────────────────────────────

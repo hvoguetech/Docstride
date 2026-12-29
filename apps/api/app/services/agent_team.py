@@ -96,8 +96,12 @@ def _lane(db: Session, child: Issue, now: datetime) -> dict:
     current = next((s for s in plan["steps"] if s["status"] == "doing"), None) \
         or next((s for s in plan["steps"] if s["status"] == "pending"), None)
     qs = agent_journal._questions(db, child)
-    waiting_on_people = sum(1 for q in qs if agent_journal.q_direction(q.meta) == "to_person"
-                            and agent_journal.q_status(q.meta) in ("open", "needs_more"))
+    open_to_people = [q for q in qs if agent_journal.q_direction(q.meta) == "to_person"
+                      and agent_journal.q_status(q.meta) in ("open", "needs_more")]
+    waiting_on_people = len(open_to_people)
+    # The person the oldest open question names (``notify``), so the parent can say WHO is holding
+    # this subtask up instead of falling back to the parent's accountable person.
+    waiting_on = next(((q.meta or {}).get("notify") for q in open_to_people if (q.meta or {}).get("notify")), None)
     for_agent = sum(1 for q in qs if agent_journal.q_direction(q.meta) == "to_agent"
                     and agent_journal.q_status(q.meta) in ("open", "needs_more"))
     prs = (db.query(LinkedPullRequest).filter(LinkedPullRequest.issue_id == child.id)
@@ -110,7 +114,11 @@ def _lane(db: Session, child: Issue, now: datetime) -> dict:
         pass
     holder = child.locked_by if child.is_locked else None
     agent = holder or (agent_assignees(child)[0] if agent_assignees(child) else None)
-    last = _aware(datetime.fromisoformat(activity["updated_at"])) if activity and activity.get("updated_at") else None
+    # The subtask's own accountable person: its first human assignee (same rule as
+    # issue_next.accountable_person, minus the author / repo-owner fallbacks — on a subtask those
+    # are usually the lead who split the work, not the person who owns this piece).
+    owner = next((a for a in (child.assignees or []) if not is_agent_account(a)), None)
+    last =_aware(datetime.fromisoformat(activity["updated_at"])) if activity and activity.get("updated_at") else None
     working = bool(child.is_locked) and not _closed(child) and child.status not in ("dev_done", "waiting", "blocked")
     stuck = working and (last is None and child.locked_at is not None and now - _aware(child.locked_at) > STUCK_AFTER
                          or last is not None and now - last > STUCK_AFTER)
@@ -133,6 +141,7 @@ def _lane(db: Session, child: Issue, now: datetime) -> dict:
     return {
         "issue_number": child.number, "title": child.title, "state": state, "status": child.status,
         "agent": _ref(agent), "claimed": bool(child.is_locked),
+        "owner": _ref(owner), "waiting_on": waiting_on,
         "assignees": [_ref(a) for a in (child.assignees or [])],
         "plan": plan["rollup"] if plan["steps"] else None,
         "current_step": {"title": current["title"], "status": current["status"], "position": current["position"]}
